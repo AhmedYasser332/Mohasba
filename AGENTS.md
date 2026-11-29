@@ -58,6 +58,10 @@ Always read the authoritative specifications in `docs/` before making architectu
   2. Run `git status` and verify **ZERO** private/ignored files or secrets are staged.
   3. Create a clear, scoped commit (e.g., `docs: close Gate 4 system architecture`) and push to `origin main`.
 
+### Dual-Environment Deployment & Staging Data Protection
+- Every code or database migration change deployed to the primary production instance **MUST** also be applied and deployed to the companion staging/test instance (both Docker services + both Supabase projects) so the two environments stay in sync.
+- Once the staging/test instance is handed over for shared live testing, **NEVER** run destructive resets, wipes, or E2E suites that call `resetTestDb()` against that database without explicit user confirmation.
+
 ### Public Open-Source Hygiene (Strict Pre-Commit Check)
 - **NEVER** commit or push:
   - `_archive_v1_sheets/` (contains personal v1 spreadsheets/seeds),

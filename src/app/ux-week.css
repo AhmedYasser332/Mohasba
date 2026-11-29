@@ -400,19 +400,28 @@
 }
 
 .overview-split .row-title-btn {
-  padding-block: 0;
-  padding-inline: 3px;
-  height: 22px;
-  line-height: 1.25;
-  flex-wrap: nowrap;
+  padding-block: 2px;
+  padding-inline: 4px;
+  min-height: 22px;
+  height: auto;
+  line-height: 1.5;
+  flex-wrap: wrap;
+  overflow: visible;
 }
 
 .overview-split .cell-title-text {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.3;
-  padding-block: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.5;
+  padding-block: 1px;
+  overflow: visible;
+}
+
+.overview-split .period-select-btn {
+  line-height: 1.55;
+  padding-block: 3px;
+  overflow: visible;
 }
 
 .overview-split .ledger-table td.cell-period {

@@ -11,6 +11,8 @@ import {
   type CrosshairDisplayMode,
   type CrosshairMotionMode,
 } from '../../utils/crosshair-prefs';
+import { CELEBRATIONS_STORAGE_KEY } from '../../utils/celebration';
+import { usePersistedBoolean } from '../../utils/disclosure-storage';
 
 const HOME_VIEW_OPTIONS: ReadonlyArray<{
   value: DefaultHomeView;
@@ -62,6 +64,10 @@ const CROSSHAIR_MOTION_OPTIONS: ReadonlyArray<{
 export function GeneralPreferencesSection() {
   const { settings, isOnline, updateSettings } = useMohasba();
   const crosshairPrefs = useCrosshairPrefs();
+  const [celebrationsEnabled, setCelebrationsEnabled] = usePersistedBoolean(
+    CELEBRATIONS_STORAGE_KEY,
+    true,
+  );
   const [busy, setBusy] = useState(false);
   const [pendingCatchup, setPendingCatchup] = useState<boolean | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -246,6 +252,23 @@ export function GeneralPreferencesSection() {
           </span>
           <span className="pref-helper">
             عند إيقاف هذا الشريط تبقى شاشة «الآن» أخف أثناء التسجيل السريع، وتستمر متابعة العناصر المنتهية في شاشة «القضاء» دون تغيير.
+          </span>
+        </span>
+      </label>
+
+      <label className="pref-toggle-card">
+        <input
+          type="checkbox"
+          data-testid="pref-celebrations-enabled"
+          checked={celebrationsEnabled}
+          onChange={(e) => setCelebrationsEnabled(e.target.checked)}
+        />
+        <span className="pref-toggle-text">
+          <span className="pref-heading">
+            المؤثرات البصرية الهادئة عند الإنجاز
+          </span>
+          <span className="pref-helper">
+            تأثير لطيف عند تسجيل «تم»، وإشعار هادئ عند إتمام فترة أو يوم أو أسبوع بالكامل (بدون أي أصوات موسيقية — يُحفظ على هذا الجهاز).
           </span>
         </span>
       </label>

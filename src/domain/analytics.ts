@@ -583,7 +583,8 @@ function computePulse(ctx: AnalyticsContext): AnalyticsResult['pulse'] {
     if (!resolveCellAvailability(action, log, log.log_date).isEnabled) continue;
 
     if (
-      (log.status === 'MISSED' || log.status === 'QADAA_DONE') &&
+      ((log.status === 'MISSED' && !log.qadaa_dismissed_at) ||
+        log.status === 'QADAA_DONE') &&
       log.log_date >= start7d &&
       log.log_date <= todayIso
     ) {
@@ -620,7 +621,10 @@ function computePulse(ctx: AnalyticsContext): AnalyticsResult['pulse'] {
 
       if (log?.status != null) {
         logged7d += 1;
-        if (log.status === 'MISSED' && !action.is_qadaa_eligible) {
+        if (
+          log.status === 'MISSED' &&
+          (!action.is_qadaa_eligible || Boolean(log.qadaa_dismissed_at))
+        ) {
           totalNonRecoverableMisses7d += 1;
           if (
             action.analytics_role === 'core_jamaah' ||

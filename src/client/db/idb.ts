@@ -58,6 +58,7 @@ export interface OutboxItem {
   status: CellStatus | null;
   percent_value: number | null;
   qadaa_resolved_at: string | null;
+  qadaa_dismissed_at?: string | null;
   client_target_version_id: string | null;
   note: string | null;
   note_updated_at: string | null;

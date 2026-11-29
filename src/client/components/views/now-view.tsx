@@ -715,6 +715,7 @@ export function NowView({
     });
     const isDisabled = info.state === 'DISABLED';
     const isExpired = info.state === 'UNLOGGED_EXPIRED';
+    const isDoneRow = info.state === 'DONE' || info.state === 'QADAA_DONE';
     const showGrace = adaptingActionIds.has(action.id);
     const isRenamingAction =
       renamingTarget?.kind === 'action' && renamingTarget.id === action.id;
@@ -763,7 +764,7 @@ export function NowView({
       <div
         key={action.id}
         data-testid={`now-action-${action.id}`}
-        className={`action-row ${isDisabled ? 'is-disabled' : ''} ${isExpired ? 'is-expired' : ''}`}
+        className={`action-row ${isDisabled ? 'is-disabled' : ''} ${isExpired ? 'is-expired' : ''} ${isDoneRow ? 'is-done-row' : ''}`}
       >
         <div className="action-row-main">
           <div className="action-info">

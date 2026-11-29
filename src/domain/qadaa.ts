@@ -51,6 +51,7 @@ export interface NonRecoverableMissItem {
   ageDays: number;
   targetVersion: TargetVersion | null;
   targetLabel: string | null;
+  isDismissedQadaa: boolean;
 }
 
 function resolveHistoricalTarget(
@@ -89,6 +90,7 @@ export function getOpenQadaaQueue(params: {
 
   for (const log of logs) {
     if (log.status !== 'MISSED') continue;
+    if (log.qadaa_dismissed_at) continue;
     if (log.log_date > todayIslamicDate) continue;
 
     const action = actionsById.get(log.action_id);
@@ -261,7 +263,11 @@ export function getNonRecoverableMisses(params: {
     if (minDate !== null && log.log_date < minDate) continue;
 
     const action = actionsById.get(log.action_id);
-    if (!action || action.is_qadaa_eligible) continue;
+    if (!action) continue;
+    const isDismissedQadaa = Boolean(
+      action.is_qadaa_eligible && log.qadaa_dismissed_at,
+    );
+    if (action.is_qadaa_eligible && !isDismissedQadaa) continue;
     if (!isActionActiveOnDate(action, log.log_date)) continue;
 
     const period = periodsById.get(action.period_id) ?? null;
@@ -286,6 +292,7 @@ export function getNonRecoverableMisses(params: {
       ageDays: Math.max(0, diffDaysIso(log.log_date, todayIslamicDate)),
       targetVersion,
       targetLabel: targetVersion?.target_label ?? null,
+      isDismissedQadaa,
     });
   }
 
@@ -311,6 +318,7 @@ export function countOpenQadaaForAction(
   for (const log of logs) {
     if (log.action_id !== actionId) continue;
     if (log.status !== 'MISSED') continue;
+    if (log.qadaa_dismissed_at) continue;
     if (log.log_date > todayIslamicDate) continue;
     if (log.availability_override === 'DISABLED') continue;
     if (action) {

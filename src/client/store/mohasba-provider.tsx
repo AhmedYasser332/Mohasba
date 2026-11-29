@@ -11,9 +11,11 @@ import React, {
 } from 'react';
 import {
   addDaysIso,
+  detectNewlyCompletedMilestone,
   diffDaysIso,
   get48hCatchUpItems,
   getOpenQadaaQueue,
+  getWeekDates,
   isActionActiveOnDate,
   isPeriodActiveOnDate,
   planDeferToQadaa,
@@ -64,6 +66,8 @@ import {
   parseServerTimingHeader,
   recordDebugEvent,
 } from '../observability/debug-log';
+import { emitCompletionCelebration } from '../utils/celebration';
+import { formatArabicDateFull } from '../components/cell-display';
 
 const DEFAULT_PROVIDER_HOLD_MS = 0;
 const UNDO_MEMORY_WINDOW_MS = 30_000;
@@ -507,7 +511,7 @@ export function MohasbaProvider({
           }
 
           const idbStart = performance.now();
-          await engine.mergeBootstrapIntoIdb(payload);
+          await engine.mergeBootstrapIntoIdb(payload, { isDelta: useDelta });
           const idbMs = performance.now() - idbStart;
           recordDebugEvent({
             level: netMs > 1800 ? 'warn' : 'info',
@@ -683,9 +687,48 @@ export function MohasbaProvider({
         targetVersions,
         holdMs,
       });
-      await syncStateFromIdb();
+      const freshState = await syncStateFromIdb();
 
       if (res.items.length > 0) {
+        const nextLogsMap = new Map<string, LocalDailyLog>();
+        for (const freshLog of freshState.logs) {
+          nextLogsMap.set(
+            makeCellKey(freshLog.action_id, freshLog.log_date),
+            freshLog,
+          );
+        }
+        const prevLogsMap = new Map(nextLogsMap);
+        for (const item of res.items) {
+          if (item.undo_prior_snapshot) {
+            prevLogsMap.set(item.cell_key, item.undo_prior_snapshot);
+          } else {
+            prevLogsMap.delete(item.cell_key);
+          }
+        }
+        const anchorDate = inputs[0]?.logDate;
+        const effectiveSettings = freshState.settings ?? settings;
+        const weekDates =
+          effectiveSettings && anchorDate
+            ? getWeekDates(anchorDate, effectiveSettings.week_start_day)
+            : [];
+        const milestone = detectNewlyCompletedMilestone({
+          mutatedCells: inputs.map((inp) => ({
+            actionId: inp.action.id,
+            logDate: inp.logDate,
+          })),
+          weekDates,
+          actions: freshState.actions.length > 0 ? freshState.actions : actions,
+          periods: freshState.periods.length > 0 ? freshState.periods : periods,
+          prevLogsByKey: prevLogsMap,
+          nextLogsByKey: nextLogsMap,
+        });
+        if (milestone) {
+          emitCompletionCelebration(
+            milestone,
+            milestone.logDate ? formatArabicDateFull(milestone.logDate) : undefined,
+          );
+        }
+
         const first = res.items[0]!;
         const now = Date.now();
         const inputByCellKey = new Map(
@@ -725,7 +768,7 @@ export function MohasbaProvider({
 
       return res;
     },
-    [engine, flushOutbox, syncStateFromIdb, targetVersions],
+    [actions, engine, flushOutbox, periods, settings, syncStateFromIdb, targetVersions],
   );
 
   const logCellTap = useCallback(
@@ -906,6 +949,7 @@ export function MohasbaProvider({
         status: priorLog?.status ?? null,
         percent_value: priorLog?.percent_value ?? null,
         qadaa_resolved_at: priorLog?.qadaa_resolved_at ?? null,
+        qadaa_dismissed_at: priorLog?.qadaa_dismissed_at ?? null,
         clientTargetVersionId: priorLog?.target_version_id ?? null,
         note: priorLog?.note ?? null,
         note_updated_at: priorLog?.note_updated_at ?? null,

@@ -58,6 +58,7 @@ export interface CellMutationInput {
   status?: CellStatus | null;
   percent_value?: number | null;
   qadaa_resolved_at?: string | null;
+  qadaa_dismissed_at?: string | null;
   clientTargetVersionId?: string | null;
   note?: string | null;
   note_updated_at?: string | null;
@@ -179,6 +180,7 @@ export function toSyncMutation(item: OutboxItem): SyncMutation {
     status: item.status,
     percent_value: item.percent_value,
     qadaa_resolved_at: item.qadaa_resolved_at,
+    qadaa_dismissed_at: item.qadaa_dismissed_at ?? null,
     client_target_version_id: item.client_target_version_id,
     note: item.note,
     note_updated_at: item.note_updated_at,
@@ -332,7 +334,7 @@ export class OutboxEngine {
 
   private async withDrainLock<T>(
     ifAvailable: boolean,
-    fn: () => Promise<T>,
+    fn: (meta: { hasCrossTabLock: boolean }) => Promise<T>,
   ): Promise<{ acquired: true; value: T } | { acquired: false }> {
     if (
       typeof navigator !== 'undefined' &&
@@ -347,7 +349,7 @@ export class OutboxEngine {
         async (lock) => {
           if (!lock) return;
           ran = true;
-          result = await fn();
+          result = await fn({ hasCrossTabLock: true });
         },
       );
       if (!ran) return { acquired: false };
@@ -367,7 +369,7 @@ export class OutboxEngine {
       release = resolve;
     });
     try {
-      const value = await fn();
+      const value = await fn({ hasCrossTabLock: false });
       return { acquired: true, value };
     } finally {
       this.inMemoryLock = null;
@@ -437,6 +439,7 @@ export class OutboxEngine {
               status: input.status ?? null,
               percent_value: input.percent_value ?? null,
               qadaa_resolved_at: input.qadaa_resolved_at ?? null,
+              qadaa_dismissed_at: input.qadaa_dismissed_at ?? null,
             },
             nowIso,
             input.logDate,
@@ -480,6 +483,7 @@ export class OutboxEngine {
               status: canonical.status,
               percent_value: canonical.percent_value,
               qadaa_resolved_at: canonical.qadaa_resolved_at,
+              qadaa_dismissed_at: canonical.qadaa_dismissed_at,
               client_target_version_id: targetVersionId,
               note,
               note_updated_at: noteUpdatedAt,
@@ -508,6 +512,7 @@ export class OutboxEngine {
               status: canonical.status,
               percent_value: canonical.percent_value,
               qadaa_resolved_at: canonical.qadaa_resolved_at,
+              qadaa_dismissed_at: canonical.qadaa_dismissed_at,
               client_target_version_id: targetVersionId,
               note,
               note_updated_at: noteUpdatedAt,
@@ -524,6 +529,7 @@ export class OutboxEngine {
             status: canonical.status,
             percent_value: canonical.percent_value,
             qadaa_resolved_at: canonical.qadaa_resolved_at,
+            qadaa_dismissed_at: canonical.qadaa_dismissed_at,
             target_version_id: targetVersionId,
             note,
             note_updated_at: noteUpdatedAt,
@@ -641,10 +647,17 @@ export class OutboxEngine {
     return result;
   }
 
-  async promoteExpiredHolds(options: { releaseAll?: boolean; staleInFlightMs?: number } = {}): Promise<number> {
+  async promoteExpiredHolds(
+    options: {
+      releaseAll?: boolean;
+      staleInFlightMs?: number;
+      recoverAllInFlight?: boolean;
+    } = {},
+  ): Promise<number> {
     const nowMs = this.nowFn();
     const releaseAll = options.releaseAll ?? false;
     const staleInFlightMs = options.staleInFlightMs ?? 30_000;
+    const recoverAllInFlight = options.recoverAllInFlight ?? false;
 
     return runReadWriteTx(
       ['outbox'],
@@ -667,10 +680,10 @@ export class OutboxEngine {
             promoted += 1;
           } else if (
             item.state === 'in_flight' &&
-            staleInFlightMs > 0 &&
-            nowMs - item.updated_at >= staleInFlightMs
+            (recoverAllInFlight ||
+              (staleInFlightMs > 0 && nowMs - item.updated_at >= staleInFlightMs))
           ) {
-            // Re-queue stale in_flight item while preserving attempt_count >= 1 & frozen mutation_id
+            // Re-queue orphaned/stale in_flight item while preserving attempt_count >= 1 & frozen mutation_id
             await outboxStore.put({
               ...item,
               state: 'pending',
@@ -903,20 +916,25 @@ export class OutboxEngine {
     const releaseAllHolds = options.releaseAllHolds ?? false;
     const ifAvailableLock = options.ifAvailableLock ?? true;
 
-    const lockRes = await this.withDrainLock(ifAvailableLock, async () => {
-      if (!this.isOnlineFn()) {
-        const remaining = await this.getActiveOutboxCount();
-        return {
-          ok: false,
-          reason: 'offline' as const,
-          flushedCount: 0,
-          appliedCount: 0,
-          attentionCount: 0,
-          remainingActiveCount: remaining,
-        };
-      }
+    const lockRes = await this.withDrainLock(
+      ifAvailableLock,
+      async ({ hasCrossTabLock }) => {
+        if (!this.isOnlineFn()) {
+          const remaining = await this.getActiveOutboxCount();
+          return {
+            ok: false,
+            reason: 'offline' as const,
+            flushedCount: 0,
+            appliedCount: 0,
+            attentionCount: 0,
+            remainingActiveCount: remaining,
+          };
+        }
 
-      await this.promoteExpiredHolds({ releaseAll: releaseAllHolds });
+        await this.promoteExpiredHolds({
+          releaseAll: releaseAllHolds,
+          recoverAllInFlight: hasCrossTabLock,
+        });
 
       let flushedCount = 0;
       let appliedCount = 0;
@@ -1207,10 +1225,14 @@ export class OutboxEngine {
    * Merges `/api/bootstrap` (full or delta `?since=`) into IDB `snapshot` + `logs` + `meta`,
    * strictly skipping any `cell_key` currently present in `outbox`.
    */
-  async mergeBootstrapIntoIdb(payload: BootstrapPayload): Promise<{
+  async mergeBootstrapIntoIdb(
+    payload: BootstrapPayload,
+    options: { isDelta?: boolean } = {},
+  ): Promise<{
     skippedDirtyCells: string[];
     mergedLogCount: number;
   }> {
+    const isDelta = options.isDelta ?? false;
     const nowIso = new Date(this.nowFn()).toISOString();
 
     const summary = await runReadWriteTx(
@@ -1260,13 +1282,28 @@ export class OutboxEngine {
           dirtyCellKeys.add(item.cell_key);
         }
 
-        // Prune cached local logs belonging to permanently deleted actions
+        const qadaaEligibleActionIds = new Set(
+          payload.actions
+            .filter((a) => a.is_qadaa_eligible)
+            .map((a) => a.id),
+        );
+        const serverLogKeys = new Set(
+          payload.daily_logs.map((l) => makeCellKey(l.action_id, l.log_date)),
+        );
+
+        // Prune cached local logs belonging to permanently deleted actions, and on full bootstrap
+        // reconcile stale >90d open Qadaa rows that were resolved or dismissed on another device.
         const existingLocalLogs = await logsStore.getAll();
         for (const localLog of existingLocalLogs) {
-          if (
-            !validActionIds.has(localLog.action_id) &&
-            !dirtyCellKeys.has(localLog.cell_key)
-          ) {
+          if (dirtyCellKeys.has(localLog.cell_key)) continue;
+          const isOrphanedAction = !validActionIds.has(localLog.action_id);
+          const isStaleOpenQadaa =
+            !isDelta &&
+            localLog.status === 'MISSED' &&
+            !localLog.qadaa_dismissed_at &&
+            qadaaEligibleActionIds.has(localLog.action_id) &&
+            !serverLogKeys.has(localLog.cell_key);
+          if (isOrphanedAction || isStaleOpenQadaa) {
             await logsStore.delete(localLog.cell_key);
           }
         }

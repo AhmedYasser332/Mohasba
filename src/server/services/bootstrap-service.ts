@@ -132,6 +132,7 @@ export async function getBootstrap(params: {
       fetchAllDailyLogsKeyset(supabase, (q) =>
         q
           .eq('status', 'MISSED')
+          .is('qadaa_dismissed_at', null)
           .or('availability_override.is.null,availability_override.neq.DISABLED'),
       ),
     ]);

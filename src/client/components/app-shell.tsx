@@ -27,6 +27,7 @@ import {
 } from '../observability/debug-log';
 import { usePersistedNullableBoolean } from '../utils/disclosure-storage';
 import { AppDialog } from './app-dialog';
+import { CelebrationLayer } from './celebration-layer';
 import {
   CellEditorDialog,
   type CellEditorTarget,
@@ -1454,6 +1455,9 @@ export function MohasbaAppShell() {
           })}
         </nav>
       )}
+
+      {/* Subtle Architectural Completion Milestones Layer */}
+      <CelebrationLayer />
 
       {/* Live 5-Second Undo Toast */}
       {activeUndoToast && (

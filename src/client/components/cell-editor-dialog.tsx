@@ -80,11 +80,17 @@ function CellEditorContent({
       existingLog?.status === 'PERCENT' && existingLog.percent_value
         ? existingLog.percent_value
         : 50,
+    dismissQadaa: Boolean(
+      existingLog?.status === 'MISSED' && existingLog.qadaa_dismissed_at,
+    ),
     note: existingLog?.note ?? '',
   }));
 
   const [choice, setChoice] = useState<EditorChoice>(initialState.choice);
   const [percentVal, setPercentVal] = useState<number>(initialState.percentVal);
+  const [dismissQadaa, setDismissQadaa] = useState<boolean>(
+    initialState.dismissQadaa,
+  );
   const [note, setNote] = useState<string>(initialState.note);
   const [confirmDisableOpen, setConfirmDisableOpen] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
@@ -95,11 +101,15 @@ function CellEditorContent({
   const isDirty =
     choice !== initialState.choice ||
     (choice === 'PERCENT' && percentVal !== initialState.percentVal) ||
+    (choice === 'MISSED' && dismissQadaa !== initialState.dismissQadaa) ||
     note.trim() !== initialState.note.trim();
 
   const handleSelectChoice = (next: EditorChoice) => {
     setChoice(next);
     setConfirmDiscardOpen(false);
+    if (next !== 'MISSED') {
+      setDismissQadaa(false);
+    }
     if (next !== 'DISABLED') {
       setConfirmDisableOpen(false);
     }
@@ -121,6 +131,7 @@ function CellEditorContent({
   const commitSave = async (override?: {
     choice?: EditorChoice;
     percentVal?: number;
+    dismissQadaa?: boolean;
     confirmedDisable?: boolean;
   }) => {
     if (saving) return;
@@ -128,6 +139,7 @@ function CellEditorContent({
 
     const nextChoice = override?.choice ?? choice;
     const nextPercentVal = override?.percentVal ?? percentVal;
+    const nextDismissQadaa = override?.dismissQadaa ?? dismissQadaa;
     const disableConfirmed = override?.confirmedDisable || confirmDisableOpen;
 
     if (
@@ -177,12 +189,18 @@ function CellEditorContent({
           ? new Date().toISOString()
           : (existingLog?.note_updated_at ?? null);
 
+      const qadaaDismissedAt =
+        status === 'MISSED' && target.action.is_qadaa_eligible && nextDismissQadaa
+          ? (existingLog?.qadaa_dismissed_at ?? new Date().toISOString())
+          : null;
+
       await logCellTap({
         action: target.action,
         logDate: target.logDate,
         availability_override: availabilityOverride,
         status,
         percent_value: pct,
+        qadaa_dismissed_at: qadaaDismissedAt,
         clientTargetVersionId: historicalTarget?.id ?? null,
         note: nextNote,
         note_updated_at: noteUpdatedAt,
@@ -296,6 +314,27 @@ function CellEditorContent({
             </span>
           </button>
         </div>
+
+        {choice === 'MISSED' && target.action.is_qadaa_eligible && (
+          <label className="pref-toggle-card" data-testid="cell-editor-dismiss-qadaa-wrap">
+            <input
+              type="checkbox"
+              data-testid="cell-editor-dismiss-qadaa"
+              checked={dismissQadaa}
+              disabled={saving}
+              onChange={(e) => {
+                setDismissQadaa(e.target.checked);
+                setConfirmDiscardOpen(false);
+              }}
+            />
+            <span className="pref-toggle-text">
+              <span className="pref-heading">تجاوز القضاء هذه المرة (فائت بدون قضاء)</span>
+              <span className="pref-helper">
+                يبقى محسوباً فائتاً في الجدول والتحليلات، ولا يظهر في قائمة القضاء.
+              </span>
+            </span>
+          </label>
+        )}
 
         {target.action.supports_percentage && (
           <div className="flex flex-col gap-2 pt-1">

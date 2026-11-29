@@ -42,6 +42,7 @@ export interface CanonicalizedMutation {
   status: CellStatus | null;
   percent_value: number | null;
   qadaa_resolved_at: string | null;
+  qadaa_dismissed_at: string | null;
 }
 
 export interface PlannedCellMutation {
@@ -51,6 +52,7 @@ export interface PlannedCellMutation {
   status: CellStatus;
   percent_value: null;
   qadaa_resolved_at: null;
+  qadaa_dismissed_at?: null;
 }
 
 export function isActionActiveOnDate(
@@ -131,6 +133,7 @@ export function canonicalizeLogMutation(
     status: CellStatus | null;
     percent_value: number | null;
     qadaa_resolved_at: string | null;
+    qadaa_dismissed_at?: string | null;
   },
   nowIso: string,
   logDate?: string,
@@ -141,6 +144,7 @@ export function canonicalizeLogMutation(
       status: null,
       percent_value: null,
       qadaa_resolved_at: null,
+      qadaa_dismissed_at: null,
     };
   }
 
@@ -175,6 +179,7 @@ export function canonicalizeLogMutation(
         status: 'DONE',
         percent_value: null,
         qadaa_resolved_at: null,
+        qadaa_dismissed_at: null,
       };
     }
     if (rounded === 0) {
@@ -183,6 +188,7 @@ export function canonicalizeLogMutation(
         status: 'MISSED',
         percent_value: null,
         qadaa_resolved_at: null,
+        qadaa_dismissed_at: input.qadaa_dismissed_at ?? null,
       };
     }
     if (!action.supports_percentage) {
@@ -196,6 +202,7 @@ export function canonicalizeLogMutation(
       status: 'PERCENT',
       percent_value: rounded,
       qadaa_resolved_at: null,
+      qadaa_dismissed_at: null,
     };
   }
 
@@ -211,6 +218,7 @@ export function canonicalizeLogMutation(
       status: 'QADAA_DONE',
       percent_value: null,
       qadaa_resolved_at: input.qadaa_resolved_at ?? nowIso,
+      qadaa_dismissed_at: null,
     };
   }
 
@@ -219,6 +227,8 @@ export function canonicalizeLogMutation(
     status: input.status,
     percent_value: null,
     qadaa_resolved_at: null,
+    qadaa_dismissed_at:
+      input.status === 'MISSED' ? (input.qadaa_dismissed_at ?? null) : null,
   };
 }
 

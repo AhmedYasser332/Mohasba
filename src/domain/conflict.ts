@@ -38,6 +38,7 @@ export interface ImportMergedRow {
   status: CellStatus | null;
   percent_value: number | null;
   qadaa_resolved_at: string | null;
+  qadaa_dismissed_at: string | null;
   target_version_id: string | null;
   note: string | null;
   note_updated_at: string | null;
@@ -61,6 +62,7 @@ interface PreparedIncomingLog {
   status: CellStatus | null;
   percent_value: number | null;
   qadaa_resolved_at: string | null;
+  qadaa_dismissed_at: string | null;
   target_version_id: string | null;
   note: string | null;
   note_updated_at: string | null;
@@ -131,6 +133,7 @@ function prepareIncomingLog(params: {
     status: CellStatus | null;
     percent_value: number | null;
     qadaa_resolved_at: string | null;
+    qadaa_dismissed_at?: string | null;
     target_version_id: string | null;
     note: string | null;
     note_updated_at: string | null;
@@ -199,6 +202,26 @@ function prepareIncomingLog(params: {
     clampedNoteMs = clampedNote.ms;
   }
 
+  let clampedDismissedIso: string | null = null;
+  if (
+    incoming.qadaa_dismissed_at !== undefined &&
+    incoming.qadaa_dismissed_at !== null &&
+    incoming.qadaa_dismissed_at !== ''
+  ) {
+    const clampedDismissed = clampTimestampIso(
+      incoming.qadaa_dismissed_at,
+      serverNowMs,
+    );
+    if (!clampedDismissed) {
+      return {
+        ok: false,
+        code: 'INVALID_QADAA_DISMISSED_AT',
+        error: 'Invalid qadaa_dismissed_at timestamp.',
+      };
+    }
+    clampedDismissedIso = clampedDismissed.iso;
+  }
+
   let canonical;
   try {
     canonical = canonicalizeLogMutation(
@@ -208,6 +231,7 @@ function prepareIncomingLog(params: {
         status: incoming.status,
         percent_value: incoming.percent_value,
         qadaa_resolved_at: incoming.qadaa_resolved_at,
+        qadaa_dismissed_at: clampedDismissedIso,
       },
       clampedClient.iso,
       incoming.log_date,
@@ -240,6 +264,7 @@ function prepareIncomingLog(params: {
       status: canonical.status,
       percent_value: canonical.percent_value,
       qadaa_resolved_at: canonical.qadaa_resolved_at,
+      qadaa_dismissed_at: canonical.qadaa_dismissed_at,
       target_version_id: targetResult.targetVersionId,
       note: incoming.note,
       note_updated_at: clampedNoteIso,
@@ -258,6 +283,7 @@ function resolveConflictFields(params: {
     | 'status'
     | 'percent_value'
     | 'qadaa_resolved_at'
+    | 'qadaa_dismissed_at'
     | 'target_version_id'
     | 'note'
     | 'note_updated_at'
@@ -270,6 +296,7 @@ function resolveConflictFields(params: {
   status: CellStatus | null;
   percent_value: number | null;
   qadaa_resolved_at: string | null;
+  qadaa_dismissed_at: string | null;
   target_version_id: string | null;
   note: string | null;
   note_updated_at: string | null;
@@ -316,6 +343,7 @@ function resolveConflictFields(params: {
       status: incoming.status,
       percent_value: incoming.percent_value,
       qadaa_resolved_at: incoming.qadaa_resolved_at,
+      qadaa_dismissed_at: incoming.qadaa_dismissed_at,
       target_version_id: incoming.target_version_id,
       note,
       note_updated_at,
@@ -329,6 +357,7 @@ function resolveConflictFields(params: {
     status: existing.status,
     percent_value: existing.percent_value,
     qadaa_resolved_at: existing.qadaa_resolved_at,
+    qadaa_dismissed_at: existing.qadaa_dismissed_at ?? null,
     target_version_id: existing.target_version_id,
     note,
     note_updated_at,
@@ -356,6 +385,7 @@ export function resolveSyncConflict(params: {
       status: mutation.status,
       percent_value: mutation.percent_value,
       qadaa_resolved_at: mutation.qadaa_resolved_at,
+      qadaa_dismissed_at: mutation.qadaa_dismissed_at ?? null,
       target_version_id: mutation.client_target_version_id,
       note: mutation.note,
       note_updated_at: mutation.note_updated_at,
@@ -387,6 +417,7 @@ export function resolveSyncConflict(params: {
         status: prepared.status,
         percent_value: prepared.percent_value,
         qadaa_resolved_at: prepared.qadaa_resolved_at,
+        qadaa_dismissed_at: prepared.qadaa_dismissed_at,
         target_version_id: prepared.target_version_id,
         note: prepared.note,
         note_updated_at: prepared.note_updated_at,
@@ -420,6 +451,7 @@ export function resolveSyncConflict(params: {
         status: prepared.status,
         percent_value: prepared.percent_value,
         qadaa_resolved_at: prepared.qadaa_resolved_at,
+        qadaa_dismissed_at: prepared.qadaa_dismissed_at,
         target_version_id: prepared.target_version_id,
         note: prepared.note,
         note_updated_at: prepared.note_updated_at,
@@ -449,6 +481,7 @@ export function resolveSyncConflict(params: {
       status: merged.status,
       percent_value: merged.percent_value,
       qadaa_resolved_at: merged.qadaa_resolved_at,
+      qadaa_dismissed_at: merged.qadaa_dismissed_at,
       target_version_id: merged.target_version_id,
       note: merged.note,
       note_updated_at: merged.note_updated_at,
@@ -470,6 +503,7 @@ export function resolveImportMerge(params: {
     | 'status'
     | 'percent_value'
     | 'qadaa_resolved_at'
+    | 'qadaa_dismissed_at'
     | 'target_version_id'
     | 'note'
     | 'note_updated_at'
@@ -505,6 +539,7 @@ export function resolveImportMerge(params: {
         status: prepared.status,
         percent_value: prepared.percent_value,
         qadaa_resolved_at: prepared.qadaa_resolved_at,
+        qadaa_dismissed_at: prepared.qadaa_dismissed_at,
         target_version_id: prepared.target_version_id,
         note: prepared.note,
         note_updated_at: prepared.note_updated_at,
@@ -530,6 +565,7 @@ export function resolveImportMerge(params: {
       status: merged.status,
       percent_value: merged.percent_value,
       qadaa_resolved_at: merged.qadaa_resolved_at,
+      qadaa_dismissed_at: merged.qadaa_dismissed_at,
       target_version_id: merged.target_version_id,
       note: merged.note,
       note_updated_at: merged.note_updated_at,

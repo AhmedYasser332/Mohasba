@@ -163,6 +163,52 @@ export function QadaaView({
     onActionFeedback?.(`تم القضاء: ${action.title}`);
   };
 
+  const handleDismissQadaa = async (
+    action: Action,
+    logDate: string,
+    historicalTargetVersionId: string | null,
+    existingAvailabilityOverride: 'ENABLED' | 'DISABLED' | null,
+    existingNote: string | null,
+    existingNoteUpdatedAt: string | null,
+  ) => {
+    await logCellTap({
+      action,
+      logDate,
+      availability_override: existingAvailabilityOverride,
+      status: 'MISSED',
+      percent_value: null,
+      qadaa_resolved_at: null,
+      qadaa_dismissed_at: new Date().toISOString(),
+      clientTargetVersionId: historicalTargetVersionId,
+      note: existingNote,
+      note_updated_at: existingNoteUpdatedAt,
+    });
+    onActionFeedback?.(`تم تجاوز قضاء ${action.title} هذه المرة (يبقى فائتاً في الإحصائيات)`);
+  };
+
+  const handleRestoreQadaa = async (
+    action: Action,
+    logDate: string,
+    historicalTargetVersionId: string | null,
+    existingAvailabilityOverride: 'ENABLED' | 'DISABLED' | null,
+    existingNote: string | null,
+    existingNoteUpdatedAt: string | null,
+  ) => {
+    await logCellTap({
+      action,
+      logDate,
+      availability_override: existingAvailabilityOverride,
+      status: 'MISSED',
+      percent_value: null,
+      qadaa_resolved_at: null,
+      qadaa_dismissed_at: null,
+      clientTargetVersionId: historicalTargetVersionId,
+      note: existingNote,
+      note_updated_at: existingNoteUpdatedAt,
+    });
+    onActionFeedback?.(`تم إرجاع ${action.title} إلى قائمة القضاء`);
+  };
+
   const handleCatchUpTap = async (
     action: Action,
     logDate: string,
@@ -359,6 +405,27 @@ export function QadaaView({
                     >
                       <IconQadaa size="sm" />
                       <span>{AR_STRINGS.qadaa.resolveQadaaButton}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn qadaa-dismiss-btn"
+                      data-testid={`qadaa-dismiss-${item.action.id}-${item.logDate}`}
+                      title="تجاوز القضاء هذه المرة — يبقى محسوباً فائتاً في الإحصائيات دون أن يظهر في القضاء"
+                      onClick={() => {
+                        void handleDismissQadaa(
+                          item.action,
+                          item.logDate,
+                          item.targetVersion?.id ??
+                            item.log.target_version_id ??
+                            null,
+                          item.log.availability_override,
+                          item.log.note,
+                          item.log.note_updated_at,
+                        );
+                      }}
+                    >
+                      <span>تجاوز هذه المرة</span>
                     </button>
 
                     {onOpenCellEditor && (
@@ -576,6 +643,9 @@ export function QadaaView({
                   <div className="qadaa-info">
                     <div className="action-title-line">
                       <span className="action-title">{item.action.title}</span>
+                      {item.isDismissedQadaa && (
+                        <span className="target-tag">تم تجاوز القضاء</span>
+                      )}
                       {item.action.analytics_role === 'core_jamaah' && (
                         <span className="target-tag">
                           {AR_STRINGS.analytics.coreJamaahLabel}
@@ -596,6 +666,28 @@ export function QadaaView({
                   </div>
 
                   <div className="qadaa-actions">
+                    {item.isDismissedQadaa && (
+                      <button
+                        type="button"
+                        className="btn"
+                        data-testid={`qadaa-restore-${item.action.id}-${item.logDate}`}
+                        onClick={() => {
+                          void handleRestoreQadaa(
+                            item.action,
+                            item.logDate,
+                            item.targetVersion?.id ??
+                              item.log.target_version_id ??
+                              null,
+                            item.log.availability_override,
+                            item.log.note,
+                            item.log.note_updated_at,
+                          );
+                        }}
+                      >
+                        <IconQadaa size="sm" />
+                        <span>إرجاع للقضاء</span>
+                      </button>
+                    )}
                     {onOpenCellEditor && (
                       <button
                         type="button"

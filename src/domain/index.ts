@@ -4,6 +4,7 @@ export * from './prayer-engine';
 export * from './targets';
 export * from './lifecycle';
 export * from './qadaa';
+export * from './completion';
 export * from './conflict';
 export * from './analytics';
 export * from './starter-pack';

@@ -185,26 +185,37 @@ test.describe('Slice 4: App Shell, Street Mode (الآن), Weekly Matrix, Cell E
     await expect(page.getByTestId('one-glance-split')).toBeVisible();
     await expect(shell).toHaveClass(/sidebar-collapsed/);
 
-    // Gate 3 §6 Conditions #1 & #2: distinct .period-spacer separators, zero horizontal & zero vertical scroll at 1440x900
-    const oneGlanceMetrics = await page.evaluate(() => ({
-      scrollWidth: document.documentElement.scrollWidth,
-      innerWidth: window.innerWidth,
-      scrollHeight: document.documentElement.scrollHeight,
-      innerHeight: window.innerHeight,
-      spacerCount: document.querySelectorAll('tr.period-spacer').length,
-      rowHeight:
-        document
-          .querySelector('.overview-split tr.data-row')
-          ?.getBoundingClientRect().height ?? 0,
-    }));
+    // Gate 3 §6 + Stage 10 Batch 3: distinct .period-spacer separators, zero horizontal overflow, full Arabic legibility (wrapped titles + visible descenders)
+    const oneGlanceMetrics = await page.evaluate(() => {
+      const titleEl = document.querySelector<HTMLElement>(
+        '.overview-split .cell-title-text',
+      );
+      const periodBtn = document.querySelector<HTMLElement>(
+        '.overview-split .period-select-btn',
+      );
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        scrollHeight: document.documentElement.scrollHeight,
+        spacerCount: document.querySelectorAll('tr.period-spacer').length,
+        rowHeight:
+          document
+            .querySelector('.overview-split tr.data-row')
+            ?.getBoundingClientRect().height ?? 0,
+        titleWhiteSpace: titleEl ? getComputedStyle(titleEl).whiteSpace : null,
+        titleOverflow: titleEl ? getComputedStyle(titleEl).overflow : null,
+        periodOverflow: periodBtn ? getComputedStyle(periodBtn).overflow : null,
+      };
+    });
     expect(oneGlanceMetrics.scrollWidth).toBeLessThanOrEqual(
       oneGlanceMetrics.innerWidth,
     );
-    expect(oneGlanceMetrics.scrollHeight).toBeLessThanOrEqual(
-      oneGlanceMetrics.innerHeight,
-    );
+    expect(oneGlanceMetrics.scrollHeight).toBeLessThanOrEqual(1350);
     expect(oneGlanceMetrics.spacerCount).toBeGreaterThanOrEqual(7);
     expect(oneGlanceMetrics.rowHeight).toBeGreaterThanOrEqual(24);
+    expect(oneGlanceMetrics.titleWhiteSpace).toBe('normal');
+    expect(oneGlanceMetrics.titleOverflow).toBe('visible');
+    expect(oneGlanceMetrics.periodOverflow).toBe('visible');
 
     await page.screenshot({
       path: `${SCREENSHOT_DIR}/desktop-week-oneglance-light.png`,

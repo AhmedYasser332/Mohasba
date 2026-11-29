@@ -145,6 +145,7 @@ test.describe('Stage 10 Batch 2: Observability, Instant Sync, Compact Sync Dot, 
     const tapStart = Date.now();
     await doneBtn.click();
     await expect(doneBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(firstNowRow).toHaveClass(/is-done-row/);
     await expect(page.getByTestId('undo-toast')).toBeHidden();
     // Should finish syncing well under 4.5s (previously held for 5s!)
     await expect(syncBtn).toHaveAttribute('data-sync', 'synced', {
@@ -160,6 +161,58 @@ test.describe('Stage 10 Batch 2: Observability, Instant Sync, Compact Sync Dot, 
     await expect(syncBtn).toHaveAttribute('data-sync', 'synced', {
       timeout: 5_000,
     });
+
+    // 3b. Batch 3: Completing an entire period shows the architectural period celebration banner
+    await page.getByTestId('btn-period-done').click();
+    const celebrationBanner = page.getByTestId('celebration-banner');
+    await expect(celebrationBanner).toBeVisible({ timeout: 4_000 });
+    await expect(celebrationBanner).toHaveAttribute('data-tier', 'period');
+    // Undo so Fajr returns to clean state for subsequent checks
+    await page.keyboard.press('Control+z');
+    await expect(syncBtn).toHaveAttribute('data-sync', 'synced', {
+      timeout: 5_000,
+    });
+
+    // 3c. Batch 3: Per-occurrence Qadaa Dismissal & Restore flow
+    // Mark Quran Wird (qadaa-eligible, in ورد القرآن daily group) as MISSED, then dismiss & restore in Qadaa view
+    await page.getByRole('tab', { name: 'ورد القرآن' }).click();
+    const quranNowRow = page.getByTestId(
+      `now-action-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}`,
+    );
+    await expect(quranNowRow).toBeVisible();
+    await quranNowRow.locator('button[aria-label^="تسجيل فات"]').first().click();
+    await expect(syncBtn).toHaveAttribute('data-sync', 'synced', {
+      timeout: 5_000,
+    });
+
+    await page.goto(`${BASE_URL}/?view=qadaa`);
+    const quranDismissBtn = page
+      .locator(`[data-testid^="qadaa-dismiss-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}-"]`)
+      .first();
+    await expect(quranDismissBtn).toBeVisible();
+    await quranDismissBtn.click();
+    await expect(quranDismissBtn).toBeHidden({ timeout: 5_000 });
+    await expect(syncBtn).toHaveAttribute('data-sync', 'synced', {
+      timeout: 10_000,
+    });
+
+    // Dismissed item appears in Non-Recoverable tab with restore button
+    await page.getByRole('tab', { name: /فوات لا يُقضى/ }).click();
+    const quranRestoreBtn = page
+      .locator(`[data-testid^="qadaa-restore-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}-"]`)
+      .first();
+    await expect(quranRestoreBtn).toBeVisible();
+    await quranRestoreBtn.click();
+    await expect(quranRestoreBtn).toBeHidden({ timeout: 5_000 });
+
+    // Restored item returns to Open Qadaa tab
+    await page.getByRole('tab', { name: /عليّ قضاؤه/ }).click();
+    await expect(
+      page
+        .locator(`[data-testid^="qadaa-dismiss-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}-"]`)
+        .first(),
+    ).toBeVisible();
+    await page.goto(`${BASE_URL}/?view=now`);
 
     // 4. Now View "Full Day" Mode + persistence across reload + expired & live highlights
     await page.getByTestId('now-mode-fullday').click();
@@ -332,8 +385,20 @@ test.describe('Stage 10 Batch 2: Observability, Instant Sync, Compact Sync Dot, 
     expect(darkBg.theme).toBe('dark');
     expect(darkBg.bg).toBe('rgb(25, 25, 25)'); // #191919 Notion warm matte charcoal
 
-    // Open Settings -> Backup & Diagnostics -> verify events recorded
+    // Open Settings -> verify Celebrations toggle + Backup & Diagnostics
     await page.goto(`${BASE_URL}/?view=settings`);
+    const generalToggle = page.getByTestId('accordion-toggle-general');
+    if ((await generalToggle.getAttribute('aria-expanded')) !== 'true') {
+      await generalToggle.click();
+    }
+    const celebrationsToggle = page.getByTestId('pref-celebrations-enabled');
+    await expect(celebrationsToggle).toBeVisible();
+    await expect(celebrationsToggle).toBeChecked();
+    await celebrationsToggle.uncheck();
+    await expect(celebrationsToggle).not.toBeChecked();
+    await celebrationsToggle.check();
+    await expect(celebrationsToggle).toBeChecked();
+
     const backupToggle = page.getByTestId('accordion-toggle-backup');
     if ((await backupToggle.getAttribute('aria-expanded')) !== 'true') {
       await backupToggle.click();

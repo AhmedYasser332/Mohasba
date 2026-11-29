@@ -18,6 +18,10 @@ export function normalizeDailyLogRow(row: Record<string, unknown>): DailyLog {
       row.qadaa_resolved_at === null || row.qadaa_resolved_at === undefined
         ? null
         : String(row.qadaa_resolved_at),
+    qadaa_dismissed_at:
+      row.qadaa_dismissed_at === null || row.qadaa_dismissed_at === undefined
+        ? null
+        : String(row.qadaa_dismissed_at),
     target_version_id:
       row.target_version_id === null || row.target_version_id === undefined
         ? null
