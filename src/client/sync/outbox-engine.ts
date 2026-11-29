@@ -23,6 +23,10 @@ import {
   type OutboxItem,
   type OutboxState,
 } from '../db/idb';
+import {
+  parseServerTimingHeader,
+  recordDebugEvent,
+} from '../observability/debug-log';
 
 export const MAX_SYNC_BATCH_SIZE = 50;
 export const MAX_FLUSH_PASSES = 20;
@@ -543,12 +547,20 @@ export class OutboxEngine {
     );
 
     const endPerf = typeof performance !== 'undefined' ? performance.now() : this.nowFn();
+    const durationMs = Math.max(0, endPerf - startPerf);
+    recordDebugEvent({
+      level: durationMs > 120 ? 'warn' : 'info',
+      kind: 'action',
+      name: items.length > 1 ? 'idb.enqueue_batch' : 'idb.enqueue_cell',
+      idbMs: durationMs,
+      detail: `cells=${items.length} holdMs=${holdMs}`,
+    });
     this.emitBroadcast('enqueue');
     return {
       batchId,
       items,
       logs,
-      durationMs: Math.max(0, endPerf - startPerf),
+      durationMs,
     };
   }
 
@@ -949,6 +961,8 @@ export class OutboxEngine {
         }
 
         const mutationIds = batch.map((b) => b.mutation_id);
+        const netStart =
+          typeof performance !== 'undefined' ? performance.now() : this.nowFn();
         let response: Response;
         try {
           response = await this.fetchFn('/api/sync', {
@@ -964,12 +978,43 @@ export class OutboxEngine {
                 ? AbortSignal.timeout(10_000)
                 : undefined,
           });
-        } catch {
+        } catch (err) {
+          const netMs =
+            (typeof performance !== 'undefined' ? performance.now() : this.nowFn()) -
+            netStart;
+          recordDebugEvent({
+            level: 'error',
+            kind: 'sync',
+            name: 'POST /api/sync',
+            netMs,
+            detail:
+              err instanceof Error
+                ? `${err.name}: ${err.message}`
+                : 'Network error / timeout',
+          });
           return abortWithNetworkError(mutationIds);
         }
 
+        const netMs =
+          (typeof performance !== 'undefined' ? performance.now() : this.nowFn()) -
+          netStart;
+        const timing = parseServerTimingHeader(
+          response.headers.get('server-timing'),
+        );
+        const reqId = response.headers.get('x-request-id') ?? undefined;
+
         if (response.status === 401) {
           await response.body?.cancel().catch(() => {});
+          recordDebugEvent({
+            level: 'warn',
+            kind: 'sync',
+            name: 'POST /api/sync',
+            status: 401,
+            netMs,
+            ...timing,
+            reqId,
+            detail: 'Auth required',
+          });
           await this.revertInFlightToPending(mutationIds, {
             authError: 'UNLOCK_REQUIRED',
           });
@@ -986,6 +1031,16 @@ export class OutboxEngine {
 
         if (response.status === 400 || response.status === 422) {
           const errText = await response.text().catch(() => 'Validation rejected');
+          recordDebugEvent({
+            level: 'error',
+            kind: 'sync',
+            name: 'POST /api/sync',
+            status: response.status,
+            netMs,
+            ...timing,
+            reqId,
+            detail: errText.slice(0, 200),
+          });
           await this.markBatchAttentionNeeded(
             mutationIds,
             response.status,
@@ -998,6 +1053,16 @@ export class OutboxEngine {
 
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
+          recordDebugEvent({
+            level: 'error',
+            kind: 'sync',
+            name: 'POST /api/sync',
+            status: response.status,
+            netMs,
+            ...timing,
+            reqId,
+            detail: `HTTP ${response.status}`,
+          });
           return abortWithNetworkError(mutationIds);
         }
 
@@ -1019,7 +1084,18 @@ export class OutboxEngine {
             server_now: parsed.server_now,
             results: parsed.results as SyncResultItem[],
           };
-        } catch {
+        } catch (err) {
+          recordDebugEvent({
+            level: 'error',
+            kind: 'sync',
+            name: 'POST /api/sync',
+            status: response.status,
+            netMs,
+            ...timing,
+            reqId,
+            detail:
+              err instanceof Error ? err.message : 'Invalid sync JSON response',
+          });
           return abortWithNetworkError(mutationIds);
         }
 
@@ -1027,6 +1103,21 @@ export class OutboxEngine {
           data.server_now,
           data.results,
         );
+        recordDebugEvent({
+          level:
+            ackSummary.attentionCount > 0
+              ? 'error'
+              : netMs > 1500
+                ? 'warn'
+                : 'info',
+          kind: 'sync',
+          name: 'POST /api/sync',
+          status: response.status,
+          netMs,
+          ...timing,
+          reqId,
+          detail: `batch=${batch.length} applied=${ackSummary.appliedCount}${ackSummary.attentionCount > 0 ? ` rejected=${ackSummary.attentionCount}` : ''}${ackSummary.raceConflictCount > 0 ? ` race=${ackSummary.raceConflictCount}` : ''}`,
+        });
         flushedCount += batch.length;
         appliedCount += ackSummary.appliedCount;
         attentionCount += ackSummary.attentionCount;

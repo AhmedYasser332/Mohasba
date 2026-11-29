@@ -763,18 +763,20 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
     const maghribPeriodBtn = maghribPeriodTd.locator('.period-select-btn');
 
     await fajrPeriodBtn.click();
-    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(4);
+    // Clicking a period selects all 7 days of that period (4 actions * 7 days = 28 cells)
+    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(28);
     await asrPeriodBtn.click({ modifiers: ['Shift'] });
-    // الفجر (4) + الضحى والصباح (1) + الظهر (5) + العصر (3) = 13 cells
-    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(13);
+    // الفجر (4) + الضحى والصباح (1) + الظهر (5) + العصر (3) = 13 actions * 7 days = 91 cells
+    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(91);
     await maghribPeriodBtn.click({ modifiers: ['Control'] });
-    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(17);
+    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(119);
     await maghribPeriodBtn.click({ modifiers: ['Control'] });
-    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(13);
-    await page.keyboard.press('Escape');
+    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(91);
+    // Deselect via bulk-bar close so today's previously logged cells remain intact for later assertions
+    await bulkBar.getByRole('button', { name: 'إلغاء التحديد' }).click();
     await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(0);
 
-    // Pointer hold-drag across period headers: الفجر -> الظهر (4 + 1 + 5 = 10 cells)
+    // Pointer hold-drag across period headers: الفجر -> الظهر (4 + 1 + 5 = 10 actions * 7 days = 70 cells)
     const fajrPeriodBox = await fajrPeriodBtn.boundingBox();
     const dhuhrPeriodBox = await dhuhrPeriodBtn.boundingBox();
     if (!fajrPeriodBox || !dhuhrPeriodBox) {
@@ -791,9 +793,9 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       { steps: 10 },
     );
     await page.mouse.up();
-    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(10);
+    await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(70);
     await expect(bulkBar).toBeVisible();
-    await page.keyboard.press('Escape');
+    await bulkBar.getByRole('button', { name: 'إلغاء التحديد' }).click();
     await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(0);
 
     // 6k. Unrestricted past (pre-active_from Sat) & future (Fri) editing + persistence across reload

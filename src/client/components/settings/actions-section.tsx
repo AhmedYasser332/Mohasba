@@ -1096,9 +1096,11 @@ export function ActionsSection() {
                 type="submit"
                 className="btn btn-live"
                 data-testid="action-edit-save"
+                aria-busy={busy}
                 disabled={!isOnline || busy}
               >
-                حفظ العمل
+                {busy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>{busy ? 'جاري الحفظ...' : 'حفظ العمل'}</span>
               </button>
             </div>
           </form>
@@ -1159,9 +1161,11 @@ export function ActionsSection() {
               <button
                 type="submit"
                 className="btn btn-live"
+                aria-busy={busy}
                 disabled={!isOnline || busy}
               >
-                حفظ الاسم
+                {busy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>{busy ? 'جاري الحفظ...' : 'حفظ الاسم'}</span>
               </button>
             </div>
           </form>

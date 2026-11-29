@@ -13,6 +13,65 @@ export interface RouteContext {
   supabase: SupabaseClient;
 }
 
+function computeMergedIntervalMs(
+  intervals: readonly Array<{ startMs: number; endMs: number }>[number][],
+): number {
+  if (intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a.startMs - b.startMs);
+  let total = 0;
+  let curStart = sorted[0]!.startMs;
+  let curEnd = sorted[0]!.endMs;
+  for (let i = 1; i < sorted.length; i += 1) {
+    const next = sorted[i]!;
+    if (next.startMs <= curEnd) {
+      if (next.endMs > curEnd) curEnd = next.endMs;
+    } else {
+      total += Math.max(0, curEnd - curStart);
+      curStart = next.startMs;
+      curEnd = next.endMs;
+    }
+  }
+  total += Math.max(0, curEnd - curStart);
+  return total;
+}
+
+function attachTimingHeaders(
+  response: Response,
+  metrics: {
+    totalMs: number;
+    dbMs: number;
+    dbCalls: number;
+    requestId: string;
+  },
+): Response {
+  const total = Math.max(0, Math.round(metrics.totalMs * 10) / 10);
+  const db = Math.max(0, Math.round(metrics.dbMs * 10) / 10);
+  const app = Math.max(0, Math.round((total - db) * 10) / 10);
+  const serverTiming =
+    metrics.dbCalls > 0
+      ? `total;dur=${total}, db;dur=${db};desc="calls=${metrics.dbCalls}", app;dur=${app}`
+      : `total;dur=${total}, app;dur=${total}`;
+
+  try {
+    response.headers.set('server-timing', serverTiming);
+    if (!response.headers.has('x-request-id')) {
+      response.headers.set('x-request-id', metrics.requestId);
+    }
+    return response;
+  } catch {
+    const headers = new Headers(response.headers);
+    headers.set('server-timing', serverTiming);
+    if (!headers.has('x-request-id')) {
+      headers.set('x-request-id', metrics.requestId);
+    }
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+}
+
 export async function handleAppRoute(
   req: Request,
   options: {
@@ -30,21 +89,29 @@ export async function handleAppRoute(
   try {
     config = loadRuntimeConfig();
   } catch (err) {
-    const res = jsonError({
-      status: 500,
-      code: 'CONFIG_ERROR',
-      message:
-        err instanceof Error ? err.message : 'Invalid server configuration.',
-      requestId,
-    });
+    const totalMs = performance.now() - startMs;
+    const message =
+      err instanceof Error ? err.message : 'Invalid server configuration.';
+    const res = attachTimingHeaders(
+      jsonError({
+        status: 500,
+        code: 'CONFIG_ERROR',
+        message,
+        requestId,
+      }),
+      { totalMs, dbMs: 0, dbCalls: 0, requestId },
+    );
     logAccess({
       level: 'ERROR',
       requestId,
       route: options.route,
       method: req.method,
       status: 500,
-      ms: performance.now() - startMs,
+      ms: totalMs,
       code: 'CONFIG_ERROR',
+      errorName: err instanceof Error ? err.name : 'ConfigError',
+      errorMessage: message,
+      errorStack: err,
     });
     return res;
   }
@@ -56,44 +123,89 @@ export async function handleAppRoute(
   });
 
   if (!guard.ok) {
+    const totalMs = performance.now() - startMs;
+    const guardCode =
+      guard.response.status === 401
+        ? 'AUTH_REQUIRED'
+        : guard.response.status === 403
+          ? 'CSRF_REJECTED'
+          : guard.response.status === 415
+            ? 'UNSUPPORTED_MEDIA_TYPE'
+            : guard.response.status === 503
+              ? 'SETUP_INCOMPLETE'
+              : 'GUARD_REJECTED';
     logAccess({
       requestId,
       route: options.route,
       method: req.method,
       status: guard.response.status,
-      ms: performance.now() - startMs,
+      ms: totalMs,
+      code: guardCode,
     });
-    return guard.response;
+    return attachTimingHeaders(guard.response, {
+      totalMs,
+      dbMs: 0,
+      dbCalls: 0,
+      requestId,
+    });
   }
 
-  const supabase = createServerSupabaseClient(config);
+  const dbIntervals: Array<{ startMs: number; endMs: number }> = [];
+  const supabase = createServerSupabaseClient(config, {
+    onFetchTiming: (ev) => {
+      dbIntervals.push({ startMs: ev.startMs, endMs: ev.endMs });
+    },
+  });
 
   try {
     const response = await handler({ req, requestId, config, supabase });
+    const totalMs = performance.now() - startMs;
+    const dbMs = computeMergedIntervalMs(dbIntervals);
+    const dbCalls = dbIntervals.length;
     logAccess({
       requestId,
       route: options.route,
       method: req.method,
       status: response.status,
-      ms: performance.now() - startMs,
+      ms: totalMs,
+      dbMs,
+      dbCalls,
     });
-    return response;
+    return attachTimingHeaders(response, {
+      totalMs,
+      dbMs,
+      dbCalls,
+      requestId,
+    });
   } catch (err) {
     if (err instanceof ServiceError) {
-      const res = jsonError({
-        status: err.status,
-        code: err.code,
-        message: err.message,
-        details: err.details,
-        requestId,
-      });
+      const totalMs = performance.now() - startMs;
+      const dbMs = computeMergedIntervalMs(dbIntervals);
+      const dbCalls = dbIntervals.length;
+      const res = attachTimingHeaders(
+        jsonError({
+          status: err.status,
+          code: err.code,
+          message: err.message,
+          details: err.details,
+          requestId,
+        }),
+        { totalMs, dbMs, dbCalls, requestId },
+      );
       logAccess({
         requestId,
         route: options.route,
         method: req.method,
         status: err.status,
-        ms: performance.now() - startMs,
+        ms: totalMs,
+        dbMs,
+        dbCalls,
         code: err.code,
+        errorMessage: err.message,
+        errorDetails:
+          err.details && typeof err.details === 'object' && !Array.isArray(err.details)
+            ? (err.details as Record<string, unknown>)
+            : undefined,
       });
       return res;
     }
@@ -108,20 +220,31 @@ export async function handleAppRoute(
       error: err,
     });
 
-    const res = jsonError({
-      status: 500,
-      code: 'INTERNAL_ERROR',
-      message: 'An unexpected server error occurred.',
-      requestId,
-    });
+    const totalMs = performance.now() - startMs;
+    const dbMs = computeMergedIntervalMs(dbIntervals);
+    const dbCalls = dbIntervals.length;
+    const res = attachTimingHeaders(
+      jsonError({
+        status: 500,
+        code: 'INTERNAL_ERROR',
+        message: 'An unexpected server error occurred.',
+        requestId,
+      }),
+      { totalMs, dbMs, dbCalls, requestId },
+    );
     logAccess({
       level: 'ERROR',
       requestId,
       route: options.route,
       method: req.method,
       status: 500,
-      ms: performance.now() - startMs,
+      ms: totalMs,
+      dbMs,
+      dbCalls,
       code: 'INTERNAL_ERROR',
+      errorName: err instanceof Error ? err.name : 'UnknownError',
+      errorMessage: err instanceof Error ? err.message : String(err),
+      errorStack: err,
     });
     return res;
   }

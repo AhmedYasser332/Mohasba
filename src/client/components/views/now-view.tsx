@@ -19,6 +19,7 @@ import {
 } from '@/domain';
 import { useMohasba } from '../../store/mohasba-provider';
 import { ARABIC_NOUN_FORMS, formatArabicCount } from '../../utils/arabic-plural';
+import { usePersistedBoolean } from '../../utils/disclosure-storage';
 import {
   formatArabicDateFull,
   formatHhmmInTz,
@@ -100,11 +101,19 @@ export function NowView({
   const periodStripRef = useRef<HTMLDivElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameSavingRef = useRef(false);
+  const fullDayPanelRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const prevFullDayModeRef = useRef<boolean>(false);
   const [stripFade, setStripFade] = useState({ start: false, end: false });
+  const [fullDayMode, setFullDayMode] = usePersistedBoolean(
+    'mohasba.ui.now-full-day-mode',
+    false,
+  );
   const [renamingTarget, setRenamingTarget] = useState<RenamingTarget | null>(
     null,
   );
   const [renameDraft, setRenameDraft] = useState('');
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [bulkBusyKey, setBulkBusyKey] = useState<string | null>(null);
   const [editingActionId, setEditingActionId] = useState<string | null>(null);
   const [editingPeriodId, setEditingPeriodId] = useState<string | null>(null);
   const [entityMenu, setEntityMenu] = useState<EntityMenuState | null>(null);
@@ -279,18 +288,23 @@ export function NowView({
       return;
     }
     renameSavingRef.current = true;
-    setRenamingTarget(null);
-    const res =
-      target.kind === 'action'
-        ? await updateAction(target.id, { title: trimmed })
-        : await updatePeriod(target.id, { title: trimmed });
-    renameSavingRef.current = false;
-    if (res.ok) {
-      onActionFeedback(`تم تغيير الاسم إلى «${trimmed}»`);
-    } else {
-      onActionFeedback(res.errorMessage ?? 'تعذر حفظ الاسم الجديد', {
-        isError: true,
-      });
+    setRenameSaving(true);
+    try {
+      const res =
+        target.kind === 'action'
+          ? await updateAction(target.id, { title: trimmed })
+          : await updatePeriod(target.id, { title: trimmed });
+      setRenamingTarget(null);
+      if (res.ok) {
+        onActionFeedback(`تم تغيير الاسم إلى «${trimmed}»`);
+      } else {
+        onActionFeedback(res.errorMessage ?? 'تعذر حفظ الاسم الجديد', {
+          isError: true,
+        });
+      }
+    } finally {
+      renameSavingRef.current = false;
+      setRenameSaving(false);
     }
   }, [
     isOnline,
@@ -410,7 +424,7 @@ export function NowView({
       }
 
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      if (orderedTabIds.length === 0) return;
+      if (fullDayMode || orderedTabIds.length === 0) return;
 
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
@@ -431,6 +445,7 @@ export function NowView({
   }, [
     activePeriod?.id,
     entityMenu,
+    fullDayMode,
     isMultiLiveView,
     onSelectDate,
     onSelectPeriodId,
@@ -438,6 +453,24 @@ export function NowView({
     renamingTarget,
     selectedDate,
   ]);
+
+  // Gently scroll the first currently open period into view when toggling Full Day mode on today
+  useEffect(() => {
+    const justEnteredFullDay = fullDayMode && !prevFullDayModeRef.current;
+    prevFullDayModeRef.current = fullDayMode;
+    if (!justEnteredFullDay) return;
+    const firstLiveId = liveOpenEntries[0]?.period.id;
+    if (!firstLiveId) return;
+    const targetEl = fullDayPanelRefs.current.get(firstLiveId);
+    if (!targetEl || typeof targetEl.scrollIntoView !== 'function') return;
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    targetEl.scrollIntoView({
+      behavior: reduceMotion ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }, [fullDayMode, liveOpenEntries]);
 
   const updateStripFade = useCallback(() => {
     const el = periodStripRef.current;
@@ -624,21 +657,47 @@ export function NowView({
   };
 
   const handleBulkMosque = async (periodId: string) => {
-    const res = await logBulkMosqueDone(periodId, selectedDate);
-    if (res.items.length > 0) {
-      onActionFeedback(
-        `تم تسجيل ${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)} في المسجد`,
-      );
+    const key = `mosque:${periodId}`;
+    if (bulkBusyKey !== null) return;
+    setBulkBusyKey(key);
+    try {
+      const res = await logBulkMosqueDone(periodId, selectedDate);
+      if (res.items.length > 0) {
+        onActionFeedback(
+          `تم تسجيل ${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)} في المسجد`,
+        );
+      }
+    } finally {
+      setBulkBusyKey(null);
     }
   };
 
   const handleBulkPeriod = async (periodId: string) => {
-    const res = await logBulkPeriodDone(periodId, selectedDate);
-    if (res.items.length > 0) {
-      onActionFeedback(
-        `تم تسجيل الفترة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`,
-      );
+    const key = `period:${periodId}`;
+    if (bulkBusyKey !== null) return;
+    setBulkBusyKey(key);
+    try {
+      const res = await logBulkPeriodDone(periodId, selectedDate);
+      if (res.items.length > 0) {
+        onActionFeedback(
+          `تم تسجيل الفترة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`,
+        );
+      }
+    } finally {
+      setBulkBusyKey(null);
     }
+  };
+
+  const scrollToFullDayPeriod = (periodId: string) => {
+    const el = fullDayPanelRefs.current.get(periodId);
+    if (!el || typeof el.scrollIntoView !== 'function') return;
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({
+      behavior: reduceMotion ? 'auto' : 'smooth',
+      block: 'start',
+    });
   };
 
   const renderActionRow = (action: Action) => {
@@ -710,31 +769,37 @@ export function NowView({
           <div className="action-info">
             <div className="action-title-line">
               {isRenamingAction ? (
-                <input
-                  ref={renameInputRef}
-                  type="text"
-                  maxLength={120}
-                  className="inline-rename-input"
-                  aria-label={`إعادة تسمية ${action.title}`}
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      e.stopPropagation();
+                <span className="inline-rename-wrap">
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    maxLength={120}
+                    disabled={renameSaving}
+                    className="inline-rename-input"
+                    aria-label={`إعادة تسمية ${action.title}`}
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void commitRename();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelRename();
+                      }
+                    }}
+                    onBlur={() => {
                       void commitRename();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelRename();
-                    }
-                  }}
-                  onBlur={() => {
-                    void commitRename();
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                />
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  />
+                  {renameSaving && (
+                    <span className="btn-spinner" aria-hidden="true" />
+                  )}
+                </span>
               ) : (
                 <span
                   className="action-title is-editable-title"
@@ -777,7 +842,7 @@ export function NowView({
                 </span>
               )}
               {isExpired && (
-                <span className="target-tag expired-tag">غير مسجّل</span>
+                <span className="target-tag expired-tag">فات وقته</span>
               )}
               {isDisabled && <span className="target-tag">معذور اليوم</span>}
             </div>
@@ -899,6 +964,7 @@ export function NowView({
   const renderPeriodPanel = (
     period: Period,
     windowOverride?: ResolvedPeriodWindow | null,
+    options?: { isFullDayItem?: boolean },
   ) => {
     const periodWindow =
       windowOverride ??
@@ -906,6 +972,8 @@ export function NowView({
         ? (dayWindowsByPeriodId.get(period.id) ?? null)
         : null);
 
+    const isLivePeriod =
+      selectedDate === todayIslamicDate && openLivePeriodIds.has(period.id);
     const isClosing = Boolean(periodWindow?.isPreExpiry);
     const horizonPct = periodWindow
       ? periodWindow.isExpired
@@ -930,7 +998,7 @@ export function NowView({
       .sort((a, b) => a.sort_order - b.sort_order);
 
     const boundLeftActions =
-      period.side === 'TIME_BOUND'
+      period.side === 'TIME_BOUND' && !options?.isFullDayItem
         ? actions
             .filter(
               (a) =>
@@ -939,6 +1007,25 @@ export function NowView({
             )
             .sort((a, b) => a.sort_order - b.sort_order)
         : [];
+
+    let expiredUnloggedCount = 0;
+    for (const act of periodActions) {
+      const display = resolveCellDisplay({
+        action: act,
+        logDate: selectedDate,
+        logsByKey,
+        periodsById,
+        periods,
+        targetVersions,
+        targetVersionsById,
+        settings,
+        nowMs,
+        windowCache,
+      });
+      if (display.state === 'UNLOGGED_EXPIRED') {
+        expiredUnloggedCount += 1;
+      }
+    }
 
     const hasMosqueActions = periodActions.some(
       (a) => a.is_mosque_action && !a.supports_percentage,
@@ -968,42 +1055,66 @@ export function NowView({
 
     const isRenamingPeriod =
       renamingTarget?.kind === 'period' && renamingTarget.id === period.id;
+    const isMosqueBusy = bulkBusyKey === `mosque:${period.id}`;
+    const isPeriodBusy = bulkBusyKey === `period:${period.id}`;
+    const showFullDayHighlight = Boolean(options?.isFullDayItem);
 
     return (
       <section
         key={period.id}
-        className="panel"
+        ref={(el) => {
+          if (el) {
+            fullDayPanelRefs.current.set(period.id, el);
+          } else {
+            fullDayPanelRefs.current.delete(period.id);
+          }
+        }}
+        className={`panel ${
+          showFullDayHighlight && isLivePeriod ? 'is-live-period' : ''
+        } ${
+          showFullDayHighlight && !isLivePeriod && expiredUnloggedCount > 0
+            ? 'has-expired-unlogged'
+            : ''
+        }`}
         data-testid={`now-period-panel-${period.id}`}
+        data-live-period={isLivePeriod ? 'true' : undefined}
+        data-expired-count={expiredUnloggedCount > 0 ? expiredUnloggedCount : undefined}
         aria-label={`أعمال ${period.title}`}
       >
         <div className="window-header">
           <div className="window-header-start">
             {isRenamingPeriod ? (
-              <input
-                ref={renameInputRef}
-                type="text"
-                maxLength={80}
-                className="inline-rename-input inline-rename-input-title"
-                aria-label={`إعادة تسمية ${period.title}`}
-                value={renameDraft}
-                onChange={(e) => setRenameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.stopPropagation();
+              <span className="inline-rename-wrap">
+                <input
+                  ref={renameInputRef}
+                  type="text"
+                  maxLength={80}
+                  disabled={renameSaving}
+                  className="inline-rename-input inline-rename-input-title"
+                  aria-label={`إعادة تسمية ${period.title}`}
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void commitRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      cancelRename();
+                    }
+                  }}
+                  onBlur={() => {
                     void commitRename();
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    cancelRename();
-                  }
-                }}
-                onBlur={() => {
-                  void commitRename();
-                }}
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-              />
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                />
+                {renameSaving && (
+                  <span className="btn-spinner" aria-hidden="true" />
+                )}
+              </span>
             ) : (
               <h2
                 className="window-title is-editable-title"
@@ -1018,6 +1129,23 @@ export function NowView({
                   ? `فترة ${period.title}`
                   : period.title}
               </h2>
+            )}
+            {isLivePeriod && showFullDayHighlight && (
+              <span
+                className="now-live-badge"
+                data-testid={`now-live-badge-${period.id}`}
+              >
+                <span className="live-indicator" aria-hidden="true" />
+                <span>الفترة الحالية</span>
+              </span>
+            )}
+            {expiredUnloggedCount > 0 && showFullDayHighlight && (
+              <span
+                className="now-expired-badge nums"
+                data-testid={`now-expired-badge-${period.id}`}
+              >
+                {expiredUnloggedCount} فات وقته
+              </span>
             )}
           </div>
 
@@ -1088,16 +1216,23 @@ export function NowView({
                 className="btn btn-live"
                 data-testid="btn-mosque-done"
                 data-period-id={period.id}
-                disabled={eligibleMosqueCount === 0}
+                aria-busy={isMosqueBusy}
+                disabled={eligibleMosqueCount === 0 || bulkBusyKey !== null}
                 onClick={() => {
                   void handleBulkMosque(period.id);
                 }}
               >
-                <IconMosque size="sm" />
+                {isMosqueBusy ? (
+                  <span className="btn-spinner" aria-hidden="true" />
+                ) : (
+                  <IconMosque size="sm" />
+                )}
                 <span>
-                  {eligibleMosqueCount > 0
-                    ? `${AR_STRINGS.street.mosqueDoneButton} (${eligibleMosqueCount})`
-                    : 'تم تسجيل أعمال المسجد'}
+                  {isMosqueBusy
+                    ? 'جاري التسجيل...'
+                    : eligibleMosqueCount > 0
+                      ? `${AR_STRINGS.street.mosqueDoneButton} (${eligibleMosqueCount})`
+                      : 'تم تسجيل أعمال المسجد'}
                 </span>
               </button>
             )}
@@ -1107,16 +1242,23 @@ export function NowView({
               className={`btn ${hasMosqueActions ? '' : 'btn-live'}`}
               data-testid="btn-period-done"
               data-period-id={period.id}
-              disabled={eligiblePeriodCount === 0}
+              aria-busy={isPeriodBusy}
+              disabled={eligiblePeriodCount === 0 || bulkBusyKey !== null}
               onClick={() => {
                 void handleBulkPeriod(period.id);
               }}
             >
-              <IconCheckAll size="sm" />
+              {isPeriodBusy ? (
+                <span className="btn-spinner" aria-hidden="true" />
+              ) : (
+                <IconCheckAll size="sm" />
+              )}
               <span>
-                {eligiblePeriodCount > 0
-                  ? `${AR_STRINGS.street.periodDoneButton} (${eligiblePeriodCount})`
-                  : 'تم تسجيل الفترة بالكامل'}
+                {isPeriodBusy
+                  ? 'جاري التسجيل...'
+                  : eligiblePeriodCount > 0
+                    ? `${AR_STRINGS.street.periodDoneButton} (${eligiblePeriodCount})`
+                    : 'تم تسجيل الفترة بالكامل'}
               </span>
             </button>
           </div>
@@ -1248,76 +1390,144 @@ export function NowView({
         </div>
       )}
 
-      <div
-        className={`period-strip-wrap ${stripFade.start ? 'fade-start' : ''} ${
-          stripFade.end ? 'fade-end' : ''
-        }`}
-      >
+      <div className="now-toolbar-row">
         <div
-          ref={periodStripRef}
-          className="period-strip"
-          role="tablist"
-          aria-label="فترات اليوم والمجموعات"
-          onScroll={updateStripFade}
+          className="now-mode-switch"
+          role="group"
+          aria-label="طريقة عرض فترات اليوم"
+          data-testid="now-mode-toggle"
         >
-          {hasMultiLiveTab && (
-            <button
-              type="button"
-              role="tab"
-              data-testid="period-pill-live-all"
-              className="period-pill period-pill-live-all"
-              aria-selected={selectedPeriodId === null}
-              onClick={() => onSelectPeriodId(null)}
-            >
-              <span className="live-indicator" />
-              <span className="nums">الآن ({liveOpenEntries.length})</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className={`now-mode-btn ${!fullDayMode ? 'is-active' : ''}`}
+            data-testid="now-mode-single"
+            aria-pressed={!fullDayMode}
+            onClick={() => setFullDayMode(false)}
+          >
+            فترة محددة
+          </button>
+          <button
+            type="button"
+            className={`now-mode-btn ${fullDayMode ? 'is-active' : ''}`}
+            data-testid="now-mode-fullday"
+            aria-pressed={fullDayMode}
+            onClick={() => setFullDayMode(true)}
+          >
+            اليوم كامل
+          </button>
+        </div>
 
-          {activeTimePeriods.map((p) => {
-            const isSelected = !isMultiLiveView && activePeriod?.id === p.id;
-            const isLive =
-              selectedDate === todayIslamicDate && openLivePeriodIds.has(p.id);
-            return (
+        <div
+          className={`period-strip-wrap ${stripFade.start ? 'fade-start' : ''} ${
+            stripFade.end ? 'fade-end' : ''
+          }`}
+        >
+          <div
+            ref={periodStripRef}
+            className="period-strip"
+            role="tablist"
+            aria-label="فترات اليوم والمجموعات"
+            onScroll={updateStripFade}
+          >
+            {!fullDayMode && hasMultiLiveTab && (
               <button
-                key={p.id}
                 type="button"
                 role="tab"
-                className="period-pill"
-                aria-selected={isSelected}
-                onClick={() => onSelectPeriodId(p.id)}
-                onContextMenu={(e) => openPeriodContextMenu(e, p)}
+                data-testid="period-pill-live-all"
+                className="period-pill period-pill-live-all"
+                aria-selected={selectedPeriodId === null}
+                onClick={() => onSelectPeriodId(null)}
               >
-                {isLive && <span className="live-indicator" />}
-                <span>{p.title}</span>
+                <span className="live-indicator" />
+                <span className="nums">الآن ({liveOpenEntries.length})</span>
               </button>
-            );
-          })}
+            )}
 
-          {activeTimePeriods.length > 0 && activeDailyGroups.length > 0 && (
-            <span className="period-divider" aria-hidden="true" />
-          )}
+            {activeTimePeriods.map((p) => {
+              const isSelected =
+                !fullDayMode && !isMultiLiveView && activePeriod?.id === p.id;
+              const isLive =
+                selectedDate === todayIslamicDate && openLivePeriodIds.has(p.id);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="tab"
+                  className="period-pill"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    onSelectPeriodId(p.id);
+                    if (fullDayMode) {
+                      scrollToFullDayPeriod(p.id);
+                    }
+                  }}
+                  onContextMenu={(e) => openPeriodContextMenu(e, p)}
+                >
+                  {isLive && <span className="live-indicator" />}
+                  <span>{p.title}</span>
+                </button>
+              );
+            })}
 
-          {activeDailyGroups.map((g) => {
-            const isSelected = !isMultiLiveView && activePeriod?.id === g.id;
-            return (
-              <button
-                key={g.id}
-                type="button"
-                role="tab"
-                className="period-pill"
-                aria-selected={isSelected}
-                onClick={() => onSelectPeriodId(g.id)}
-                onContextMenu={(e) => openPeriodContextMenu(e, g)}
-              >
-                <span>{g.title}</span>
-              </button>
-            );
-          })}
+            {activeTimePeriods.length > 0 && activeDailyGroups.length > 0 && (
+              <span className="period-divider" aria-hidden="true" />
+            )}
+
+            {activeDailyGroups.map((g) => {
+              const isSelected =
+                !fullDayMode && !isMultiLiveView && activePeriod?.id === g.id;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  role="tab"
+                  className="period-pill"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    onSelectPeriodId(g.id);
+                    if (fullDayMode) {
+                      scrollToFullDayPeriod(g.id);
+                    }
+                  }}
+                  onContextMenu={(e) => openPeriodContextMenu(e, g)}
+                >
+                  <span>{g.title}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {isMultiLiveView ? (
+      {fullDayMode ? (
+        <div className="now-fullday-stack" data-testid="now-fullday-stack">
+          {activeTimePeriods.length === 0 && activeDailyGroups.length === 0 ? (
+            <section className="panel">
+              <div className="empty-state">
+                <span>{AR_STRINGS.street.activeWindowEmpty}</span>
+              </div>
+            </section>
+          ) : (
+            <>
+              {activeTimePeriods.map((period) =>
+                renderPeriodPanel(period, undefined, { isFullDayItem: true }),
+              )}
+              {activeTimePeriods.length > 0 && activeDailyGroups.length > 0 && (
+                <div className="now-fullday-divider" role="separator">
+                  <span className="now-concurrent-divider-rule" aria-hidden="true" />
+                  <span className="now-fullday-divider-label">
+                    أعمال يومية مرنة (غير مقيدة بوقت)
+                  </span>
+                  <span className="now-concurrent-divider-rule" aria-hidden="true" />
+                </div>
+              )}
+              {activeDailyGroups.map((group) =>
+                renderPeriodPanel(group, undefined, { isFullDayItem: true }),
+              )}
+            </>
+          )}
+        </div>
+      ) : isMultiLiveView ? (
         <div className="now-concurrent-stack">
           {liveOpenEntries.map((entry, idx) => (
             <React.Fragment key={entry.period.id}>

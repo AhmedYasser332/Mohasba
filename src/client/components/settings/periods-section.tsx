@@ -793,9 +793,11 @@ export function PeriodsSection() {
               <button
                 type="submit"
                 className="btn btn-live"
+                aria-busy={busy}
                 disabled={!isOnline || busy}
               >
-                حفظ الفترة
+                {busy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>{busy ? 'جاري الحفظ...' : 'حفظ الفترة'}</span>
               </button>
             </div>
           </form>

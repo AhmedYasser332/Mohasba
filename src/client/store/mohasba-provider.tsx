@@ -48,7 +48,6 @@ import {
 import {
   computeBackoffMs,
   computeSyncBadgeState,
-  DEFAULT_UNDO_HOLD_MS,
   OutboxEngine,
   SYNC_BROADCAST_CHANNEL,
   type BootstrapPayload,
@@ -61,6 +60,24 @@ import {
   type SyncBroadcastMessage,
   type UndoResult,
 } from '../sync/outbox-engine';
+import {
+  parseServerTimingHeader,
+  recordDebugEvent,
+} from '../observability/debug-log';
+
+const DEFAULT_PROVIDER_HOLD_MS = 0;
+const UNDO_MEMORY_WINDOW_MS = 30_000;
+
+interface UndoMemorySnapshot {
+  action: Action;
+  logDate: string;
+  priorLog: LocalDailyLog | null;
+}
+
+type LastUndoMemoryEntry = ActiveUndoToast & {
+  createdAt: number;
+  priorSnapshots: UndoMemorySnapshot[];
+};
 
 export type AuthStatus =
   | 'checking'
@@ -276,7 +293,9 @@ export function MohasbaProvider({
   const sessionEpochRef = useRef(0);
   const bootstrapAbortRef = useRef<AbortController | null>(null);
   const inFlightBootstrapRef = useRef<Promise<boolean> | null>(null);
-  const lastUndoTargetRef = useRef<(ActiveUndoToast & { createdAt: number }) | null>(null);
+  const flushInFlightRef = useRef(false);
+  const reflushRequestedRef = useRef(false);
+  const lastUndoTargetRef = useRef<LastUndoMemoryEntry | null>(null);
 
   const syncStateFromIdb = useCallback(async () => {
     const state = await engine.readHydrationState();
@@ -296,30 +315,75 @@ export function MohasbaProvider({
   }, [engine]);
 
   const flushOutbox = useCallback(async (): Promise<FlushResult> => {
-    setIsSyncing(true);
-    try {
-      const res = await engine.flushOutbox({
-        releaseAllHolds: false,
-        ifAvailableLock: true,
-      });
-      await syncStateFromIdb();
+    if (flushInFlightRef.current) {
+      reflushRequestedRef.current = true;
+      return {
+        ok: true,
+        reason: 'locked',
+        flushedCount: 0,
+        appliedCount: 0,
+        attentionCount: 0,
+        remainingActiveCount: 0,
+      };
+    }
 
-      if (res.reason === 'auth_required') {
-        setAuthStatus('locked');
-      } else if (res.reason === 'network_error') {
-        const state = await engine.readHydrationState();
-        const delayMs = computeBackoffMs(state.consecutiveFailures);
-        if (delayMs > 0 && mountedRef.current) {
-          if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-          retryTimerRef.current = setTimeout(() => {
-            if (mountedRef.current && navigator.onLine !== false) {
-              void flushOutbox();
-            }
-          }, delayMs);
+    flushInFlightRef.current = true;
+    setIsSyncing(true);
+    let lastResult: FlushResult = {
+      ok: true,
+      flushedCount: 0,
+      appliedCount: 0,
+      attentionCount: 0,
+      remainingActiveCount: 0,
+    };
+
+    try {
+      do {
+        reflushRequestedRef.current = false;
+        const res = await engine.flushOutbox({
+          releaseAllHolds: false,
+          ifAvailableLock: true,
+        });
+        lastResult = res;
+        await syncStateFromIdb();
+
+        if (res.reason === 'auth_required') {
+          setAuthStatus('locked');
+          break;
         }
-      }
-      return res;
+        if (res.reason === 'offline') {
+          break;
+        }
+        if (res.reason === 'locked' && res.remainingActiveCount > 0) {
+          // Cross-tab lock held by another tab; schedule a short single retry.
+          if (mountedRef.current && navigator.onLine !== false) {
+            if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = setTimeout(() => {
+              if (mountedRef.current && navigator.onLine !== false) {
+                void flushOutbox();
+              }
+            }, 250);
+          }
+          break;
+        }
+        if (res.reason === 'network_error') {
+          const state = await engine.readHydrationState();
+          const delayMs = computeBackoffMs(state.consecutiveFailures);
+          if (delayMs > 0 && mountedRef.current) {
+            if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = setTimeout(() => {
+              if (mountedRef.current && navigator.onLine !== false) {
+                void flushOutbox();
+              }
+            }, delayMs);
+          }
+          break;
+        }
+      } while (reflushRequestedRef.current && mountedRef.current);
+
+      return lastResult;
     } finally {
+      flushInFlightRef.current = false;
       if (mountedRef.current) {
         setIsSyncing(false);
       }
@@ -377,11 +441,17 @@ export function MohasbaProvider({
             ? `/api/bootstrap?since=${encodeURIComponent(state.lastSyncedAt!)}`
             : '/api/bootstrap';
 
+          const netStart = performance.now();
           const response = await fetch(url, {
             method: 'GET',
             credentials: 'same-origin',
             signal: controller.signal,
           });
+          const netMs = performance.now() - netStart;
+          const timing = parseServerTimingHeader(
+            response.headers.get('server-timing'),
+          );
+          const reqId = response.headers.get('x-request-id') ?? undefined;
 
           if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
             return false;
@@ -389,16 +459,45 @@ export function MohasbaProvider({
 
           if (response.status === 401) {
             await response.body?.cancel().catch(() => {});
+            recordDebugEvent({
+              level: 'warn',
+              kind: 'api',
+              name: useDelta ? 'GET /api/bootstrap?since' : 'GET /api/bootstrap',
+              status: 401,
+              netMs,
+              ...timing,
+              reqId,
+            });
             setAuthStatus('locked');
             return false;
           }
           if (response.status === 503) {
             await response.body?.cancel().catch(() => {});
+            recordDebugEvent({
+              level: 'warn',
+              kind: 'api',
+              name: useDelta ? 'GET /api/bootstrap?since' : 'GET /api/bootstrap',
+              status: 503,
+              netMs,
+              ...timing,
+              reqId,
+              detail: 'Setup incomplete',
+            });
             setAuthStatus('setup_incomplete');
             return false;
           }
           if (!response.ok) {
             await response.body?.cancel().catch(() => {});
+            recordDebugEvent({
+              level: 'error',
+              kind: 'api',
+              name: useDelta ? 'GET /api/bootstrap?since' : 'GET /api/bootstrap',
+              status: response.status,
+              netMs,
+              ...timing,
+              reqId,
+              detail: `HTTP ${response.status}`,
+            });
             return false;
           }
 
@@ -407,7 +506,20 @@ export function MohasbaProvider({
             return false;
           }
 
+          const idbStart = performance.now();
           await engine.mergeBootstrapIntoIdb(payload);
+          const idbMs = performance.now() - idbStart;
+          recordDebugEvent({
+            level: netMs > 1800 ? 'warn' : 'info',
+            kind: 'api',
+            name: useDelta ? 'GET /api/bootstrap?since' : 'GET /api/bootstrap',
+            status: response.status,
+            netMs,
+            idbMs,
+            ...timing,
+            reqId,
+            detail: `logs=${payload.daily_logs.length} actions=${payload.actions.length}`,
+          });
           if (epoch !== sessionEpochRef.current) {
             return false;
           }
@@ -423,7 +535,15 @@ export function MohasbaProvider({
           }
           await syncStateFromIdb();
           return true;
-        } catch {
+        } catch (err) {
+          if (!(err instanceof DOMException && err.name === 'AbortError')) {
+            recordDebugEvent({
+              level: 'error',
+              kind: 'api',
+              name: 'GET /api/bootstrap',
+              detail: err instanceof Error ? err.message : 'Network error',
+            });
+          }
           return false;
         }
       })();
@@ -556,7 +676,7 @@ export function MohasbaProvider({
   const enqueueAndSchedule = useCallback(
     async (
       inputs: readonly CellMutationInput[],
-      holdMs: number = DEFAULT_UNDO_HOLD_MS,
+      holdMs: number = DEFAULT_PROVIDER_HOLD_MS,
       showUndoToast: boolean = false,
     ): Promise<EnqueueResult> => {
       const res = await engine.enqueueCellMutations(inputs, {
@@ -565,24 +685,42 @@ export function MohasbaProvider({
       });
       await syncStateFromIdb();
 
-      if (res.items.length > 0 && holdMs > 0) {
+      if (res.items.length > 0) {
         const first = res.items[0]!;
         const now = Date.now();
+        const inputByCellKey = new Map(
+          inputs.map((inp) => [makeCellKey(inp.action.id, inp.logDate), inp]),
+        );
+        const priorSnapshots: UndoMemorySnapshot[] = [];
+        for (const item of res.items) {
+          const matchedInput = inputByCellKey.get(item.cell_key);
+          if (!matchedInput) continue;
+          priorSnapshots.push({
+            action: matchedInput.action,
+            logDate: item.log_date,
+            priorLog: item.undo_prior_snapshot,
+          });
+        }
+        const effectiveUndoMs = holdMs > 0 ? holdMs : UNDO_MEMORY_WINDOW_MS;
         const target: ActiveUndoToast = {
           id: res.batchId ?? first.mutation_id,
           kind: res.batchId ? 'batch' : 'single',
           mutationId: res.batchId ? null : first.mutation_id,
           batchId: res.batchId,
           cellCount: res.items.length,
-          expiresAt: now + holdMs,
+          expiresAt: now + effectiveUndoMs,
         };
-        lastUndoTargetRef.current = { ...target, createdAt: now };
-        if (showUndoToast) {
+        lastUndoTargetRef.current = {
+          ...target,
+          createdAt: now,
+          priorSnapshots,
+        };
+        if (showUndoToast && holdMs > 0) {
           setActiveUndoToast(target);
         }
-      } else if (res.items.length > 0) {
-        lastUndoTargetRef.current = null;
-        void flushOutbox();
+        if (holdMs <= 0) {
+          void flushOutbox();
+        }
       }
 
       return res;
@@ -593,7 +731,7 @@ export function MohasbaProvider({
   const logCellTap = useCallback(
     async (
       input: CellMutationInput,
-      holdMs: number = DEFAULT_UNDO_HOLD_MS,
+      holdMs: number = DEFAULT_PROVIDER_HOLD_MS,
       showUndoToast: boolean = false,
     ): Promise<EnqueueResult> => enqueueAndSchedule([input], holdMs, showUndoToast),
     [enqueueAndSchedule],
@@ -602,7 +740,7 @@ export function MohasbaProvider({
   const logCellBatch = useCallback(
     async (
       inputs: readonly CellMutationInput[],
-      holdMs: number = DEFAULT_UNDO_HOLD_MS,
+      holdMs: number = DEFAULT_PROVIDER_HOLD_MS,
       showUndoToast: boolean = false,
     ): Promise<EnqueueResult> => enqueueAndSchedule(inputs, holdMs, showUndoToast),
     [enqueueAndSchedule],
@@ -626,7 +764,7 @@ export function MohasbaProvider({
         percent_value: CellMutationInput['percent_value'];
         qadaa_resolved_at: CellMutationInput['qadaa_resolved_at'];
       }[],
-      holdMs: number = DEFAULT_UNDO_HOLD_MS,
+      holdMs: number = DEFAULT_PROVIDER_HOLD_MS,
       showUndoToast: boolean = false,
     ): Promise<EnqueueResult> => {
       const actionsById = new Map(actions.map((a) => [a.id, a]));
@@ -657,7 +795,7 @@ export function MohasbaProvider({
         periods,
         logsByKey,
       });
-      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, false);
+      return enqueuePlannedMutations(planned, DEFAULT_PROVIDER_HOLD_MS, false);
     },
     [actions, enqueuePlannedMutations, logsByKey, periods],
   );
@@ -671,7 +809,7 @@ export function MohasbaProvider({
         periods,
         logsByKey,
       });
-      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, false);
+      return enqueuePlannedMutations(planned, DEFAULT_PROVIDER_HOLD_MS, false);
     },
     [actions, enqueuePlannedMutations, logsByKey, periods],
   );
@@ -684,7 +822,7 @@ export function MohasbaProvider({
         periods,
         logsByKey,
       });
-      return enqueuePlannedMutations(planned);
+      return enqueuePlannedMutations(planned, DEFAULT_PROVIDER_HOLD_MS, false);
     },
     [actions, enqueuePlannedMutations, logsByKey, periods],
   );
@@ -742,14 +880,55 @@ export function MohasbaProvider({
       return { undoneCount: 0, cellKeys: [] };
     }
     lastUndoTargetRef.current = null;
+
+    let res: UndoResult = { undoneCount: 0, cellKeys: [] };
     if (target.kind === 'batch' && target.batchId) {
-      return undoBatch(target.batchId);
+      res = await undoBatch(target.batchId);
+    } else if (target.mutationId) {
+      res = await undoMutation(target.mutationId);
     }
-    if (target.mutationId) {
-      return undoMutation(target.mutationId);
+
+    const undoneKeySet = new Set(res.cellKeys);
+    const remainingSnapshots = target.priorSnapshots.filter(
+      ({ action, logDate }) => !undoneKeySet.has(makeCellKey(action.id, logDate)),
+    );
+
+    if (remainingSnapshots.length === 0) {
+      return res;
     }
-    return { undoneCount: 0, cellKeys: [] };
-  }, [undoBatch, undoMutation]);
+
+    // Outbox item(s) already started/finished syncing (holdMs = 0); restore exact prior cell states immediately.
+    const restoreInputs: CellMutationInput[] = remainingSnapshots.map(
+      ({ action, logDate, priorLog }) => ({
+        action,
+        logDate,
+        availability_override: priorLog?.availability_override ?? null,
+        status: priorLog?.status ?? null,
+        percent_value: priorLog?.percent_value ?? null,
+        qadaa_resolved_at: priorLog?.qadaa_resolved_at ?? null,
+        clientTargetVersionId: priorLog?.target_version_id ?? null,
+        note: priorLog?.note ?? null,
+        note_updated_at: priorLog?.note_updated_at ?? null,
+      }),
+    );
+
+    const restoreRes = await engine.enqueueCellMutations(restoreInputs, {
+      targetVersions,
+      holdMs: 0,
+    });
+    await syncStateFromIdb();
+    if (restoreRes.items.length > 0) {
+      void flushOutbox();
+    }
+    const combinedKeys = [
+      ...res.cellKeys,
+      ...restoreRes.items.map((item) => item.cell_key),
+    ];
+    return {
+      undoneCount: res.undoneCount + restoreRes.items.length,
+      cellKeys: combinedKeys,
+    };
+  }, [engine, flushOutbox, syncStateFromIdb, targetVersions, undoBatch, undoMutation]);
 
   const getLastUndoCreatedAt = useCallback((): number | null => {
     const target = lastUndoTargetRef.current;
@@ -845,6 +1024,7 @@ export function MohasbaProvider({
         }
       }
 
+      const netStart = performance.now();
       try {
         const headers: Record<string, string> = {
           'X-Requested-With': 'fetch',
@@ -858,10 +1038,23 @@ export function MohasbaProvider({
           credentials: 'same-origin',
           body: body !== undefined ? JSON.stringify(body) : undefined,
         });
+        const netMs = performance.now() - netStart;
+        const timing = parseServerTimingHeader(res.headers.get('server-timing'));
+        const reqId = res.headers.get('x-request-id') ?? undefined;
 
         if (res.status === 401) {
           setAuthStatus('locked');
           const err = await parseApiError(res);
+          recordDebugEvent({
+            level: 'warn',
+            kind: 'api',
+            name: `${method} ${url}`,
+            status: 401,
+            netMs,
+            ...timing,
+            reqId,
+            detail: `${err.code}: ${err.message}`,
+          });
           return {
             ok: false,
             errorCode: err.code,
@@ -872,6 +1065,16 @@ export function MohasbaProvider({
 
         if (!res.ok) {
           const err = await parseApiError(res);
+          recordDebugEvent({
+            level: res.status >= 500 ? 'error' : 'warn',
+            kind: 'api',
+            name: `${method} ${url}`,
+            status: res.status,
+            netMs,
+            ...timing,
+            reqId,
+            detail: `${err.code}: ${err.message}`,
+          });
           return {
             ok: false,
             errorCode: err.code,
@@ -881,11 +1084,28 @@ export function MohasbaProvider({
         }
 
         const data = (await res.json()) as T;
+        recordDebugEvent({
+          level: netMs > 1800 ? 'warn' : 'info',
+          kind: 'api',
+          name: `${method} ${url}`,
+          status: res.status,
+          netMs,
+          ...timing,
+          reqId,
+        });
         if (!options.skipRefresh) {
           await refreshBootstrap({ full: true });
         }
         return { ok: true, data };
-      } catch {
+      } catch (err) {
+        const netMs = performance.now() - netStart;
+        recordDebugEvent({
+          level: 'error',
+          kind: 'api',
+          name: `${method} ${url}`,
+          netMs,
+          detail: err instanceof Error ? err.message : 'Network request failed.',
+        });
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',

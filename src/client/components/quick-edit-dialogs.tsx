@@ -571,9 +571,11 @@ function QuickActionEditContent({
                 type="submit"
                 className="btn btn-live"
                 data-testid="quick-action-edit-save"
+                aria-busy={busy}
                 disabled={!isOnline || busy || !form.title.trim()}
               >
-                حفظ التعديلات
+                {busy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>{busy ? 'جاري الحفظ...' : 'حفظ التعديلات'}</span>
               </button>
             </div>
           </div>
@@ -1070,9 +1072,11 @@ function QuickPeriodEditContent({
                 type="submit"
                 className="btn btn-live"
                 data-testid="quick-period-edit-save"
+                aria-busy={busy}
                 disabled={!isOnline || busy || !form.title.trim()}
               >
-                حفظ الفترة
+                {busy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>{busy ? 'جاري الحفظ...' : 'حفظ الفترة'}</span>
               </button>
             </div>
           </div>

@@ -75,17 +75,40 @@ export function sanitizeAuditContext(
   return trimmed;
 }
 
+function scrubErrorString(input: string): string {
+  return input
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(
+      /(["']?(?:passcode|secret|token|cookie|authorization|password|topic_url|service_role|apikey|api_key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)/gi,
+      '$1[REDACTED]',
+    )
+    .replace(/https?:\/\/[^\s"'<>]+/gi, (url) => {
+      try {
+        const parsed = new URL(url);
+        return `${parsed.origin}/[REDACTED]`;
+      } catch {
+        return '[REDACTED_URL]';
+      }
+    });
+}
+
 export function truncateErrorStack(error: unknown): string | null {
   if (error === undefined || error === null) {
     return null;
   }
-  const raw =
-    error instanceof Error
-      ? error.stack ?? error.message
-      : typeof error === 'string'
-        ? error
-        : JSON.stringify(error);
-  const scrubbed = raw.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]');
+  let raw: string;
+  if (error instanceof Error) {
+    raw = error.stack ?? error.message;
+  } else if (typeof error === 'string') {
+    raw = error;
+  } else {
+    try {
+      raw = JSON.stringify(error) ?? String(error);
+    } catch {
+      raw = String(error);
+    }
+  }
+  const scrubbed = scrubErrorString(raw);
   return scrubbed.length > MAX_ERROR_STACK_CHARS
     ? scrubbed.slice(0, MAX_ERROR_STACK_CHARS)
     : scrubbed;
@@ -98,8 +121,25 @@ export function logAccess(entry: {
   method: string;
   status: number;
   ms: number;
+  dbMs?: number;
+  dbCalls?: number;
   code?: string;
+  errorName?: string;
+  errorMessage?: string;
+  errorDetails?: Record<string, unknown>;
+  errorStack?: unknown;
 }): void {
+  const safeErrorMessage =
+    typeof entry.errorMessage === 'string' && entry.errorMessage.trim().length > 0
+      ? scrubErrorString(entry.errorMessage).slice(0, 320)
+      : undefined;
+  const safeDetails =
+    entry.errorDetails && Object.keys(entry.errorDetails).length > 0
+      ? sanitizeAuditContext(entry.errorDetails)
+      : undefined;
+  const safeStack =
+    entry.errorStack !== undefined ? truncateErrorStack(entry.errorStack) : null;
+
   const payload = JSON.stringify({
     ts: new Date().toISOString(),
     level: entry.level ?? (entry.status >= 500 ? 'ERROR' : entry.status >= 400 ? 'WARN' : 'INFO'),
@@ -108,7 +148,15 @@ export function logAccess(entry: {
     method: entry.method,
     status: entry.status,
     ms: Math.round(entry.ms),
+    ...(typeof entry.dbMs === 'number' ? { dbMs: Math.round(entry.dbMs) } : {}),
+    ...(typeof entry.dbCalls === 'number' && entry.dbCalls > 0
+      ? { dbCalls: entry.dbCalls }
+      : {}),
     ...(entry.code ? { code: entry.code } : {}),
+    ...(entry.errorName ? { errName: entry.errorName.slice(0, 80) } : {}),
+    ...(safeErrorMessage ? { errMsg: safeErrorMessage } : {}),
+    ...(safeDetails ? { errDetails: safeDetails } : {}),
+    ...(safeStack ? { stack: safeStack } : {}),
   });
 
   if (entry.status >= 500) {

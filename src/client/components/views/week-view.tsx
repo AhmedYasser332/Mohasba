@@ -554,6 +554,9 @@ export function WeekView({
   const [normalDialogOpen, setNormalDialogOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [dndSaving, setDndSaving] = useState(false);
+  const pendingReorderFocusRef = useRef<{ actionId: string; col: number } | null>(
+    null,
+  );
   const [inlineRename, setInlineRename] = useState<{
     kind: 'action' | 'period';
     id: string;
@@ -642,8 +645,17 @@ export function WeekView({
     lastPeriodId: string;
     active: boolean;
   } | null>(null);
+  const rowHeaderDragRef = useRef<{
+    startX: number;
+    startY: number;
+    anchorRow: number;
+    anchorSide: 'TIME_BOUND' | 'DAILY_GROUP';
+    lastRow: number;
+    active: boolean;
+  } | null>(null);
   const suppressNextClickRef = useRef(false);
   const suppressNextPeriodClickRef = useRef(false);
+  const suppressNextRowTitleClickRef = useRef(false);
 
   // Respect settings.default_week_mode on initial mount (Desktop >= 1024px)
   useEffect(() => {
@@ -888,6 +900,7 @@ export function WeekView({
     oneGlanceMode: false,
     rightRowCount: 0,
     totalRows: 0,
+    totalCols: 7,
     visibleSides: [] as ('TIME_BOUND' | 'DAILY_GROUP')[],
     periodRanges: new Map<
       string,
@@ -916,10 +929,11 @@ export function WeekView({
       oneGlanceMode,
       rightRowCount,
       totalRows: visibleGridRows.length,
+      totalCols: Math.max(1, weekDates.length),
       visibleSides: visibleGridRows.map((r) => r.side),
       periodRanges,
     };
-  }, [oneGlanceMode, rightRowCount, visibleGridRows]);
+  }, [oneGlanceMode, rightRowCount, visibleGridRows, weekDates.length]);
 
   const fillCommitHandlerRef = useRef<(fd: FillDragState) => void>(() => {});
   const restoreFocusHandlerRef = useRef<() => void>(() => {});
@@ -997,10 +1011,13 @@ export function WeekView({
       return { row, col };
     };
 
-    const onPointerMove = (event: PointerEvent) => {
+    let moveRafId: number | null = null;
+    let pendingPointer: { clientX: number; clientY: number } | null = null;
+
+    const processPointerMove = (clientX: number, clientY: number) => {
       const fd = fillDragRef.current;
       if (fd) {
-        const over = findCoordFromPoint(event.clientX, event.clientY);
+        const over = findCoordFromPoint(clientX, clientY);
         if (!over) return;
         const bounds = gridBoundsRef.current;
         if (
@@ -1029,8 +1046,8 @@ export function WeekView({
         } else if (
           dRow > dCol ||
           (dRow === dCol &&
-            Math.abs(event.clientY - fd.startY) >=
-              Math.abs(event.clientX - fd.startX))
+            Math.abs(clientY - fd.startY) >=
+              Math.abs(clientX - fd.startX))
         ) {
           lockedTarget = { row: over.row, col: sourceRect.c2 };
         } else {
@@ -1048,15 +1065,57 @@ export function WeekView({
         return;
       }
 
+      const rd = rowHeaderDragRef.current;
+      if (rd) {
+        const el = document.elementFromPoint(clientX, clientY);
+        const rowEl = el?.closest<HTMLElement>('tr[data-grid-row]');
+        const hoveredRow = rowEl ? Number(rowEl.dataset.gridRow) : NaN;
+        const dist = Math.hypot(clientX - rd.startX, clientY - rd.startY);
+        const bounds = gridBoundsRef.current;
+        const endCol = Math.max(0, bounds.totalCols - 1);
+        if (!rd.active) {
+          if (dist <= 4 && (Number.isNaN(hoveredRow) || hoveredRow === rd.anchorRow)) {
+            return;
+          }
+          rd.active = true;
+          setIsGridDragging(true);
+          setExtraCoords([]);
+          window.getSelection()?.removeAllRanges();
+          setSelection({
+            anchor: { row: rd.anchorRow, col: 0 },
+            extent: { row: rd.anchorRow, col: endCol },
+          });
+        }
+        if (Number.isNaN(hoveredRow)) return;
+        let clampedRow = hoveredRow;
+        if (bounds.oneGlanceMode) {
+          const minRow = rd.anchorSide === 'TIME_BOUND' ? 0 : bounds.rightRowCount;
+          const maxRow =
+            rd.anchorSide === 'TIME_BOUND'
+              ? Math.max(0, bounds.rightRowCount - 1)
+              : Math.max(bounds.rightRowCount, bounds.totalRows - 1);
+          clampedRow = Math.min(Math.max(hoveredRow, minRow), maxRow);
+        }
+        if (clampedRow === rd.lastRow) return;
+        rd.lastRow = clampedRow;
+        const minRow = Math.min(rd.anchorRow, clampedRow);
+        const maxRow = Math.max(rd.anchorRow, clampedRow);
+        setSelection({
+          anchor: { row: minRow, col: 0 },
+          extent: { row: maxRow, col: endCol },
+        });
+        setFocusedCell({ row: clampedRow, col: 0 });
+        return;
+      }
+
       const pd = periodDragRef.current;
       if (pd) {
-        const el = document.elementFromPoint(event.clientX, event.clientY);
+        const el = document.elementFromPoint(clientX, clientY);
         const periodEl = el?.closest<HTMLElement>('[data-period-id]');
         const hoveredPeriodId = periodEl?.dataset.periodId;
-        const dist = Math.hypot(
-          event.clientX - pd.startX,
-          event.clientY - pd.startY,
-        );
+        const dist = Math.hypot(clientX - pd.startX, clientY - pd.startY);
+        const bounds = gridBoundsRef.current;
+        const endCol = Math.max(0, bounds.totalCols - 1);
         if (!pd.active) {
           if (
             dist <= 4 &&
@@ -1074,12 +1133,11 @@ export function WeekView({
             colIdx: pd.colIdx,
           };
           setSelection({
-            anchor: { row: pd.anchorFirstRow, col: pd.colIdx },
-            extent: { row: pd.anchorLastRow, col: pd.colIdx },
+            anchor: { row: pd.anchorFirstRow, col: 0 },
+            extent: { row: pd.anchorLastRow, col: endCol },
           });
         }
         if (!hoveredPeriodId) return;
-        const bounds = gridBoundsRef.current;
         const targetRange = bounds.periodRanges.get(hoveredPeriodId);
         if (!targetRange) return;
         if (bounds.oneGlanceMode && targetRange.side !== pd.anchorSide) return;
@@ -1088,20 +1146,17 @@ export function WeekView({
         const minRow = Math.min(pd.anchorFirstRow, targetRange.firstRow);
         const maxRow = Math.max(pd.anchorLastRow, targetRange.lastRow);
         setSelection({
-          anchor: { row: minRow, col: pd.colIdx },
-          extent: { row: maxRow, col: pd.colIdx },
+          anchor: { row: minRow, col: 0 },
+          extent: { row: maxRow, col: endCol },
         });
-        setFocusedCell({ row: targetRange.firstRow, col: pd.colIdx });
+        setFocusedCell({ row: targetRange.firstRow, col: 0 });
         return;
       }
 
       const ds = dragSelectRef.current;
       if (!ds) return;
       if (!ds.active) {
-        const dist = Math.hypot(
-          event.clientX - ds.startX,
-          event.clientY - ds.startY,
-        );
+        const dist = Math.hypot(clientX - ds.startX, clientY - ds.startY);
         if (dist <= DRAG_SELECT_THRESHOLD_PX) return;
         ds.active = true;
         setIsGridDragging(true);
@@ -1109,7 +1164,7 @@ export function WeekView({
         window.getSelection()?.removeAllRanges();
       }
 
-      const over = findCoordFromPoint(event.clientX, event.clientY);
+      const over = findCoordFromPoint(clientX, clientY);
       if (over) {
         const bounds = gridBoundsRef.current;
         let clamped = over;
@@ -1125,13 +1180,54 @@ export function WeekView({
             col: over.col,
           };
         }
+        // Skip redundant React re-renders while pointer moves inside the same cell
+        if (
+          clamped.row === ds.lastExtent.row &&
+          clamped.col === ds.lastExtent.col
+        ) {
+          return;
+        }
         ds.lastExtent = clamped;
         setSelection({ anchor: ds.anchor, extent: clamped });
         setFocusedCell(clamped);
       }
     };
 
+    const onPointerMove = (event: PointerEvent) => {
+      if (
+        !fillDragRef.current &&
+        !rowHeaderDragRef.current &&
+        !periodDragRef.current &&
+        !dragSelectRef.current
+      ) {
+        return;
+      }
+      pendingPointer = { clientX: event.clientX, clientY: event.clientY };
+      if (moveRafId === null) {
+        moveRafId = window.requestAnimationFrame(() => {
+          moveRafId = null;
+          const pt = pendingPointer;
+          pendingPointer = null;
+          if (pt) {
+            processPointerMove(pt.clientX, pt.clientY);
+          }
+        });
+      }
+    };
+
     const onPointerUp = (event: PointerEvent) => {
+      if (moveRafId !== null) {
+        window.cancelAnimationFrame(moveRafId);
+        moveRafId = null;
+      }
+      if (pendingPointer && event.type !== 'pointercancel') {
+        const pt = pendingPointer;
+        pendingPointer = null;
+        processPointerMove(pt.clientX, pt.clientY);
+      } else {
+        pendingPointer = null;
+      }
+
       const fd = fillDragRef.current;
       if (fd) {
         fillDragRef.current = null;
@@ -1144,11 +1240,26 @@ export function WeekView({
         }
       }
 
+      const rd = rowHeaderDragRef.current;
+      if (rd) {
+        if (rd.active) {
+          setIsGridDragging(false);
+          suppressNextRowTitleClickRef.current = true;
+          setTimeout(() => {
+            suppressNextRowTitleClickRef.current = false;
+          }, 0);
+        }
+        rowHeaderDragRef.current = null;
+      }
+
       const pd = periodDragRef.current;
       if (pd) {
         if (pd.active) {
           setIsGridDragging(false);
           suppressNextPeriodClickRef.current = true;
+          setTimeout(() => {
+            suppressNextPeriodClickRef.current = false;
+          }, 0);
         }
         periodDragRef.current = null;
       }
@@ -1173,6 +1284,9 @@ export function WeekView({
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
     return () => {
+      if (moveRafId !== null) {
+        window.cancelAnimationFrame(moveRafId);
+      }
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
@@ -1223,8 +1337,8 @@ export function WeekView({
     [setCollapsedGroups],
   );
 
-  const dndDisabled =
-    oneGlanceMode || !isOnline || dndSaving || inlineRename !== null;
+  // Keyboard Alt+↑/↓ works in BOTH Standard & One-Glance modes; pointer grip handles live in Standard Mode.
+  const dndDisabled = !isOnline || dndSaving || inlineRename !== null;
 
   const dnd = usePointerDnd<Action>({
     items: standardDndItems,
@@ -1245,6 +1359,57 @@ export function WeekView({
     onReorder: handleDndReorder,
     onHoverCollapsedGroup: handleHoverCollapsedGroup,
   });
+
+  const handleAltArrowReorder = useCallback(
+    (actionId: string, direction: 'up' | 'down', focusCol: number) => {
+      if (!isOnline) {
+        onActionFeedback('إعادة الترتيب متاحة عند الاتصال بالإنترنت فقط', {
+          isError: true,
+        });
+        return;
+      }
+      if (dndSaving || inlineRename !== null) return;
+
+      // In One-Glance split tables, keep Alt+↑/↓ within the row's own side table
+      if (oneGlanceMode) {
+        const rowIdx = rowIndexByActionId.get(actionId);
+        if (rowIdx === undefined) return;
+        const rowMeta = visibleGridRows[rowIdx];
+        if (!rowMeta) return;
+        if (
+          direction === 'up' &&
+          rowMeta.side === 'DAILY_GROUP' &&
+          rowIdx === rightRowCount
+        ) {
+          return;
+        }
+        if (
+          direction === 'down' &&
+          rowMeta.side === 'TIME_BOUND' &&
+          rowIdx === rightRowCount - 1
+        ) {
+          return;
+        }
+      }
+
+      pendingReorderFocusRef.current = { actionId, col: focusCol };
+      const moved = dnd.handleKeyboardMove(actionId, direction);
+      if (!moved) {
+        pendingReorderFocusRef.current = null;
+      }
+    },
+    [
+      dnd,
+      dndSaving,
+      inlineRename,
+      isOnline,
+      onActionFeedback,
+      oneGlanceMode,
+      rightRowCount,
+      rowIndexByActionId,
+      visibleGridRows,
+    ],
+  );
 
   const todayWindowsByPeriodId = useMemo(() => {
     if (!settings || !todayIslamicDate) {
@@ -1468,7 +1633,10 @@ export function WeekView({
       setFocusedCell(coord);
       const btn = cellButtonRefs.current.get(`${row}:${col}`);
       if (btn && !btn.disabled) {
-        btn.focus({ preventScroll: false });
+        btn.focus({ preventScroll: true });
+        if (typeof btn.scrollIntoView === 'function') {
+          btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
       }
     },
     [cellButtonRefs],
@@ -1520,6 +1688,18 @@ export function WeekView({
       col: idx,
     });
   }, [effectiveFocusedCell?.row, restoreFocusToGrid, todayIslamicDate, weekDates]);
+
+  useEffect(() => {
+    const pending = pendingReorderFocusRef.current;
+    if (!pending || dndSaving) return;
+    const nextRow = rowIndexByActionId.get(pending.actionId);
+    if (nextRow === undefined) {
+      pendingReorderFocusRef.current = null;
+      return;
+    }
+    pendingReorderFocusRef.current = null;
+    restoreFocusToGrid({ row: nextRow, col: pending.col });
+  }, [dndSaving, restoreFocusToGrid, rowIndexByActionId]);
 
   const windowKeyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   const windowCache: WindowLookupCache = new Map();
@@ -2277,11 +2457,35 @@ export function WeekView({
     return { firstRow, lastRow, side };
   };
 
-  const isPeriodFullySelected = (periodId: string, colIdx: number): boolean => {
+  const handleRowHeaderPointerDown = (
+    e: React.PointerEvent<HTMLElement>,
+    rowIndex: number,
+  ) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    suppressNextRowTitleClickRef.current = false;
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      return;
+    }
+    const side = visibleGridRows[rowIndex]?.side ?? 'TIME_BOUND';
+    rowHeaderDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      anchorRow: rowIndex,
+      anchorSide: side,
+      lastRow: rowIndex,
+      active: false,
+    };
+  };
+
+  const isPeriodFullySelected = (periodId: string, _colIdx?: number): boolean => {
+    void _colIdx;
     const range = getPeriodRowRange(periodId);
-    if (!range) return false;
+    if (!range || weekDates.length === 0) return false;
+    const endCol = weekDates.length - 1;
     for (let r = range.firstRow; r <= range.lastRow; r += 1) {
-      if (!selectedCoordSet.has(`${r}:${colIdx}`)) return false;
+      for (let c = 0; c <= endCol; c += 1) {
+        if (!selectedCoordSet.has(`${r}:${c}`)) return false;
+      }
     }
     return true;
   };
@@ -2317,18 +2521,21 @@ export function WeekView({
     event?: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
   ) => {
     const range = getPeriodRowRange(periodId);
-    if (!range) return;
+    if (!range || weekDates.length === 0) return;
     const { firstRow, lastRow, side } = range;
+    const endCol = weekDates.length - 1;
 
     const periodCoords: GridCoord[] = [];
     for (let r = firstRow; r <= lastRow; r += 1) {
-      periodCoords.push({ row: r, col: colIdx });
+      for (let c = 0; c <= endCol; c += 1) {
+        periodCoords.push({ row: r, col: c });
+      }
     }
 
     if (event && (event.ctrlKey || event.metaKey)) {
       toggleCoordsInSelection(periodCoords);
       periodAnchorRef.current = { periodId, side, colIdx };
-      focusGridCell(firstRow, colIdx);
+      focusGridCell(firstRow, 0);
       return;
     }
 
@@ -2355,10 +2562,10 @@ export function WeekView({
       const maxRow = Math.max(anchorRange.lastRow, lastRow);
       setExtraCoords([]);
       setSelection({
-        anchor: { row: minRow, col: colIdx },
-        extent: { row: maxRow, col: colIdx },
+        anchor: { row: minRow, col: 0 },
+        extent: { row: maxRow, col: endCol },
       });
-      focusGridCell(firstRow, colIdx);
+      focusGridCell(firstRow, 0);
       return;
     }
 
@@ -2367,8 +2574,8 @@ export function WeekView({
       selectedRect !== null &&
       selectedRect.r1 === firstRow &&
       selectedRect.r2 === lastRow &&
-      selectedRect.c1 === colIdx &&
-      selectedRect.c2 === colIdx;
+      selectedRect.c1 === 0 &&
+      selectedRect.c2 === endCol;
 
     if (isAlreadySelected) {
       clearSelection();
@@ -2379,10 +2586,10 @@ export function WeekView({
     periodAnchorRef.current = { periodId, side, colIdx };
     setExtraCoords([]);
     setSelection({
-      anchor: { row: firstRow, col: colIdx },
-      extent: { row: lastRow, col: colIdx },
+      anchor: { row: firstRow, col: 0 },
+      extent: { row: lastRow, col: endCol },
     });
-    focusGridCell(firstRow, colIdx);
+    focusGridCell(firstRow, 0);
   };
 
   const handlePeriodHeaderPointerDown = (
@@ -2658,10 +2865,12 @@ export function WeekView({
         copiedRect !== null ||
         fillDragRef.current !== null ||
         dragSelectRef.current !== null ||
+        rowHeaderDragRef.current !== null ||
         periodDragRef.current !== null
       ) {
         e.preventDefault();
         e.stopPropagation();
+        rowHeaderDragRef.current = null;
         cancelActiveDragAndCopy();
         return;
       }
@@ -2900,6 +3109,23 @@ export function WeekView({
 
     // Escape is handled centrally by handleWindowKeyDown (capture phase) to avoid double-handling.
     if (event.key === 'Escape') {
+      return;
+    }
+
+    // Alt+↑/↓ reorders the focused action row directly from ANY grid cell (Standard & One-Glance)
+    if (
+      event.altKey &&
+      !mod &&
+      !event.shiftKey &&
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      handleAltArrowReorder(
+        action.id,
+        event.key === 'ArrowUp' ? 'up' : 'down',
+        col,
+      );
       return;
     }
 
@@ -3798,7 +4024,7 @@ export function WeekView({
                   className={`btn group-select-btn ${isPeriodSelected ? 'is-period-selected' : ''}`}
                   data-period-id={group.id}
                   data-period-side={group.side}
-                  aria-label={`تحديد مجموعة ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`}
+                  aria-label={`تحديد جميع أيام مجموعة ${group.title}`}
                   onPointerDown={(e) => {
                     if (!isCollapsed) {
                       handlePeriodHeaderPointerDown(e, group, activeDayCol);
@@ -3928,7 +4154,33 @@ export function WeekView({
                           isRowCrosshair ? 'is-row-crosshair' : ''
                         }`}
                         aria-label={`تحديد صف ${action.title}`}
-                        onClick={(e) => handleSelectActionRow(rowIndex, e)}
+                        onPointerDown={(e) =>
+                          handleRowHeaderPointerDown(e, rowIndex)
+                        }
+                        onClick={(e) => {
+                          if (suppressNextRowTitleClickRef.current) {
+                            suppressNextRowTitleClickRef.current = false;
+                            return;
+                          }
+                          handleSelectActionRow(rowIndex, e);
+                        }}
+                        onKeyDown={(e) => {
+                          if (
+                            e.altKey &&
+                            !e.ctrlKey &&
+                            !e.metaKey &&
+                            !e.shiftKey &&
+                            (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+                          ) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleAltArrowReorder(
+                              action.id,
+                              e.key === 'ArrowUp' ? 'up' : 'down',
+                              effectiveFocusedCell?.col ?? todayColIdx,
+                            );
+                          }
+                        }}
                         onDoubleClick={(e) => {
                           e.stopPropagation();
                           startInlineRename(
@@ -4411,7 +4663,7 @@ export function WeekView({
                                   }`}
                                   data-period-id={group.id}
                                   data-period-side={side}
-                                  aria-label={`تحديد فترة ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`}
+                                  aria-label={`تحديد جميع أيام فترة ${group.title}`}
                                   onClick={(e) => {
                                     if (suppressNextPeriodClickRef.current) {
                                       suppressNextPeriodClickRef.current = false;
@@ -4504,7 +4756,33 @@ export function WeekView({
                                 isRowCrosshair ? 'is-row-crosshair' : ''
                               }`}
                               aria-label={`تحديد صف ${action.title}`}
-                              onClick={(e) => handleSelectActionRow(rowIndex, e)}
+                              onPointerDown={(e) =>
+                                handleRowHeaderPointerDown(e, rowIndex)
+                              }
+                              onClick={(e) => {
+                                if (suppressNextRowTitleClickRef.current) {
+                                  suppressNextRowTitleClickRef.current = false;
+                                  return;
+                                }
+                                handleSelectActionRow(rowIndex, e);
+                              }}
+                              onKeyDown={(e) => {
+                                if (
+                                  e.altKey &&
+                                  !e.ctrlKey &&
+                                  !e.metaKey &&
+                                  !e.shiftKey &&
+                                  (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+                                ) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  handleAltArrowReorder(
+                                    action.id,
+                                    e.key === 'ArrowUp' ? 'up' : 'down',
+                                    effectiveFocusedCell?.col ?? todayColIdx,
+                                  );
+                                }
+                              }}
                               onDoubleClick={(e) => {
                                 e.stopPropagation();
                                 startInlineRename(
@@ -4664,23 +4942,29 @@ export function WeekView({
               type="button"
               className="btn"
               data-testid="btn-normal-day"
+              aria-busy={bulkBusy}
               disabled={bulkBusy}
               onClick={() => setNormalDialogOpen(true)}
             >
-              {AR_STRINGS.week.normalDayButton}
+              {bulkBusy && <span className="btn-spinner" aria-hidden="true" />}
+              <span>{AR_STRINGS.week.normalDayButton}</span>
             </button>
 
             <button
               type="button"
               className="btn"
               data-testid="btn-defer-qadaa"
+              aria-busy={bulkBusy}
               disabled={bulkBusy || deferQadaaEligibleCount === 0}
               onClick={() => {
                 void handleDeferToQadaa();
               }}
             >
-              {AR_STRINGS.week.deferToQadaaButton}
-              {deferQadaaEligibleCount > 0 ? ` (${deferQadaaEligibleCount})` : ''}
+              {bulkBusy && <span className="btn-spinner" aria-hidden="true" />}
+              <span>
+                {AR_STRINGS.week.deferToQadaaButton}
+                {deferQadaaEligibleCount > 0 ? ` (${deferQadaaEligibleCount})` : ''}
+              </span>
             </button>
           </div>
         </div>
@@ -4699,8 +4983,18 @@ export function WeekView({
           <span className="matrix-hint-item">سحب أو Shift: تحديد متعدد</span>
           <span className="matrix-hint-item">مقبض الزاوية: تعبئة سريعة</span>
           <span className="matrix-hint-item">Ctrl+C / Ctrl+V: نسخ ولصق</span>
-          {!oneGlanceMode && isOnline && (
-            <span className="matrix-hint-item">مقبض السحب أو Alt+↑/↓: إعادة الترتيب</span>
+          {isOnline && (
+            <span className="matrix-hint-item">
+              {oneGlanceMode
+                ? 'Alt+↑/↓ من أي خلية: إعادة ترتيب الصف'
+                : 'مقبض السحب (⋮⋮) أو Alt+↑/↓ من أي خلية: إعادة الترتيب'}
+            </span>
+          )}
+          {dndSaving && (
+            <span className="matrix-hint-item is-saving" role="status">
+              <span className="btn-spinner" aria-hidden="true" />
+              <span>جاري حفظ الترتيب...</span>
+            </span>
           )}
         </div>
 

@@ -810,12 +810,17 @@ export function NtfySection() {
             type="button"
             className="btn"
             data-testid="ntfy-test-btn"
+            aria-busy={testBusy}
             disabled={!isOnline || testBusy}
             onClick={() => {
               void handleTestNtfy();
             }}
           >
-            <IconBell size="sm" />
+            {testBusy ? (
+              <span className="btn-spinner" aria-hidden="true" />
+            ) : (
+              <IconBell size="sm" />
+            )}
             <span>
               {testBusy
                 ? 'جاري الإرسال...'
@@ -827,9 +832,11 @@ export function NtfySection() {
             type="submit"
             className="btn btn-live"
             data-testid="ntfy-save-btn"
+            aria-busy={busy}
             disabled={!isOnline || busy}
           >
-            حفظ إعدادات التنبيهات
+            {busy && <span className="btn-spinner" aria-hidden="true" />}
+            <span>{busy ? 'جاري الحفظ...' : 'حفظ إعدادات التنبيهات'}</span>
           </button>
         </div>
       </form>

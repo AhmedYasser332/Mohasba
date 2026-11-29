@@ -21,6 +21,10 @@ import {
   useMohasba,
   type InitOnboardingPayload,
 } from '../store/mohasba-provider';
+import {
+  installGlobalDebugErrorHandlers,
+  recordDebugEvent,
+} from '../observability/debug-log';
 import { usePersistedNullableBoolean } from '../utils/disclosure-storage';
 import { AppDialog } from './app-dialog';
 import {
@@ -294,6 +298,9 @@ export function MohasbaAppShell() {
   const [shellMessageSeq, setShellMessageSeq] = useState(0);
   const [shellMessageAutoClear, setShellMessageAutoClear] = useState(false);
   const [signedOutNotice, setSignedOutNotice] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  useEffect(() => installGlobalDebugErrorHandlers(), []);
 
   const syncWrapRef = useRef<HTMLDivElement | null>(null);
   const syncBadgeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -470,12 +477,18 @@ export function MohasbaAppShell() {
   const handleActionFeedback = useCallback(
     (msg: string, options?: { isError?: boolean }) => {
       setUndoLabel(msg);
-      if (
+      const isErr =
         options?.isError ||
         /تعذر|متاحة عند الاتصال|فشل|تجاوز|تخطي|غير متوافق|غير صالح|خطأ/.test(
           msg,
-        )
-      ) {
+        );
+      if (isErr) {
+        recordDebugEvent({
+          level: 'warn',
+          kind: 'action',
+          name: 'ui.error_feedback',
+          detail: msg,
+        });
         setSignedOutNotice(false);
         setShellMessageAutoClear(true);
         setShellMessage(msg);
@@ -894,34 +907,22 @@ export function MohasbaAppShell() {
           <nav className="rail-nav">
             {NAV_ITEMS.map((item) => {
               const isCurrent = effectiveUrlState.view === item.id;
-              const baseShortcut = formatShortcutKeycaps(
-                effectiveShortcuts[item.shortcutId],
-              ).join(' + ');
-              const navShortcut =
-                item.id === 'settings' && !isCtrlCommaBoundElsewhere
-                  ? `${baseShortcut} / Ctrl + ,`
-                  : baseShortcut;
               return (
-                <Tooltip
+                <button
                   key={item.id}
-                  content={item.desktopLabel}
-                  shortcut={navShortcut}
+                  type="button"
+                  className="nav-btn"
+                  aria-current={isCurrent ? 'page' : undefined}
+                  onClick={() => handleNavigate(item.id)}
                 >
-                  <button
-                    type="button"
-                    className="nav-btn"
-                    aria-current={isCurrent ? 'page' : undefined}
-                    onClick={() => handleNavigate(item.id)}
-                  >
-                    <span className="nav-btn-label">
-                      {renderNavIcon(item.id)}
-                      <span>{item.desktopLabel}</span>
-                    </span>
-                    {item.id === 'qadaa' && qadaaCount > 0 && (
-                      <span className="count-chip alert nums">{qadaaCount}</span>
-                    )}
-                  </button>
-                </Tooltip>
+                  <span className="nav-btn-label">
+                    {renderNavIcon(item.id)}
+                    <span>{item.desktopLabel}</span>
+                  </span>
+                  {item.id === 'qadaa' && qadaaCount > 0 && (
+                    <span className="count-chip alert nums">{qadaaCount}</span>
+                  )}
+                </button>
               );
             })}
           </nav>
@@ -938,17 +939,41 @@ export function MohasbaAppShell() {
             <button
               type="button"
               className="btn"
+              disabled={signingOut}
+              aria-busy={signingOut}
               onClick={() => {
-                void signOut().then((res) => {
-                  if (res.ok) {
-                    setSignedOutNotice(true);
-                    setShellMessage('تم تسجيل الخروج بنجاح.');
-                  }
-                });
+                if (signingOut) return;
+                setSigningOut(true);
+                void signOut()
+                  .then((res) => {
+                    if (res.ok) {
+                      setSignedOutNotice(true);
+                      setShellMessage('تم تسجيل الخروج بنجاح.');
+                    } else if (res.errorMessage) {
+                      recordDebugEvent({
+                        level: 'error',
+                        kind: 'api',
+                        name: 'signOut',
+                        detail: res.errorMessage,
+                      });
+                      setShellMessage(res.errorMessage);
+                    }
+                  })
+                  .finally(() => {
+                    setSigningOut(false);
+                  });
               }}
             >
-              <IconLogOut size="sm" />
-              <span>{AR_STRINGS.settings.signOutButton}</span>
+              {signingOut ? (
+                <span className="btn-spinner" aria-hidden="true" />
+              ) : (
+                <IconLogOut size="sm" />
+              )}
+              <span>
+                {signingOut
+                  ? 'جاري الخروج...'
+                  : AR_STRINGS.settings.signOutButton}
+              </span>
             </button>
           </div>
         </aside>
@@ -979,19 +1004,38 @@ export function MohasbaAppShell() {
             </div>
 
             <div className="top-bar-end" ref={syncWrapRef}>
-              <button
-                ref={syncBadgeBtnRef}
-                type="button"
-                className="sync-btn"
-                data-testid="sync-badge-btn"
-                data-sync={syncBadge.state}
-                aria-expanded={syncPopoverOpen}
-                aria-controls="sync-popover-panel"
-                onClick={() => setSyncPopoverOpen((prev) => !prev)}
-              >
-                <span className="sync-dot" />
-                <span className="sync-label nums">{syncLabel}</span>
-              </button>
+              <Tooltip content={syncLabel}>
+                <button
+                  ref={syncBadgeBtnRef}
+                  type="button"
+                  className="sync-btn sync-btn-compact"
+                  data-testid="sync-badge-btn"
+                  data-sync={syncBadge.state}
+                  aria-label={syncLabel}
+                  aria-expanded={syncPopoverOpen}
+                  aria-controls="sync-popover-panel"
+                  onClick={() => setSyncPopoverOpen((prev) => !prev)}
+                >
+                  {syncBadge.state === 'syncing' ? (
+                    <span className="sync-spinner" aria-hidden="true" />
+                  ) : (
+                    <span className="sync-dot" aria-hidden="true" />
+                  )}
+                  {syncBadge.state === 'offline_pending' &&
+                    syncBadge.activeCount > 0 && (
+                      <span className="sync-count-badge nums" aria-hidden="true">
+                        {syncBadge.activeCount}
+                      </span>
+                    )}
+                  {syncBadge.state === 'attention_needed' && (
+                    <span className="sync-count-badge nums" aria-hidden="true">
+                      {syncBadge.attentionCount > 0
+                        ? syncBadge.attentionCount
+                        : '!'}
+                    </span>
+                  )}
+                </button>
+              </Tooltip>
 
               <Tooltip content={themeTooltipLabel}>
                 <button
@@ -1038,6 +1082,7 @@ export function MohasbaAppShell() {
                       <button
                         type="button"
                         className="btn"
+                        aria-busy={isSyncing}
                         disabled={
                           !isOnline || isSyncing || authStatus !== 'unlocked'
                         }
@@ -1045,8 +1090,12 @@ export function MohasbaAppShell() {
                           void flushOutbox();
                         }}
                       >
-                        <IconRefresh size="sm" />
-                        <span>مزامنة الآن</span>
+                        {isSyncing ? (
+                          <span className="btn-spinner" aria-hidden="true" />
+                        ) : (
+                          <IconRefresh size="sm" />
+                        )}
+                        <span>{isSyncing ? 'جاري المزامنة...' : 'مزامنة الآن'}</span>
                       </button>
                     </div>
 
@@ -1242,8 +1291,16 @@ export function MohasbaAppShell() {
                   type="submit"
                   className="btn btn-live"
                   disabled={unlocking}
+                  aria-busy={unlocking}
                 >
-                  {AR_STRINGS.authAndOnboarding.unlockButton}
+                  {unlocking && (
+                    <span className="btn-spinner" aria-hidden="true" />
+                  )}
+                  <span>
+                    {unlocking
+                      ? 'جاري فتح الجلسة...'
+                      : AR_STRINGS.authAndOnboarding.unlockButton}
+                  </span>
                 </button>
                 {outbox.length > 0 && (
                   <button
@@ -1510,6 +1567,15 @@ export function MohasbaAppShell() {
               <span>مسح حالة الخانة المحددة (وضغطة ثانية لإلغاء التحديد)</span>
               <span className="kbd-group" dir="ltr">
                 <kbd className="kbd-cap nums">Esc</kbd>
+              </span>
+            </div>
+            <div className="shortcut-help-row">
+              <span>إعادة ترتيب صف العمل لأعلى أو لأسفل (الجدول الأسبوعي)</span>
+              <span className="kbd-group" dir="ltr">
+                <kbd className="kbd-cap nums">Alt</kbd>
+                <kbd className="kbd-cap nums">↑</kbd>
+                <span className="panel-meta">/</span>
+                <kbd className="kbd-cap nums">↓</kbd>
               </span>
             </div>
             <div className="shortcut-help-row">

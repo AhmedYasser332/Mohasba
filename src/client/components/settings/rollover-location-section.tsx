@@ -366,9 +366,11 @@ export function RolloverLocationSection() {
           type="submit"
           className="btn btn-live"
           data-testid="settings-rollover-save"
+          aria-busy={busy}
           disabled={!isOnline || busy}
         >
-          حفظ إعدادات اليوم والمواقيت
+          {busy && <span className="btn-spinner" aria-hidden="true" />}
+          <span>{busy ? 'جاري الحفظ...' : 'حفظ إعدادات اليوم والمواقيت'}</span>
         </button>
       </div>
     </form>
