@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * Operator CLI: securely set or reset a user's password in `public.users`
- * using the exact Web Crypto PBKDF2-SHA256 (100,000 iterations) format and
- * rotating `session_version` (with CAS guard) so existing sessions are revoked.
+ * Operator CLI (100% zero external dependencies — works directly inside standalone Docker):
+ * securely sets or resets a user's password in `public.users` using the exact Web Crypto
+ * PBKDF2-SHA256 (100,000 iterations) format and rotating `session_version` (with CAS guard)
+ * so existing sessions are immediately revoked.
  *
  * Usage:
  *   NEW_PASSWORD='...' npm run auth:set-password -- --username ahmed
- *   printf '%s' '...' | npm run auth:set-password -- --username ahmed
+ *   printf '%s' '...' | docker exec -i mohasba-app node scripts/set-user-password.mjs --username ahmed
  *   npm run auth:set-password -- --username ahmed --env /srv/mohasba/.env [--reactivate]
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { createClient } from '@supabase/supabase-js';
 
 const PBKDF2_ITERATIONS = 100_000;
 const SALT_LENGTH_BYTES = 16;
@@ -210,7 +210,7 @@ async function main() {
 
   loadEnvFileIfNeeded(envPath);
 
-  const supabaseUrl = process.env.SUPABASE_URL?.trim();
+  const supabaseUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!supabaseUrl || !serviceKey) {
     console.error(
@@ -234,21 +234,26 @@ async function main() {
   }
 
   const passwordHash = await hashPassword(password);
-  const supabase = createClient(supabaseUrl, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
+  const baseHeaders = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    'Content-Type': 'application/json',
+  };
+
+  const fetchUrl = `${supabaseUrl}/rest/v1/users?username=eq.${encodeURIComponent(username)}&select=id,username,session_version,is_active`;
+  const fetchRes = await fetch(fetchUrl, {
+    method: 'GET',
+    headers: baseHeaders,
   });
-
-  const { data: existing, error: fetchErr } = await supabase
-    .from('users')
-    .select('id, username, session_version, is_active')
-    .eq('username', username)
-    .maybeSingle();
-
-  if (fetchErr) {
-    console.error(`Error fetching user: ${fetchErr.message}`);
+  if (!fetchRes.ok) {
+    console.error(
+      `Error fetching user (${fetchRes.status}): ${await fetchRes.text()}`,
+    );
     process.exit(1);
   }
-  if (!existing) {
+  const rows = await fetchRes.json();
+  const existing = Array.isArray(rows) ? rows[0] : null;
+  if (!existing?.id) {
     console.error(`Error: User @${username} not found on ${targetHost}.`);
     process.exit(1);
   }
@@ -262,18 +267,23 @@ async function main() {
     ...(reactivate ? { is_active: true } : {}),
   };
 
-  const { data: updated, error: updateErr } = await supabase
-    .from('users')
-    .update(updatePayload)
-    .eq('id', existing.id)
-    .eq('session_version', currentVersion)
-    .select('username, session_version, is_active')
-    .maybeSingle();
-
-  if (updateErr) {
-    console.error(`Error updating password: ${updateErr.message}`);
+  const patchUrl = `${supabaseUrl}/rest/v1/users?id=eq.${encodeURIComponent(existing.id)}&session_version=eq.${currentVersion}&select=username,session_version,is_active`;
+  const patchRes = await fetch(patchUrl, {
+    method: 'PATCH',
+    headers: {
+      ...baseHeaders,
+      Prefer: 'return=representation',
+    },
+    body: JSON.stringify(updatePayload),
+  });
+  if (!patchRes.ok) {
+    console.error(
+      `Error updating password (${patchRes.status}): ${await patchRes.text()}`,
+    );
     process.exit(1);
   }
+  const updatedRows = await patchRes.json();
+  const updated = Array.isArray(updatedRows) ? updatedRows[0] : null;
   if (!updated) {
     console.error(
       'Error: Concurrent session_version modification detected. Please re-run the command.',
