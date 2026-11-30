@@ -69,6 +69,7 @@ export interface OutboxItem {
 export type MetaKey =
   | 'device_id'
   | 'last_synced_at'
+  | 'last_bootstrap_at'
   | 'schema_version'
   | 'consecutive_failures'
   | 'last_auth_error';
@@ -76,6 +77,7 @@ export type MetaKey =
 export interface MetaValueMap {
   device_id: string;
   last_synced_at: string | null;
+  last_bootstrap_at: string | null;
   schema_version: number;
   consecutive_failures: number;
   last_auth_error: string | null;

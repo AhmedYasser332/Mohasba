@@ -1324,6 +1324,10 @@ export class OutboxEngine {
         }
 
         await metaStore.put({ key: 'last_synced_at', value: payload.server_now });
+        await metaStore.put({
+          key: 'last_bootstrap_at',
+          value: payload.server_now,
+        });
         await metaStore.put({ key: 'last_auth_error', value: null });
 
         return { skippedDirtyCells, mergedLogCount };
@@ -1540,6 +1544,7 @@ export class OutboxEngine {
     logs: LocalDailyLog[];
     outbox: OutboxItem[];
     lastSyncedAt: string | null;
+    lastBootstrapAt: string | null;
     consecutiveFailures: number;
     hasAuthError: boolean;
   }> {
@@ -1559,6 +1564,7 @@ export class OutboxEngine {
           logs,
           outbox,
           syncedRec,
+          bootstrapRec,
           failRec,
           authRec,
         ] = await Promise.all([
@@ -1569,6 +1575,7 @@ export class OutboxEngine {
           logsStore.getAll(),
           outboxStore.index('by_created_at').getAll(),
           metaStore.get('last_synced_at'),
+          metaStore.get('last_bootstrap_at'),
           metaStore.get('consecutive_failures'),
           metaStore.get('last_auth_error'),
         ]);
@@ -1583,6 +1590,8 @@ export class OutboxEngine {
           outbox,
           lastSyncedAt:
             typeof syncedRec?.value === 'string' ? syncedRec.value : null,
+          lastBootstrapAt:
+            typeof bootstrapRec?.value === 'string' ? bootstrapRec.value : null,
           consecutiveFailures:
             typeof failRec?.value === 'number' ? failRec.value : 0,
           hasAuthError:

@@ -300,6 +300,7 @@ export function MohasbaAppShell() {
   const [shellMessageAutoClear, setShellMessageAutoClear] = useState(false);
   const [signedOutNotice, setSignedOutNotice] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [manualSyncing, setManualSyncing] = useState(false);
 
   useEffect(() => installGlobalDebugErrorHandlers(), []);
 
@@ -1083,20 +1084,36 @@ export function MohasbaAppShell() {
                       <button
                         type="button"
                         className="btn"
-                        aria-busy={isSyncing}
+                        aria-busy={isSyncing || manualSyncing}
                         disabled={
-                          !isOnline || isSyncing || authStatus !== 'unlocked'
+                          !isOnline ||
+                          isSyncing ||
+                          manualSyncing ||
+                          authStatus !== 'unlocked'
                         }
                         onClick={() => {
-                          void flushOutbox();
+                          if (manualSyncing) return;
+                          setManualSyncing(true);
+                          void (async () => {
+                            try {
+                              await flushOutbox();
+                              await refreshBootstrap({ full: true });
+                            } finally {
+                              setManualSyncing(false);
+                            }
+                          })();
                         }}
                       >
-                        {isSyncing ? (
+                        {isSyncing || manualSyncing ? (
                           <span className="btn-spinner" aria-hidden="true" />
                         ) : (
                           <IconRefresh size="sm" />
                         )}
-                        <span>{isSyncing ? 'جاري المزامنة...' : 'مزامنة الآن'}</span>
+                        <span>
+                          {isSyncing || manualSyncing
+                            ? 'جاري المزامنة...'
+                            : 'مزامنة الآن'}
+                        </span>
                       </button>
                     </div>
 
@@ -1368,6 +1385,17 @@ export function MohasbaAppShell() {
               onSelectPeriodId={(periodId) =>
                 updateUrlState(
                   { ...effectiveUrlState, view: 'now', period: periodId },
+                  'replace',
+                )
+              }
+              onSelectDateAndPeriod={(d, periodId) =>
+                updateUrlState(
+                  {
+                    ...effectiveUrlState,
+                    view: 'now',
+                    date: d === todayIslamicDate ? null : d,
+                    period: periodId,
+                  },
                   'replace',
                 )
               }

@@ -21,6 +21,10 @@ import { useMohasba } from '../../store/mohasba-provider';
 import { ARABIC_NOUN_FORMS, formatArabicCount } from '../../utils/arabic-plural';
 import { usePersistedBoolean } from '../../utils/disclosure-storage';
 import {
+  resolveNowSwipeNavigation,
+  type SwipeDirection,
+} from '../../utils/now-swipe';
+import {
   formatArabicDateFull,
   formatHhmmInTz,
   getWeekDotClass,
@@ -51,6 +55,7 @@ interface NowViewProps {
   onSelectDate: (date: string) => void;
   selectedPeriodId: string | null;
   onSelectPeriodId: (periodId: string | null) => void;
+  onSelectDateAndPeriod: (date: string, periodId: string | null) => void;
   onResetToToday: () => void;
   onNavigateToCatchUp: () => void;
   onOpenCellEditor: (target: CellEditorTarget) => void;
@@ -74,6 +79,7 @@ export function NowView({
   onSelectDate,
   selectedPeriodId,
   onSelectPeriodId,
+  onSelectDateAndPeriod,
   onResetToToday,
   onNavigateToCatchUp,
   onOpenCellEditor,
@@ -103,6 +109,17 @@ export function NowView({
   const renameSavingRef = useRef(false);
   const fullDayPanelRefs = useRef<Map<string, HTMLElement>>(new Map());
   const prevFullDayModeRef = useRef<boolean>(false);
+  const pendingScrollToLiveRef = useRef<boolean>(false);
+  const touchSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    ignored: boolean;
+  } | null>(null);
+  const [swipeFeedback, setSwipeFeedback] = useState<{
+    dir: SwipeDirection;
+    seq: number;
+  } | null>(null);
   const [stripFade, setStripFade] = useState({ start: false, end: false });
   const [fullDayMode, setFullDayMode] = usePersistedBoolean(
     'mohasba.ui.now-full-day-mode',
@@ -454,11 +471,18 @@ export function NowView({
     selectedDate,
   ]);
 
-  // Gently scroll the first currently open period into view when toggling Full Day mode on today
+  // Gently scroll the first currently open period into view when toggling Full Day mode or clicking Return-to-Now
   useEffect(() => {
     const justEnteredFullDay = fullDayMode && !prevFullDayModeRef.current;
     prevFullDayModeRef.current = fullDayMode;
-    if (!justEnteredFullDay) return;
+    if (!fullDayMode) {
+      pendingScrollToLiveRef.current = false;
+      return;
+    }
+    const shouldScroll = justEnteredFullDay || pendingScrollToLiveRef.current;
+    if (!shouldScroll) return;
+    if (selectedDate !== todayIslamicDate) return;
+    pendingScrollToLiveRef.current = false;
     const firstLiveId = liveOpenEntries[0]?.period.id;
     if (!firstLiveId) return;
     const targetEl = fullDayPanelRefs.current.get(firstLiveId);
@@ -470,7 +494,151 @@ export function NowView({
       behavior: reduceMotion ? 'auto' : 'smooth',
       block: 'start',
     });
-  }, [fullDayMode, liveOpenEntries]);
+  }, [fullDayMode, liveOpenEntries, selectedDate, todayIslamicDate]);
+
+  // Keep the active period pill visible horizontally inside .period-strip without yanking vertical page scroll
+  useEffect(() => {
+    const strip = periodStripRef.current;
+    if (!strip || fullDayMode) return;
+    const selectedBtn = strip.querySelector<HTMLElement>(
+      '.period-pill[aria-selected="true"]',
+    );
+    if (!selectedBtn) return;
+    const stripRect = strip.getBoundingClientRect();
+    const btnRect = selectedBtn.getBoundingClientRect();
+    if (btnRect.left >= stripRect.left && btnRect.right <= stripRect.right) {
+      return;
+    }
+    const delta =
+      btnRect.left < stripRect.left
+        ? btnRect.left - stripRect.left - 12
+        : btnRect.right - stripRect.right + 12;
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (typeof strip.scrollBy === 'function') {
+      strip.scrollBy({
+        left: delta,
+        behavior: reduceMotion ? 'auto' : 'smooth',
+      });
+    } else {
+      strip.scrollLeft += delta;
+    }
+  }, [activePeriod?.id, fullDayMode, isMultiLiveView, selectedDate]);
+
+  useEffect(() => {
+    if (!swipeFeedback) return;
+    const timer = setTimeout(() => setSwipeFeedback(null), 220);
+    return () => clearTimeout(timer);
+  }, [swipeFeedback]);
+
+  const handleTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (e.touches.length !== 1) {
+        touchSwipeRef.current = null;
+        return;
+      }
+      if (renamingTarget !== null || entityMenu !== null) {
+        touchSwipeRef.current = null;
+        return;
+      }
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('dialog[open]') !== null
+      ) {
+        touchSwipeRef.current = null;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          '.period-strip, .day-strip, input, textarea, select, [contenteditable="true"], [contenteditable=""]',
+        )
+      ) {
+        touchSwipeRef.current = null;
+        return;
+      }
+      const touch = e.touches[0]!;
+      touchSwipeRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startTime: Date.now(),
+        ignored: false,
+      };
+    },
+    [entityMenu, renamingTarget],
+  );
+
+  const handleTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const state = touchSwipeRef.current;
+      if (!state || state.ignored || e.touches.length !== 1) return;
+      const touch = e.touches[0]!;
+      const dx = Math.abs(touch.clientX - state.startX);
+      const dy = Math.abs(touch.clientY - state.startY);
+      if (dy > 24 && dy > dx) {
+        state.ignored = true;
+      }
+    },
+    [],
+  );
+
+  const handleTouchEnd = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const state = touchSwipeRef.current;
+      touchSwipeRef.current = null;
+      if (!state || state.ignored || e.changedTouches.length === 0) return;
+
+      const touch = e.changedTouches[0]!;
+      const dx = touch.clientX - state.startX;
+      const dy = touch.clientY - state.startY;
+      const elapsed = Date.now() - state.startTime;
+
+      if (
+        Math.abs(dx) < 56 ||
+        Math.abs(dx) <= Math.abs(dy) * 1.4 ||
+        elapsed > 700
+      ) {
+        return;
+      }
+
+      // RTL book direction: dragging right (dx > 0) reveals next period; dragging left (dx < 0) reveals previous
+      const direction: SwipeDirection = dx > 0 ? 'next' : 'prev';
+      const currentTabId = isMultiLiveView ? null : (activePeriod?.id ?? null);
+      const next = resolveNowSwipeNavigation({
+        selectedDate,
+        currentTabId,
+        orderedTabIds,
+        periods,
+        direction,
+        fullDayMode,
+      });
+      if (!next) return;
+
+      onSelectDateAndPeriod(next.date, next.periodId);
+      setSwipeFeedback((prev) => ({ dir: direction, seq: (prev?.seq ?? 0) + 1 }));
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(8);
+        }
+      } catch {
+        // Ignore haptics unsupported
+      }
+    },
+    [
+      activePeriod?.id,
+      fullDayMode,
+      isMultiLiveView,
+      onSelectDateAndPeriod,
+      orderedTabIds,
+      periods,
+      selectedDate,
+    ],
+  );
+
+  const handleTouchCancel = useCallback(() => {
+    touchSwipeRef.current = null;
+  }, []);
 
   const updateStripFade = useCallback(() => {
     const el = periodStripRef.current;
@@ -1294,6 +1462,40 @@ export function NowView({
     todayIslamicDate && selectedDate && selectedDate !== todayIslamicDate,
   );
 
+  const primaryLivePeriodId =
+    activeWindowResolution?.primaryWindow?.periodId ?? null;
+  const isAwayFromLivePeriod =
+    !isStaleDate &&
+    !fullDayMode &&
+    ((hasMultiLiveTab && selectedPeriodId !== null) ||
+      (!hasMultiLiveTab &&
+        primaryLivePeriodId !== null &&
+        activePeriod?.id !== primaryLivePeriodId));
+  const isAwayFromLiveNow = isStaleDate || isAwayFromLivePeriod;
+  const showReturnToLiveBtn =
+    Boolean(todayIslamicDate) &&
+    (isAwayFromLiveNow || (fullDayMode && liveOpenEntries.length > 0));
+
+  const handleReturnToLiveNow = () => {
+    if (fullDayMode) {
+      if (!isStaleDate && liveOpenEntries[0]?.period.id) {
+        const targetEl = fullDayPanelRefs.current.get(liveOpenEntries[0].period.id);
+        if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+          const reduceMotion =
+            typeof window !== 'undefined' &&
+            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+          targetEl.scrollIntoView({
+            behavior: reduceMotion ? 'auto' : 'smooth',
+            block: 'start',
+          });
+        }
+      } else {
+        pendingScrollToLiveRef.current = true;
+      }
+    }
+    onResetToToday();
+  };
+
   return (
     <>
       {isStaleDate && (
@@ -1310,7 +1512,7 @@ export function NowView({
             type="button"
             className="btn btn-live"
             data-testid="stale-date-reset-btn"
-            onClick={onResetToToday}
+            onClick={handleReturnToLiveNow}
           >
             العودة لليوم
           </button>
@@ -1392,30 +1594,44 @@ export function NowView({
       )}
 
       <div className="now-toolbar-row">
-        <div
-          className="now-mode-switch"
-          role="group"
-          aria-label="طريقة عرض فترات اليوم"
-          data-testid="now-mode-toggle"
-        >
-          <button
-            type="button"
-            className={`now-mode-btn ${!fullDayMode ? 'is-active' : ''}`}
-            data-testid="now-mode-single"
-            aria-pressed={!fullDayMode}
-            onClick={() => setFullDayMode(false)}
+        <div className="now-toolbar-controls">
+          <div
+            className="now-mode-switch"
+            role="group"
+            aria-label="طريقة عرض فترات اليوم"
+            data-testid="now-mode-toggle"
           >
-            فترة محددة
-          </button>
-          <button
-            type="button"
-            className={`now-mode-btn ${fullDayMode ? 'is-active' : ''}`}
-            data-testid="now-mode-fullday"
-            aria-pressed={fullDayMode}
-            onClick={() => setFullDayMode(true)}
-          >
-            اليوم كامل
-          </button>
+            <button
+              type="button"
+              className={`now-mode-btn ${!fullDayMode ? 'is-active' : ''}`}
+              data-testid="now-mode-single"
+              aria-pressed={!fullDayMode}
+              onClick={() => setFullDayMode(false)}
+            >
+              فترة محددة
+            </button>
+            <button
+              type="button"
+              className={`now-mode-btn ${fullDayMode ? 'is-active' : ''}`}
+              data-testid="now-mode-fullday"
+              aria-pressed={fullDayMode}
+              onClick={() => setFullDayMode(true)}
+            >
+              اليوم كامل
+            </button>
+          </div>
+
+          {showReturnToLiveBtn && (
+            <button
+              type="button"
+              className="btn now-return-live-btn"
+              data-testid="now-return-live-btn"
+              onClick={handleReturnToLiveNow}
+            >
+              <span className="live-indicator" aria-hidden="true" />
+              <span>{isAwayFromLiveNow ? 'العودة للآن' : 'الفترة الحالية'}</span>
+            </button>
+          )}
         </div>
 
         <div
@@ -1500,65 +1716,76 @@ export function NowView({
         </div>
       </div>
 
-      {fullDayMode ? (
-        <div className="now-fullday-stack" data-testid="now-fullday-stack">
-          {activeTimePeriods.length === 0 && activeDailyGroups.length === 0 ? (
-            <section className="panel">
-              <div className="empty-state">
-                <span>{AR_STRINGS.street.activeWindowEmpty}</span>
-              </div>
-            </section>
-          ) : (
-            <>
-              {activeTimePeriods.map((period) =>
-                renderPeriodPanel(period, undefined, { isFullDayItem: true }),
-              )}
-              {activeTimePeriods.length > 0 && activeDailyGroups.length > 0 && (
-                <div className="now-fullday-divider" role="separator">
-                  <span className="now-concurrent-divider-rule" aria-hidden="true" />
-                  <span className="now-fullday-divider-label">
-                    أعمال يومية مرنة (غير مقيدة بوقت)
-                  </span>
-                  <span className="now-concurrent-divider-rule" aria-hidden="true" />
+      <div
+        className={`now-swipe-surface ${
+          swipeFeedback ? `is-swipe-${swipeFeedback.dir}` : ''
+        }`}
+        data-testid="now-swipe-surface"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+      >
+        {fullDayMode ? (
+          <div className="now-fullday-stack" data-testid="now-fullday-stack">
+            {activeTimePeriods.length === 0 && activeDailyGroups.length === 0 ? (
+              <section className="panel">
+                <div className="empty-state">
+                  <span>{AR_STRINGS.street.activeWindowEmpty}</span>
                 </div>
-              )}
-              {activeDailyGroups.map((group) =>
-                renderPeriodPanel(group, undefined, { isFullDayItem: true }),
-              )}
-            </>
-          )}
-        </div>
-      ) : isMultiLiveView ? (
-        <div className="now-concurrent-stack">
-          {liveOpenEntries.map((entry, idx) => (
-            <React.Fragment key={entry.period.id}>
-              {idx > 0 && (
-                <div
-                  className="now-concurrent-divider"
-                  data-testid="now-concurrent-divider"
-                  role="separator"
-                >
-                  <span className="now-concurrent-divider-rule" aria-hidden="true" />
-                  <span className="now-concurrent-divider-label">
-                    <span className="live-indicator" aria-hidden="true" />
-                    <span>فترة مفتوحة بالتوازي · {entry.period.title}</span>
-                  </span>
-                  <span className="now-concurrent-divider-rule" aria-hidden="true" />
-                </div>
-              )}
-              {renderPeriodPanel(entry.period, entry.window)}
-            </React.Fragment>
-          ))}
-        </div>
-      ) : activePeriod ? (
-        renderPeriodPanel(activePeriod)
-      ) : (
-        <section className="panel">
-          <div className="empty-state">
-            <span>{AR_STRINGS.street.activeWindowEmpty}</span>
+              </section>
+            ) : (
+              <>
+                {activeTimePeriods.map((period) =>
+                  renderPeriodPanel(period, undefined, { isFullDayItem: true }),
+                )}
+                {activeTimePeriods.length > 0 && activeDailyGroups.length > 0 && (
+                  <div className="now-fullday-divider" role="separator">
+                    <span className="now-concurrent-divider-rule" aria-hidden="true" />
+                    <span className="now-fullday-divider-label">
+                      أعمال يومية مرنة (غير مقيدة بوقت)
+                    </span>
+                    <span className="now-concurrent-divider-rule" aria-hidden="true" />
+                  </div>
+                )}
+                {activeDailyGroups.map((group) =>
+                  renderPeriodPanel(group, undefined, { isFullDayItem: true }),
+                )}
+              </>
+            )}
           </div>
-        </section>
-      )}
+        ) : isMultiLiveView ? (
+          <div className="now-concurrent-stack">
+            {liveOpenEntries.map((entry, idx) => (
+              <React.Fragment key={entry.period.id}>
+                {idx > 0 && (
+                  <div
+                    className="now-concurrent-divider"
+                    data-testid="now-concurrent-divider"
+                    role="separator"
+                  >
+                    <span className="now-concurrent-divider-rule" aria-hidden="true" />
+                    <span className="now-concurrent-divider-label">
+                      <span className="live-indicator" aria-hidden="true" />
+                      <span>فترة مفتوحة بالتوازي · {entry.period.title}</span>
+                    </span>
+                    <span className="now-concurrent-divider-rule" aria-hidden="true" />
+                  </div>
+                )}
+                {renderPeriodPanel(entry.period, entry.window)}
+              </React.Fragment>
+            ))}
+          </div>
+        ) : activePeriod ? (
+          renderPeriodPanel(activePeriod)
+        ) : (
+          <section className="panel">
+            <div className="empty-state">
+              <span>{AR_STRINGS.street.activeWindowEmpty}</span>
+            </div>
+          </section>
+        )}
+      </div>
 
       <EntityContextMenu
         position={entityMenu?.position ?? null}

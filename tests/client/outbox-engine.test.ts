@@ -717,4 +717,93 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
     expect(await db.count('outbox')).toBe(0);
     expect(await db.count('meta')).toBe(0);
   });
+
+  it('keeps lastBootstrapAt isolated from POST /api/sync pushes so delta pulls never skip other devices writes', async () => {
+    const pack = buildStarterPack('2026-11-01');
+    const fajrAction = pack.actions.find(
+      (a) => a.id === STARTER_PACK_ACTION_IDS.FAJR_FARD,
+    )!;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/sync' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as {
+          mutations: Array<{ mutation_id: string; action_id: string; log_date: string }>;
+        };
+        const m = body.mutations[0]!;
+        return new Response(
+          JSON.stringify({
+            server_now: '2026-11-30T05:54:14.000Z',
+            results: [
+              {
+                mutation_id: m.mutation_id,
+                outcome: 'applied',
+                resolved_row: {
+                  action_id: m.action_id,
+                  log_date: m.log_date,
+                  availability_override: null,
+                  status: 'DONE',
+                  percent_value: null,
+                  qadaa_resolved_at: null,
+                  qadaa_dismissed_at: null,
+                  target_version_id: null,
+                  note: null,
+                  note_updated_at: null,
+                  row_version: 1,
+                  last_mutation_id: m.mutation_id,
+                  last_device_id: null,
+                  client_updated_at: '2026-11-30T05:54:12.000Z',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const engine = new OutboxEngine({
+      dbName: activeDbName,
+      fetchFn: fetchMock,
+      isOnlineFn: () => true,
+      nowFn: () => Date.parse('2026-11-30T05:54:12.000Z'),
+    });
+
+    const initialBootstrap: BootstrapPayload = {
+      server_now: '2026-11-29T06:44:34.000Z',
+      ntfy_configured: false,
+      settings: makeSettings(),
+      periods: pack.periods,
+      actions: pack.actions,
+      target_versions: pack.targetVersions,
+      daily_logs: [],
+    };
+    await engine.mergeBootstrapIntoIdb(initialBootstrap);
+
+    const beforePush = await engine.readHydrationState();
+    expect(beforePush.lastBootstrapAt).toBe('2026-11-29T06:44:34.000Z');
+    expect(beforePush.lastSyncedAt).toBe('2026-11-29T06:44:34.000Z');
+
+    // Push a mutation hours later WITHOUT running bootstrap first
+    await engine.enqueueCellMutations(
+      [
+        {
+          action: fajrAction,
+          logDate: '2026-11-30',
+          status: 'DONE',
+        },
+      ],
+      { targetVersions: pack.targetVersions, holdMs: 0 },
+    );
+    const flushRes = await engine.flushOutbox({ releaseAllHolds: true });
+    expect(flushRes.ok).toBe(true);
+
+    const afterPush = await engine.readHydrationState();
+    // UI display timestamp updates, while pull watermark stays anchored at 2026-11-29T06:44:34.000Z!
+    expect(afterPush.lastSyncedAt).toBe('2026-11-30T05:54:14.000Z');
+    expect(afterPush.lastBootstrapAt).toBe('2026-11-29T06:44:34.000Z');
+
+    engine.dispose();
+  });
 });

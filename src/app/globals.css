@@ -3000,14 +3000,85 @@ table.analytics-table {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
+.now-toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.now-return-live-btn {
+  min-height: 36px;
+  padding-inline: 11px;
+  border-color: var(--done-border);
+  background: var(--bg-surface);
+  color: var(--accent-live);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.now-return-live-btn:hover {
+  background: var(--done-fill);
+  border-color: var(--accent-live);
+}
+
+.now-swipe-surface {
+  touch-action: pan-y;
+  min-width: 0;
+}
+
+@keyframes mohasba-swipe-next {
+  0% {
+    opacity: 0.72;
+    transform: translateX(-14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes mohasba-swipe-prev {
+  0% {
+    opacity: 0.72;
+    transform: translateX(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.now-swipe-surface.is-swipe-next {
+  animation: mohasba-swipe-next 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.now-swipe-surface.is-swipe-prev {
+  animation: mohasba-swipe-prev 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (pointer: coarse), (max-width: 639px) {
-  .now-mode-switch {
+  .now-toolbar-controls {
     width: 100%;
+  }
+
+  .now-mode-switch {
+    flex: 1;
+    min-width: 0;
   }
 
   .now-mode-btn {
     flex: 1;
     min-height: 40px;
+  }
+
+  .now-return-live-btn {
+    min-height: 44px;
+    padding-inline: 12px;
   }
 }
 
@@ -3022,7 +3093,7 @@ table.analytics-table {
   scroll-margin-block-start: 76px;
 }
 
-.stale-date-banner ~ .now-fullday-stack > .panel {
+.stale-date-banner ~ .now-swipe-surface .now-fullday-stack > .panel {
   scroll-margin-block-start: 124px;
 }
 
@@ -3341,7 +3412,9 @@ table.analytics-table {
   .tap-btn.active-done,
   .tap-btn.active-qadaa,
   .m-cell.st-done,
-  .celebration-seal {
+  .celebration-seal,
+  .now-swipe-surface.is-swipe-next,
+  .now-swipe-surface.is-swipe-prev {
     animation: none;
   }
 

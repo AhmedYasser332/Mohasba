@@ -71,6 +71,8 @@ import { formatArabicDateFull } from '../components/cell-display';
 
 const DEFAULT_PROVIDER_HOLD_MS = 0;
 const UNDO_MEMORY_WINDOW_MS = 30_000;
+const MAX_DELTA_BOOTSTRAP_AGE_MS = 24 * 60 * 60 * 1000;
+const VISIBILITY_PULL_THROTTLE_MS = 30_000;
 
 interface UndoMemorySnapshot {
   action: Action;
@@ -297,9 +299,16 @@ export function MohasbaProvider({
   const sessionEpochRef = useRef(0);
   const bootstrapAbortRef = useRef<AbortController | null>(null);
   const inFlightBootstrapRef = useRef<Promise<boolean> | null>(null);
+  const inFlightBootstrapIsFullRef = useRef<boolean>(false);
+  const authStatusRef = useRef<AuthStatus>(authStatus);
   const flushInFlightRef = useRef(false);
   const reflushRequestedRef = useRef(false);
+  const lastBootstrapPullAtRef = useRef<number>(0);
   const lastUndoTargetRef = useRef<LastUndoMemoryEntry | null>(null);
+
+  useEffect(() => {
+    authStatusRef.current = authStatus;
+  }, [authStatus]);
 
   const syncStateFromIdb = useCallback(async () => {
     const state = await engine.readHydrationState();
@@ -426,10 +435,18 @@ export function MohasbaProvider({
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return false;
       }
+      if (
+        !options.full &&
+        inFlightBootstrapRef.current &&
+        inFlightBootstrapIsFullRef.current
+      ) {
+        return inFlightBootstrapRef.current;
+      }
       const epoch = sessionEpochRef.current;
       bootstrapAbortRef.current?.abort();
       const controller = new AbortController();
       bootstrapAbortRef.current = controller;
+      inFlightBootstrapIsFullRef.current = Boolean(options.full);
 
       const task = (async (): Promise<boolean> => {
         try {
@@ -437,12 +454,19 @@ export function MohasbaProvider({
           if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
             return false;
           }
+          const lastBootstrapMs = state.lastBootstrapAt
+            ? Date.parse(state.lastBootstrapAt)
+            : NaN;
+          const isBootstrapWatermarkFresh =
+            Number.isFinite(lastBootstrapMs) &&
+            Date.now() - lastBootstrapMs <= MAX_DELTA_BOOTSTRAP_AGE_MS;
           const useDelta =
             !options.full &&
             state.settings !== null &&
-            state.lastSyncedAt !== null;
+            state.lastBootstrapAt !== null &&
+            isBootstrapWatermarkFresh;
           const url = useDelta
-            ? `/api/bootstrap?since=${encodeURIComponent(state.lastSyncedAt!)}`
+            ? `/api/bootstrap?since=${encodeURIComponent(state.lastBootstrapAt!)}`
             : '/api/bootstrap';
 
           const netStart = performance.now();
@@ -537,6 +561,7 @@ export function MohasbaProvider({
             setAuthStatus('unlocked');
             setNowMs(Date.now());
           }
+          lastBootstrapPullAtRef.current = Date.now();
           await syncStateFromIdb();
           return true;
         } catch (err) {
@@ -558,6 +583,7 @@ export function MohasbaProvider({
       } finally {
         if (inFlightBootstrapRef.current === task) {
           inFlightBootstrapRef.current = null;
+          inFlightBootstrapIsFullRef.current = false;
         }
       }
     },
@@ -625,7 +651,16 @@ export function MohasbaProvider({
         setNowMs(Date.now());
         void (async () => {
           await engine.promoteExpiredHolds();
-          await flushOutbox();
+          const flushRes = await flushOutbox();
+          if (
+            authStatusRef.current === 'unlocked' &&
+            !inFlightBootstrapRef.current &&
+            flushRes.reason !== 'auth_required' &&
+            Date.now() - lastBootstrapPullAtRef.current >=
+              VISIBILITY_PULL_THROTTLE_MS
+          ) {
+            await refreshBootstrap();
+          }
         })();
       }
     };
