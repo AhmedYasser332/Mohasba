@@ -16,9 +16,11 @@ import {
   STARTER_PACK_PERIOD_IDS,
   STARTER_PACK_TARGET_IDS,
 } from '@/domain/starter-pack';
+import { deriveUserScopedUuid, scopeBundleForUser } from '@/domain/uuid-scope';
 import {
-  enableTestUnauthenticatedMode,
-  makeJsonRequest,
+  configureMultiUserTestEnv,
+  makeAuthedJsonRequest,
+  registerTestUser,
   restoreEnv,
   snapshotEnv,
   type EnvSnapshot,
@@ -28,10 +30,15 @@ import { createTestAdminClient, resetTestDb } from '../helpers/reset-test-db';
 describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Action updates', () => {
   const admin = createTestAdminClient();
   let envSnap: EnvSnapshot;
+  let userId = '';
+  let cookie = '';
+
+  const scopedId = (canonical: string) =>
+    deriveUserScopedUuid(userId, canonical);
 
   beforeAll(() => {
     envSnap = snapshotEnv();
-    enableTestUnauthenticatedMode();
+    configureMultiUserTestEnv();
   });
 
   afterAll(async () => {
@@ -41,17 +48,26 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
 
   beforeEach(async () => {
     await resetTestDb();
+    const auth = await registerTestUser('crud_user', 'password123');
+    userId = auth.user.id;
+    cookie = auth.cookie;
   });
 
   it('resumes starter pack cleanly after a simulated partial seed while onboarding_completed = false', async () => {
-    const bundle = buildStarterPack('2026-10-01');
+    const bundle = scopeBundleForUser(buildStarterPack('2026-10-01'), userId);
 
     // Simulate partial failure: 2 periods + 2 actions inserted, onboarding_completed still false
-    await admin.from('periods').insert(bundle.periods.slice(0, 2));
-    await admin.from('actions').insert(bundle.actions.slice(0, 2));
+    const { error: pErr } = await admin
+      .from('periods')
+      .insert(bundle.periods.slice(0, 2).map((p) => ({ ...p, user_id: userId })));
+    expect(pErr).toBeNull();
+    const { error: aErr } = await admin
+      .from('actions')
+      .insert(bundle.actions.slice(0, 2).map((a) => ({ ...a, user_id: userId })));
+    expect(aErr).toBeNull();
 
     const res = await initPost(
-      makeJsonRequest('/api/bootstrap/init', 'POST', {
+      makeAuthedJsonRequest('/api/bootstrap/init', 'POST', cookie, {
         mode: 'starter_pack',
         active_from: '2026-10-01',
       }),
@@ -66,13 +82,16 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
 
     const { count: pCount } = await admin
       .from('periods')
-      .select('*', { count: 'exact', head: true });
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', userId);
     const { count: aCount } = await admin
       .from('actions')
-      .select('*', { count: 'exact', head: true });
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', userId);
     const { count: tCount } = await admin
       .from('target_versions')
-      .select('*', { count: 'exact', head: true });
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', userId);
 
     expect(pCount).toBe(bundle.periods.length);
     expect(aCount).toBe(bundle.actions.length);
@@ -80,7 +99,7 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
 
     // Calling again is idempotent
     const secondRes = await initPost(
-      makeJsonRequest('/api/bootstrap/init', 'POST', {
+      makeAuthedJsonRequest('/api/bootstrap/init', 'POST', cookie, {
         mode: 'starter_pack',
       }),
     );
@@ -91,16 +110,19 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
 
   it('enforces 409 on referenced target_versions PATCH/DELETE and allows 200 on unreferenced ones', async () => {
     await initPost(
-      makeJsonRequest('/api/bootstrap/init', 'POST', {
+      makeAuthedJsonRequest('/api/bootstrap/init', 'POST', cookie, {
         mode: 'starter_pack',
         active_from: '2026-10-01',
       }),
     );
 
+    const quranWirdId = scopedId(STARTER_PACK_ACTION_IDS.QURAN_WIRD);
+    const quranV1Id = scopedId(STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1);
+
     // Create a brand new unreferenced target version
     const createTvRes = await targetPost(
-      makeJsonRequest('/api/target-versions', 'POST', {
-        action_id: STARTER_PACK_ACTION_IDS.QURAN_WIRD,
+      makeAuthedJsonRequest('/api/target-versions', 'POST', cookie, {
+        action_id: quranWirdId,
         effective_from: '2026-11-25',
         target_label: '20 صفحة',
         target_value: 20,
@@ -115,8 +137,8 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
 
     // Duplicate effective_from -> 409
     const dupRes = await targetPost(
-      makeJsonRequest('/api/target-versions', 'POST', {
-        action_id: STARTER_PACK_ACTION_IDS.QURAN_WIRD,
+      makeAuthedJsonRequest('/api/target-versions', 'POST', cookie, {
+        action_id: quranWirdId,
         effective_from: '2026-11-25',
         target_label: '30 صفحة',
       }),
@@ -125,52 +147,65 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
 
     // PATCH unreferenced -> 200
     const patchOk = await targetPatch(
-      makeJsonRequest(`/api/target-versions/${unrefTv.id}`, 'PATCH', {
-        target_label: '15 صفحة',
-        target_value: 15,
-      }),
+      makeAuthedJsonRequest(
+        `/api/target-versions/${unrefTv.id}`,
+        'PATCH',
+        cookie,
+        {
+          target_label: '15 صفحة',
+          target_value: 15,
+        },
+      ),
       { params: Promise.resolve({ id: unrefTv.id }) },
     );
     expect(patchOk.status).toBe(200);
 
     // DELETE unreferenced -> 200
     const delOk = await targetDelete(
-      makeJsonRequest(`/api/target-versions/${unrefTv.id}`, 'DELETE'),
+      makeAuthedJsonRequest(
+        `/api/target-versions/${unrefTv.id}`,
+        'DELETE',
+        cookie,
+      ),
       { params: Promise.resolve({ id: unrefTv.id }) },
     );
     expect(delOk.status).toBe(200);
 
     // Reference QURAN_WIRD_V1 in daily_logs -> PATCH & DELETE return 409
-    await admin.from('daily_logs').insert({
-      action_id: STARTER_PACK_ACTION_IDS.QURAN_WIRD,
+    const { error: logErr } = await admin.from('daily_logs').insert({
+      user_id: userId,
+      action_id: quranWirdId,
       log_date: '2026-11-15',
       status: 'DONE',
-      target_version_id: STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1,
+      target_version_id: quranV1Id,
       client_updated_at: '2026-11-15T12:00:00.000Z',
     });
+    expect(logErr).toBeNull();
 
     const patchConflict = await targetPatch(
-      makeJsonRequest(
-        `/api/target-versions/${STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1}`,
+      makeAuthedJsonRequest(
+        `/api/target-versions/${quranV1Id}`,
         'PATCH',
+        cookie,
         { target_label: '99 صفحة' },
       ),
       {
         params: Promise.resolve({
-          id: STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1,
+          id: quranV1Id,
         }),
       },
     );
     expect(patchConflict.status).toBe(409);
 
     const delConflict = await targetDelete(
-      makeJsonRequest(
-        `/api/target-versions/${STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1}`,
+      makeAuthedJsonRequest(
+        `/api/target-versions/${quranV1Id}`,
         'DELETE',
+        cookie,
       ),
       {
         params: Promise.resolve({
-          id: STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1,
+          id: quranV1Id,
         }),
       },
     );
@@ -179,18 +214,23 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
 
   it('reorders periods and actions cleanly via per-row update without NOT NULL errors', async () => {
     await initPost(
-      makeJsonRequest('/api/bootstrap/init', 'POST', {
+      makeAuthedJsonRequest('/api/bootstrap/init', 'POST', cookie, {
         mode: 'starter_pack',
         active_from: '2026-10-01',
       }),
     );
 
+    const dhuhrId = scopedId(STARTER_PACK_PERIOD_IDS.DHUHR);
+    const fajrId = scopedId(STARTER_PACK_PERIOD_IDS.FAJR);
+    const fajrSunnahId = scopedId(STARTER_PACK_ACTION_IDS.FAJR_SUNNAH);
+    const fajrFardId = scopedId(STARTER_PACK_ACTION_IDS.FAJR_FARD);
+
     const reorderPeriodsRes = await reorderPost(
-      makeJsonRequest('/api/schema/reorder', 'POST', {
+      makeAuthedJsonRequest('/api/schema/reorder', 'POST', cookie, {
         target: 'periods',
         items: [
-          { id: STARTER_PACK_PERIOD_IDS.DHUHR, sort_order: 1 },
-          { id: STARTER_PACK_PERIOD_IDS.FAJR, sort_order: 2 },
+          { id: dhuhrId, sort_order: 1 },
+          { id: fajrId, sort_order: 2 },
         ],
       }),
     );
@@ -202,15 +242,15 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
     expect(pBody).toEqual({ updated_count: 2, failed_ids: [] });
 
     const reorderActionsRes = await reorderPost(
-      makeJsonRequest('/api/schema/reorder', 'POST', {
+      makeAuthedJsonRequest('/api/schema/reorder', 'POST', cookie, {
         target: 'actions',
         items: [
           {
-            id: STARTER_PACK_ACTION_IDS.FAJR_SUNNAH,
+            id: fajrSunnahId,
             sort_order: 1,
-            period_id: STARTER_PACK_PERIOD_IDS.FAJR,
+            period_id: fajrId,
           },
-          { id: STARTER_PACK_ACTION_IDS.FAJR_FARD, sort_order: 2 },
+          { id: fajrFardId, sort_order: 2 },
         ],
       }),
     );
@@ -224,14 +264,15 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
     const { data: fajrSunnah } = await admin
       .from('actions')
       .select('sort_order')
-      .eq('id', STARTER_PACK_ACTION_IDS.FAJR_SUNNAH)
+      .eq('user_id', userId)
+      .eq('id', fajrSunnahId)
       .single();
     expect(fajrSunnah?.sort_order).toBe(1);
   });
 
   it('supports period/action creation, soft-archive/restore, and returns open_qadaa_warning_count when disabling is_qadaa_eligible', async () => {
     const pRes = await periodsPost(
-      makeJsonRequest('/api/periods', 'POST', {
+      makeAuthedJsonRequest('/api/periods', 'POST', cookie, {
         title: 'ورد مسائي',
         side: 'DAILY_GROUP',
         sort_order: 10,
@@ -242,7 +283,7 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
     const { period } = (await pRes.json()) as { period: { id: string } };
 
     const aRes = await actionsPost(
-      makeJsonRequest('/api/actions', 'POST', {
+      makeAuthedJsonRequest('/api/actions', 'POST', cookie, {
         period_id: period.id,
         title: 'حفظ صفحة',
         is_qadaa_eligible: true,
@@ -259,23 +300,26 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
     const { action } = (await aRes.json()) as { action: { id: string } };
 
     // Seed 2 open MISSED Qadaa rows for this action
-    await admin.from('daily_logs').insert([
+    const { error: qErr } = await admin.from('daily_logs').insert([
       {
+        user_id: userId,
         action_id: action.id,
         log_date: '2026-11-10',
         status: 'MISSED',
         client_updated_at: '2026-11-10T20:00:00.000Z',
       },
       {
+        user_id: userId,
         action_id: action.id,
         log_date: '2026-11-11',
         status: 'MISSED',
         client_updated_at: '2026-11-11T20:00:00.000Z',
       },
     ]);
+    expect(qErr).toBeNull();
 
     const toggleOffRes = await actionPatch(
-      makeJsonRequest(`/api/actions/${action.id}`, 'PATCH', {
+      makeAuthedJsonRequest(`/api/actions/${action.id}`, 'PATCH', cookie, {
         is_qadaa_eligible: false,
       }),
       { params: Promise.resolve({ id: action.id }) },
@@ -290,7 +334,7 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
 
     // Soft-archive and restore period
     const archiveP = await periodPatch(
-      makeJsonRequest(`/api/periods/${period.id}`, 'PATCH', {
+      makeAuthedJsonRequest(`/api/periods/${period.id}`, 'PATCH', cookie, {
         archived_at: '2026-11-20',
       }),
       { params: Promise.resolve({ id: period.id }) },
@@ -302,7 +346,7 @@ describe('Slice 2: Resumable Starter Pack, Target Version guards, Reorder & Acti
     ).toBe('2026-11-20');
 
     const restoreP = await periodPatch(
-      makeJsonRequest(`/api/periods/${period.id}`, 'PATCH', {
+      makeAuthedJsonRequest(`/api/periods/${period.id}`, 'PATCH', cookie, {
         archived_at: null,
       }),
       { params: Promise.resolve({ id: period.id }) },

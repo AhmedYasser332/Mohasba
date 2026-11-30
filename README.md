@@ -1,6 +1,6 @@
 # Mohasba Tracker v2 (`جدول المحاسبة`)
 
-An **open-source, personal, single-instance, offline-first PWA** for daily Islamic accountability — designed for `<3s` one-thumb street logging right after prayer (even in Airplane Mode) and a high-density desktop weekly ledger.
+An **open-source, self-hostable, offline-first PWA** for daily Islamic accountability (single owner or invite-only small group of friends sharing one instance) — designed for `<3s` one-thumb street logging right after prayer (even in Airplane Mode) and a high-density desktop weekly ledger.
 
 ## Key Capabilities
 
@@ -10,14 +10,14 @@ An **open-source, personal, single-instance, offline-first PWA** for daily Islam
 - **Prayer-Aware Islamic Day Engine:** Offline astronomical calculation (`adhan`) supporting `FAJR` or `MIDNIGHT` day rollover, Egypt/global DST gap & overlap handling, manual per-prayer offsets, and the `2px` Time-Window Horizon Rail.
 - **Cross-Week Qadaa (`القضاء`) & Target Evolution (`تطوير الهدف`):** Upgrade action targets over time (e.g., `10 صفحات` → `20 صفحة`) while preserving historical logs and open Qadaa items under their original day's target snapshot.
 - **3 Lean Weakness Insights (`التحليلات`):** Cold-start & `"هدف جديد"` adaptation guard, isolated `TIME_BOUND` vs `DAILY_GROUP` metrics separating `الجماعة الأولى` from Sunan, and Qadaa velocity / anti-`مراكمة` logging coverage.
-- **Zero-Account Personal Security:** Server-only Supabase PostgreSQL (`SERVICE_ROLE_KEY`, default-deny RLS, zero `NEXT_PUBLIC_*` DB keys), fail-closed `APP_PASSCODE` 180-day `HttpOnly` Web Crypto cookie, per-IP rate limiting, CSRF guard, and `POST /api/logout` local IndexedDB wipe.
-- **Smart `ntfy` Push Reminders:** Per-period pre-expiry / post-start triggers, quiet hours, nightly catch-up digest, anti-flood expiry bounds, and Supabase keep-alive piggybacked on a 10-minute cron tick.
+- **Lightweight Multi-User Invite-Only Security:** Server-only Supabase PostgreSQL (`SERVICE_ROLE_KEY`, default-deny RLS, composite tenant FKs, zero `NEXT_PUBLIC_*` DB keys), `username + password` (Web-Crypto PBKDF2-SHA256) + `INVITE_CODE` registration gate, fail-closed `SESSION_SECRET` 180-day `HttpOnly` `v2` HMAC cookies with instant multi-device revocation on password change (`session_version`), per-IP/user rate limiting, CSRF guard, and `POST /api/logout` local IndexedDB wipe.
+- **Smart Per-User `ntfy` Push Reminders:** Configured privately per account inside Settings (never via global `.env`), with per-period pre-expiry / post-start triggers, quiet hours, nightly catch-up digest, anti-flood expiry bounds, and Supabase keep-alive piggybacked on a 10-minute cron tick.
 
 ---
 
 ## Architecture & Portability
 
-- **Stack:** Next.js App Router (TypeScript strict, `output: 'standalone'`), Tailwind CSS v4, pure TypeScript `src/domain/*`, Supabase PostgreSQL 15+/17 (HTTP `@supabase/supabase-js` only, 9 tables + 6 logic-free persistence/security RPCs).
+- **Stack:** Next.js App Router (TypeScript strict, `output: 'standalone'`), Tailwind CSS v4, pure TypeScript `src/domain/*`, Supabase PostgreSQL 15+/17 (HTTP `@supabase/supabase-js` only, 11 tables + 8 logic-free persistence/security RPCs).
 - **Primary Self-Hosting Target:** Any Linux / Oracle Always-Free VPS running **Docker (`127.0.0.1:3000`) + Cloudflare Tunnel (`cloudflared`)** with zero open inbound ports (`80`/`443`).
 - **Web-Standard Portable Codebase:** `src/domain/*` has zero runtime dependencies, `src/server/*` uses Web Crypto (`crypto.subtle`), standard Web `Request`, HTTP Supabase, and zero `next/headers` or `import 'server-only'` — keeping it portable across Node 22 Docker and standard Web runtimes *(note: MVP launch verification targets Docker + Node 22; Cloudflare Workers Free CPU benchmarking is not claimed as part of MVP)*.
 
@@ -30,11 +30,13 @@ In the Supabase Dashboard when creating your project:
 1. **Enable Data API:** `ON`
 2. **Grant API access to new tables automatically:** `OFF`
 3. **Enable Row Level Security (RLS) on new tables automatically:** `ON`
-4. Open the **SQL Editor** and run all 4 migrations in **exact numerical order**:
-   1. [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) *(9 tables, `commit_sync_batch` + `trim_audit_logs_if_needed`, default-deny RLS, `REVOKE`/`GRANT` lockdown)*
+4. Open the **SQL Editor** and run all 6 migrations in **exact numerical order**:
+   1. [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) *(core tables, `commit_sync_batch` + `trim_audit_logs_if_needed`, default-deny RLS, `REVOKE`/`GRANT` lockdown)*
    2. [`supabase/migrations/0002_ux_preferences.sql`](supabase/migrations/0002_ux_preferences.sql) *(UX preference columns, `enter_key_mode`, `keyboard_shortcuts`, in-app `ntfy` columns)*
    3. [`supabase/migrations/0003_atomic_delete_rpcs.sql`](supabase/migrations/0003_atomic_delete_rpcs.sql) *(atomic `delete_action_atomic` + `delete_period_atomic` RPCs)*
    4. [`supabase/migrations/0004_atomic_workspace_and_unlock.sql`](supabase/migrations/0004_atomic_workspace_and_unlock.sql) *(atomic `reset_workspace_atomic` + `record_unlock_failure_atomic` RPCs)*
+   5. [`supabase/migrations/0005_qadaa_dismissed.sql`](supabase/migrations/0005_qadaa_dismissed.sql) *(per-occurrence Qadaa dismissal)*
+   6. [`supabase/migrations/0006_multi_user_accounts.sql`](supabase/migrations/0006_multi_user_accounts.sql) *(lightweight `users` + `system_state`, tenant-scoped composite FKs & RPCs, zero-data-loss primary user backfill)*
 5. Verify in **Database → Advisors** that there are zero exposed-table warnings.
 
 ### 2. Configure Environment Variables
@@ -45,18 +47,24 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Generate a strong `CRON_SECRET`:
+Generate strong random secrets for `SESSION_SECRET` and `CRON_SECRET`:
 ```bash
+openssl rand -hex 32
 openssl rand -hex 32
 ```
 
 Required variables:
 - `SUPABASE_URL` — Project URL (`https://<ref>.supabase.co`)
 - `SUPABASE_SERVICE_ROLE_KEY` — Secret / `service_role` key (server-only, never exposed to browser)
-- `CRON_SECRET` — 64-char random hex secret (signs session cookies via HKDF & authenticates `/api/cron/tick`)
+- `SESSION_SECRET` — 64-char random hex secret (`>= 32` chars; fail-closed `503` in production if missing/short; signs `v2` session cookies & IP rate-limit hashes)
+- `CRON_SECRET` — 64-char random hex secret (authenticates `POST /api/cron/tick`)
 - `APP_URL` — Public HTTPS origin (e.g., `https://mohasba.yourdomain.com`)
-- `APP_PASSCODE` — Personal unlock passcode (fail-closed in production: returns `503` if unset unless `ALLOW_UNAUTHENTICATED=true`)
-- `NTFY_TOPIC_URL` *(optional)* — Private unguessable `ntfy.sh` or self-hosted `ntfy` topic URL
+- `INVITE_CODE` *(optional)* — Shared invite code required to create new accounts via `/api/auth/register` (leave unset or remove after friends register to close new signups)
+
+Admin password reset CLI (server-only, reads password interactively or via `NEW_PASSWORD` env — never pass passwords in CLI args):
+```bash
+npm run auth:set-password -- --username <username> --env .env
+```
 
 ### 3. Run Locally (Development / Verification)
 ```bash
@@ -85,7 +93,7 @@ npm run build
    docker compose --profile tunnel up -d --build
    ```
    *(To test locally without a tunnel token, run `docker compose up -d --build mohasba` and verify `http://127.0.0.1:3000/api/health`.)*
-4. **Proxy Header Trust (`CF-Connecting-IP`):** `POST /api/unlock` derives per-IP rate-limit buckets from `CF-Connecting-IP` (injected by Cloudflare Tunnel). Always keep the app bound to `127.0.0.1:3000` behind `cloudflared` (never expose port `3000` directly to the internet) so clients cannot spoof `CF-Connecting-IP`.
+4. **Proxy Header Trust (`CF-Connecting-IP`):** Auth endpoints derive per-IP rate-limit buckets from `CF-Connecting-IP` (injected by Cloudflare Tunnel) or reverse-proxy `X-Forwarded-For`. Always keep the app bound to `127.0.0.1:3000` behind your proxy/tunnel (never expose port `3000` directly to the internet) so clients cannot spoof IP headers.
 
 ### 5. Automated Cron & Encrypted Weekly Backups
 1. Install `postgresql-client-17` (from the official PGDG repo so `pg_dump` major version matches Supabase PostgreSQL 17), plus `age` or `rclone` (`rclone crypt`) for off-VPS encryption.

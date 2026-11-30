@@ -3,11 +3,16 @@ import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { addDaysIso, resolveIslamicDate } from '../../src/domain/prayer-engine';
 import {
-  STARTER_PACK_ACTION_IDS,
-  STARTER_PACK_PERIOD_IDS,
+  STARTER_PACK_ACTION_IDS as RAW_STARTER_PACK_ACTION_IDS,
+  STARTER_PACK_PERIOD_IDS as RAW_STARTER_PACK_PERIOD_IDS,
 } from '../../src/domain/starter-pack';
 import { loadTestEnv } from '../helpers/load-env';
 import { resetTestDb } from '../helpers/reset-test-db';
+import {
+  buildE2eServerEnv,
+  registerViaAuthGate,
+  scopedId,
+} from '../helpers/e2e-auth';
 import { seedStarterPackViaBrowser } from '../helpers/seed-starter-e2e';
 
 loadTestEnv();
@@ -71,11 +76,7 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
       [nextBin, 'start', '-p', String(PORT), '-H', '127.0.0.1'],
       {
         cwd: process.cwd(),
-        env: {
-          ...process.env,
-          NODE_ENV: 'production',
-          APP_URL: BASE_URL,
-        },
+        env: buildE2eServerEnv(BASE_URL),
         stdio: 'pipe',
       },
     );
@@ -125,16 +126,21 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
 
-    const unlockInput = page.getByLabel('passcode');
-    if (await unlockInput.isVisible()) {
-      const passcode = process.env.APP_PASSCODE;
-      if (!passcode) {
-        throw new Error('APP_PASSCODE is required for stage10 E2E test');
-      }
-      await unlockInput.fill(passcode);
-      await page.getByRole('button', { name: 'فتح الجدول' }).click();
-      await expect(unlockInput).toBeHidden({ timeout: 10_000 });
-    }
+    const { userId } = await registerViaAuthGate(page, {
+      username: 'stage10_ux_user',
+    });
+    const STARTER_PACK_ACTION_IDS = Object.fromEntries(
+      Object.entries(RAW_STARTER_PACK_ACTION_IDS).map(([k, v]) => [
+        k,
+        scopedId(userId, v),
+      ]),
+    ) as typeof RAW_STARTER_PACK_ACTION_IDS;
+    const STARTER_PACK_PERIOD_IDS = Object.fromEntries(
+      Object.entries(RAW_STARTER_PACK_PERIOD_IDS).map(([k, v]) => [
+        k,
+        scopedId(userId, v),
+      ]),
+    ) as typeof RAW_STARTER_PACK_PERIOD_IDS;
 
     await seedStarterPackViaBrowser(page);
     await expect(page.locator('.day-strip .day-tile')).toHaveCount(7, {

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { jsonOk, parseJsonBody } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { resetWorkspaceForOnboarding } from '@/server/services/bootstrap-service';
 
 export const dynamic = 'force-dynamic';
@@ -10,15 +10,14 @@ const ResetWorkspaceSchema = z.object({
 });
 
 export async function POST(req: Request): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/bootstrap/reset',
-      requireAuth: true,
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const body = await parseJsonBody(request, ResetWorkspaceSchema, requestId);
       if (!body.ok) {
         return body.response;
@@ -26,6 +25,7 @@ export async function POST(req: Request): Promise<Response> {
 
       const result = await resetWorkspaceForOnboarding({
         supabase,
+        userId: user.id,
         requestId,
       });
 

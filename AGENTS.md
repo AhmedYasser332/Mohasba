@@ -6,7 +6,7 @@ Engineering, governance, and Git workflow rules for AI coding agents working in 
 
 ## 1. Project Identity & Authoritative Specs
 
-Mohasba Tracker v2 is an **Open-Source, Personal, Single-Instance, Offline-First PWA** built with **Next.js (App Router, TypeScript)** + **Supabase PostgreSQL (Server-Only HTTP)**, designed for `<3s` street logging after prayer and a high-density desktop weekly accountability ledger.
+Mohasba Tracker v2 is an **Open-Source, Self-Hostable, Offline-First PWA** (personal or invite-only small friend group sharing one DB instance) built with **Next.js (App Router, TypeScript)** + **Supabase PostgreSQL (Server-Only HTTP)**, designed for `<3s` street logging after prayer and a high-density desktop weekly accountability ledger.
 
 Always read the authoritative specifications in `docs/` before making architectural, schema, or UI decisions:
 1. `docs/project-state.md` — Current stage, approved gates, and active constraints.
@@ -22,10 +22,10 @@ Always read the authoritative specifications in `docs/` before making architectu
 ## 2. Strict Phase-Gate Governance (`/start-from-scratch`)
 
 - Never cross a phase Gate or write premature artifacts (e.g., SQL DDL before Gate 4, production code before Gate 6) without explicit user authorization.
-- Keep architecture **moderate and right-sized** for a personal single-instance open-source app:
-  - **NO** Supabase Auth, user accounts, RBAC, or multi-tenant `user_id` columns.
+- Keep architecture **moderate and right-sized** for a self-hosted personal / invite-only friend-group open-source app:
+  - **Lightweight Multi-User Accounts (`0006_multi_user_accounts.sql`):** Simple `users` table (`username + PBKDF2-SHA256 password_hash + session_version`) + `INVITE_CODE` registration gate + `user_id` composite-FK tenant isolation + server-only `SESSION_SECRET` `v2` cookies. **NO** Supabase Auth, OAuth/email flows, RBAC, or billing/SaaS bloat.
   - **NO** Redis, Kafka, microservices, or third-party sync SaaS.
-  - **NO** Vercel hosting — Primary Launch Target is **Oracle / Linux VPS Docker (`output: 'standalone'`) + Cloudflare Tunnel**, with **Cloudflare Workers (`@opennextjs/cloudflare`)** as the supported Open-Source serverless target.
+  - **NO** Vercel hosting — Primary Launch Target is **Oracle / Linux VPS Docker (`output: 'standalone'`) + Cloudflare Tunnel / Caddy**, with **Cloudflare Workers (`@opennextjs/cloudflare`)** as the supported Open-Source serverless target.
 
 ---
 
@@ -67,4 +67,4 @@ Always read the authoritative specifications in `docs/` before making architectu
   - `_archive_v1_sheets/` (contains personal v1 spreadsheets/seeds),
   - `*.rar`, `*.zip`, `*.xlsx`, or personal backup files,
   - `.env` or `.env.local` (only `.env.example` with placeholder values may be tracked),
-  - Real `SUPABASE_SERVICE_ROLE_KEY`, `CRON_SECRET`, `APP_PASSCODE`, `NTFY_TOPIC_URL`, personal server IPs, or SSH keys.
+  - Real `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, `CRON_SECRET`, `INVITE_CODE`, user passwords, `NTFY_TOPIC_URL`, personal server IPs, or SSH keys.

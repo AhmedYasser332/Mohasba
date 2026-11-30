@@ -3423,5 +3423,81 @@ table.analytics-table {
   }
 }
 
+/* Multi-User Auth Gate & Account Identity */
+.auth-gate-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-block-end: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+}
+
+.auth-tab-btn {
+  min-height: 44px;
+  padding-inline: 12px;
+  padding-block: 10px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color var(--t-fast), background-color var(--t-fast), border-color var(--t-fast);
+}
+
+.auth-tab-btn:hover {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
+}
+
+.auth-tab-btn.is-active {
+  color: var(--accent-live);
+  background: var(--bg-surface);
+  border-block-end-color: var(--accent-live);
+}
+
+.auth-field-help {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.auth-submit-btn {
+  min-height: 44px;
+  width: 100%;
+  justify-content: center;
+}
+
+.auth-user-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border-radius: var(--r-control);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 0.8125rem;
+  color: var(--ink-primary);
+  overflow: hidden;
+}
+
+.auth-user-pill bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.password-change-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--r-control);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
 @import "./ux-week.css";
 @import "./ux-settings.css";

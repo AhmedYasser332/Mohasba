@@ -30,7 +30,6 @@ import {
   type TargetVersion,
 } from '@/domain/types';
 import { z } from 'zod';
-import type { RuntimeConfig } from '../config';
 import {
   buildNtfyStatusMeta,
   extractNtfySecretsFromRow,
@@ -89,11 +88,11 @@ export const SettingsPatchSchema = z
 
 export async function updateSettings(params: {
   supabase: SupabaseClient;
-  config?: RuntimeConfig;
+  userId: string;
   patch: z.infer<typeof SettingsPatchSchema>;
   requestId: string;
 }): Promise<{ settings: AppSettings } & NtfyStatusMeta> {
-  const { supabase, config, patch, requestId } = params;
+  const { supabase, userId, patch, requestId } = params;
 
   if (patch.iana_timezone) {
     assertValidIanaTimezone(patch.iana_timezone);
@@ -140,7 +139,7 @@ export async function updateSettings(params: {
   const { data, error } = await supabase
     .from('app_settings')
     .update(dbPatch)
-    .eq('id', 1)
+    .eq('user_id', userId)
     .select('*')
     .single();
 
@@ -155,16 +154,16 @@ export async function updateSettings(params: {
   const ntfyMeta = buildNtfyStatusMeta({
     ntfyTopicUrlDb,
     ntfyAccessTokenDb,
-    envTopicUrl: config?.ntfyTopicUrl ?? null,
   });
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'settings_updated',
     request_id: requestId,
     entity_type: 'app_settings',
-    entity_id: '1',
+    entity_id: userId,
     summary: 'Updated application settings.',
     context: { updated_fields: Object.keys(patch) },
   });
@@ -194,11 +193,12 @@ export const CreatePeriodInputSchema = z.object({
 
 export async function createPeriod(params: {
   supabase: SupabaseClient;
+  userId: string;
   input: z.infer<typeof CreatePeriodInputSchema>;
   requestId: string;
 }): Promise<{ period: Period }> {
-  const { supabase, input, requestId } = params;
-  const settings = await fetchAppSettings(supabase);
+  const { supabase, userId, input, requestId } = params;
+  const settings = await fetchAppSettings(supabase, userId);
   const activeFrom =
     input.active_from ?? resolveIslamicDate(Date.now(), settings);
   validateCalendarIsoDate(activeFrom, 'active_from');
@@ -234,17 +234,28 @@ export async function createPeriod(params: {
 
   const { data, error } = await supabase
     .from('periods')
-    .insert(validated.data)
+    .insert({ ...validated.data, user_id: userId })
     .select('*')
     .single();
 
-  if (error || !data) {
-    throw new Error(`Failed creating period: ${error?.message ?? 'unknown'}`);
+  if (error) {
+    if (error.code === '23505') {
+      throw new ServiceError(
+        409,
+        'ID_CONFLICT',
+        'A period with this identifier already exists.',
+      );
+    }
+    throw new Error(`Failed creating period: ${error.message}`);
+  }
+  if (!data) {
+    throw new Error('Failed creating period: unknown');
   }
 
   const period = normalizePeriodRow(data as Record<string, unknown>);
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'period_created',
@@ -279,11 +290,12 @@ export const UpdatePeriodInputSchema = z
 
 export async function updatePeriod(params: {
   supabase: SupabaseClient;
+  userId: string;
   id: string;
   patch: z.infer<typeof UpdatePeriodInputSchema>;
   requestId: string;
 }): Promise<{ period: Period }> {
-  const { supabase, id, patch, requestId } = params;
+  const { supabase, userId, id, patch, requestId } = params;
 
   if (patch.archived_at) {
     validateCalendarIsoDate(patch.archived_at, 'archived_at');
@@ -293,6 +305,7 @@ export async function updatePeriod(params: {
     .from('periods')
     .select('*')
     .eq('id', id)
+    .eq('user_id', userId)
     .maybeSingle();
 
   if (fetchErr) {
@@ -325,6 +338,7 @@ export async function updatePeriod(params: {
       updated_at: new Date().toISOString(),
     })
     .eq('id', id)
+    .eq('user_id', userId)
     .select('*')
     .single();
 
@@ -337,6 +351,7 @@ export async function updatePeriod(params: {
   const period = normalizePeriodRow(updatedRow as Record<string, unknown>);
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'period_updated',
@@ -377,11 +392,12 @@ export const CreateActionInputSchema = z.object({
 
 export async function createAction(params: {
   supabase: SupabaseClient;
+  userId: string;
   input: z.infer<typeof CreateActionInputSchema>;
   requestId: string;
 }): Promise<{ action: Action; target_version: TargetVersion | null }> {
-  const { supabase, input, requestId } = params;
-  const settings = await fetchAppSettings(supabase);
+  const { supabase, userId, input, requestId } = params;
+  const settings = await fetchAppSettings(supabase, userId);
   const activeFrom =
     input.active_from ?? resolveIslamicDate(Date.now(), settings);
   validateCalendarIsoDate(activeFrom, 'active_from');
@@ -400,6 +416,7 @@ export async function createAction(params: {
     .from('periods')
     .select('id, side')
     .eq('id', input.period_id)
+    .eq('user_id', userId)
     .maybeSingle();
 
   if (periodErr) {
@@ -426,6 +443,7 @@ export async function createAction(params: {
       .from('periods')
       .select('id, side')
       .eq('id', input.bound_time_period_id)
+      .eq('user_id', userId)
       .maybeSingle();
     if (boundErr) {
       throw new Error(
@@ -470,14 +488,22 @@ export async function createAction(params: {
 
   const { data: insertedAction, error: insertErr } = await supabase
     .from('actions')
-    .insert(validated.data)
+    .insert({ ...validated.data, user_id: userId })
     .select('*')
     .single();
 
-  if (insertErr || !insertedAction) {
-    throw new Error(
-      `Failed creating action: ${insertErr?.message ?? 'unknown'}`,
-    );
+  if (insertErr) {
+    if (insertErr.code === '23505') {
+      throw new ServiceError(
+        409,
+        'ID_CONFLICT',
+        'An action with this identifier already exists.',
+      );
+    }
+    throw new Error(`Failed creating action: ${insertErr.message}`);
+  }
+  if (!insertedAction) {
+    throw new Error('Failed creating action: unknown');
   }
 
   const action = normalizeActionRow(insertedAction as Record<string, unknown>);
@@ -488,6 +514,7 @@ export async function createAction(params: {
       .from('target_versions')
       .insert({
         id: input.initial_target.id ?? crypto.randomUUID(),
+        user_id: userId,
         action_id: action.id,
         effective_from: initialTargetEffectiveFrom,
         target_label: input.initial_target.target_label,
@@ -499,7 +526,18 @@ export async function createAction(params: {
       .single();
 
     if (tvErr || !tvData) {
-      await supabase.from('actions').delete().eq('id', action.id);
+      await supabase
+        .from('actions')
+        .delete()
+        .eq('id', action.id)
+        .eq('user_id', userId);
+      if (tvErr?.code === '23505') {
+        throw new ServiceError(
+          409,
+          'ID_CONFLICT',
+          'Initial target version identifier already exists.',
+        );
+      }
       throw new Error(
         `Failed creating initial target_version: ${tvErr?.message ?? 'unknown'}`,
       );
@@ -510,6 +548,7 @@ export async function createAction(params: {
   }
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'action_created',
@@ -546,19 +585,25 @@ export const UpdateActionInputSchema = z
 
 export async function updateAction(params: {
   supabase: SupabaseClient;
+  userId: string;
   id: string;
   patch: z.infer<typeof UpdateActionInputSchema>;
   requestId: string;
 }): Promise<{ action: Action; open_qadaa_warning_count?: number }> {
-  const { supabase, id, patch, requestId } = params;
+  const { supabase, userId, id, patch, requestId } = params;
 
   if (patch.archived_at) {
     validateCalendarIsoDate(patch.archived_at, 'archived_at');
   }
 
   const [{ data: existingRow, error: fetchErr }, settings] = await Promise.all([
-    supabase.from('actions').select('*').eq('id', id).maybeSingle(),
-    fetchAppSettings(supabase),
+    supabase
+      .from('actions')
+      .select('*')
+      .eq('id', id)
+      .eq('user_id', userId)
+      .maybeSingle(),
+    fetchAppSettings(supabase, userId),
   ]);
 
   if (fetchErr) {
@@ -575,6 +620,7 @@ export async function updateAction(params: {
     .from('periods')
     .select('id, side')
     .eq('id', targetPeriodId)
+    .eq('user_id', userId)
     .maybeSingle();
   if (pErr) throw new Error(`Failed verifying period_id: ${pErr.message}`);
   if (!targetPeriodRow) {
@@ -606,6 +652,7 @@ export async function updateAction(params: {
       .from('periods')
       .select('id, side')
       .eq('id', patch.bound_time_period_id)
+      .eq('user_id', userId)
       .maybeSingle();
     if (bErr) {
       throw new Error(`Failed verifying bound_time_period_id: ${bErr.message}`);
@@ -649,7 +696,7 @@ export async function updateAction(params: {
     existing.is_qadaa_eligible === true &&
     patch.is_qadaa_eligible === false
   ) {
-    const missedLogs = await fetchAllDailyLogsKeyset(supabase, (q) =>
+    const missedLogs = await fetchAllDailyLogsKeyset(supabase, userId, (q) =>
       q.eq('action_id', id).eq('status', 'MISSED'),
     );
     const todayIslamic = resolveIslamicDate(Date.now(), settings);
@@ -668,6 +715,7 @@ export async function updateAction(params: {
       updated_at: new Date().toISOString(),
     })
     .eq('id', id)
+    .eq('user_id', userId)
     .select('*')
     .single();
 
@@ -680,6 +728,7 @@ export async function updateAction(params: {
   const action = normalizeActionRow(updatedRow as Record<string, unknown>);
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'action_updated',
@@ -715,16 +764,18 @@ export const CreateTargetVersionInputSchema = z.object({
 
 export async function createTargetVersion(params: {
   supabase: SupabaseClient;
+  userId: string;
   input: z.infer<typeof CreateTargetVersionInputSchema>;
   requestId: string;
 }): Promise<{ target_version: TargetVersion }> {
-  const { supabase, input, requestId } = params;
+  const { supabase, userId, input, requestId } = params;
   validateCalendarIsoDate(input.effective_from, 'effective_from');
 
   const { data: actionRow, error: actionErr } = await supabase
     .from('actions')
     .select('id')
     .eq('id', input.action_id)
+    .eq('user_id', userId)
     .maybeSingle();
 
   if (actionErr) {
@@ -742,6 +793,7 @@ export async function createTargetVersion(params: {
     .from('target_versions')
     .insert({
       id: input.id ?? crypto.randomUUID(),
+      user_id: userId,
       action_id: input.action_id,
       effective_from: input.effective_from,
       target_label: input.target_label,
@@ -754,10 +806,13 @@ export async function createTargetVersion(params: {
 
   if (error) {
     if (error.code === '23505') {
+      const isDateDup = error.message.includes('target_versions_action_effective_uidx');
       throw new ServiceError(
         409,
-        'DUPLICATE_EFFECTIVE_DATE',
-        `A target version already exists for action ${input.action_id} on ${input.effective_from}.`,
+        isDateDup ? 'DUPLICATE_EFFECTIVE_DATE' : 'ID_CONFLICT',
+        isDateDup
+          ? `A target version already exists for action ${input.action_id} on ${input.effective_from}.`
+          : 'A target version with this identifier already exists.',
       );
     }
     throw new Error(`Failed creating target_version: ${error.message}`);
@@ -768,6 +823,7 @@ export async function createTargetVersion(params: {
   );
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'TARGET',
     event_name: 'target_version_created',
@@ -799,11 +855,13 @@ export const UpdateTargetVersionInputSchema = z
 
 async function assertTargetVersionUnreferenced(
   supabase: SupabaseClient,
+  userId: string,
   targetVersionId: string,
 ): Promise<void> {
   const { data, error } = await supabase
     .from('daily_logs')
     .select('action_id')
+    .eq('user_id', userId)
     .eq('target_version_id', targetVersionId)
     .limit(1);
 
@@ -823,11 +881,12 @@ async function assertTargetVersionUnreferenced(
 
 export async function updateTargetVersion(params: {
   supabase: SupabaseClient;
+  userId: string;
   id: string;
   patch: z.infer<typeof UpdateTargetVersionInputSchema>;
   requestId: string;
 }): Promise<{ target_version: TargetVersion }> {
-  const { supabase, id, patch, requestId } = params;
+  const { supabase, userId, id, patch, requestId } = params;
 
   if (patch.effective_from) {
     validateCalendarIsoDate(patch.effective_from, 'effective_from');
@@ -837,6 +896,7 @@ export async function updateTargetVersion(params: {
     .from('target_versions')
     .select('*')
     .eq('id', id)
+    .eq('user_id', userId)
     .maybeSingle();
 
   if (fetchErr) {
@@ -846,12 +906,13 @@ export async function updateTargetVersion(params: {
     throw new ServiceError(404, 'NOT_FOUND', `Target version ${id} not found.`);
   }
 
-  await assertTargetVersionUnreferenced(supabase, id);
+  await assertTargetVersionUnreferenced(supabase, userId, id);
 
   const { data, error } = await supabase
     .from('target_versions')
     .update(patch)
     .eq('id', id)
+    .eq('user_id', userId)
     .select('*')
     .single();
 
@@ -871,6 +932,7 @@ export async function updateTargetVersion(params: {
   );
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'TARGET',
     event_name: 'target_version_updated',
@@ -886,15 +948,17 @@ export async function updateTargetVersion(params: {
 
 export async function deleteTargetVersion(params: {
   supabase: SupabaseClient;
+  userId: string;
   id: string;
   requestId: string;
 }): Promise<{ ok: true; id: string }> {
-  const { supabase, id, requestId } = params;
+  const { supabase, userId, id, requestId } = params;
 
   const { data: existingRow, error: fetchErr } = await supabase
     .from('target_versions')
     .select('id, action_id')
     .eq('id', id)
+    .eq('user_id', userId)
     .maybeSingle();
 
   if (fetchErr) {
@@ -904,12 +968,13 @@ export async function deleteTargetVersion(params: {
     throw new ServiceError(404, 'NOT_FOUND', `Target version ${id} not found.`);
   }
 
-  await assertTargetVersionUnreferenced(supabase, id);
+  await assertTargetVersionUnreferenced(supabase, userId, id);
 
   const { error } = await supabase
     .from('target_versions')
     .delete()
-    .eq('id', id);
+    .eq('id', id)
+    .eq('user_id', userId);
 
   if (error) {
     if (error.code === '23503') {
@@ -923,6 +988,7 @@ export async function deleteTargetVersion(params: {
   }
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'TARGET',
     event_name: 'target_version_deleted',
@@ -938,15 +1004,17 @@ export async function deleteTargetVersion(params: {
 
 export async function deleteAction(params: {
   supabase: SupabaseClient;
+  userId: string;
   id: string;
   force?: boolean;
   requestId: string;
 }): Promise<{ ok: true; id: string; deleted_logs_count: number }> {
-  const { supabase, id, force = false, requestId } = params;
+  const { supabase, userId, id, force = false, requestId } = params;
 
   const { data: rpcRaw, error: rpcErr } = await supabase.rpc(
     'delete_action_atomic',
     {
+      p_user_id: userId,
       p_action_id: id,
       p_force: force,
     },
@@ -987,6 +1055,7 @@ export async function deleteAction(params: {
   const deletedLogsCount = Number(rpc.deleted_logs_count ?? 0);
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'action_deleted',
@@ -1006,6 +1075,7 @@ export async function deleteAction(params: {
 
 export async function deletePeriod(params: {
   supabase: SupabaseClient;
+  userId: string;
   id: string;
   force?: boolean;
   requestId: string;
@@ -1016,11 +1086,12 @@ export async function deletePeriod(params: {
   deleted_logs_count: number;
   unbound_actions_count: number;
 }> {
-  const { supabase, id, force = false, requestId } = params;
+  const { supabase, userId, id, force = false, requestId } = params;
 
   const { data: rpcRaw, error: rpcErr } = await supabase.rpc(
     'delete_period_atomic',
     {
+      p_user_id: userId,
       p_period_id: id,
       p_force: force,
     },
@@ -1074,6 +1145,7 @@ export async function deletePeriod(params: {
   const unboundActionsCount = Number(rpc.unbound_actions_count ?? 0);
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'period_deleted',
@@ -1119,10 +1191,11 @@ export const ReorderSchemaInputSchema = z.object({
 
 export async function reorderSchema(params: {
   supabase: SupabaseClient;
+  userId: string;
   input: z.infer<typeof ReorderSchemaInputSchema>;
   requestId: string;
 }): Promise<{ updated_count: number; failed_ids: string[] }> {
-  const { supabase, input, requestId } = params;
+  const { supabase, userId, input, requestId } = params;
   const nowIso = new Date().toISOString();
 
   const periodSideById = new Map<string, Period['side']>();
@@ -1138,6 +1211,7 @@ export async function reorderSchema(params: {
       const { data: periodRows, error: periodErr } = await supabase
         .from('periods')
         .select('id, side')
+        .eq('user_id', userId)
         .in('id', distinctPeriodIds);
       if (periodErr) {
         throw new Error(
@@ -1182,6 +1256,7 @@ export async function reorderSchema(params: {
           .from(input.target)
           .update(updatePayload)
           .eq('id', item.id)
+          .eq('user_id', userId)
           .select('id')
           .maybeSingle();
 
@@ -1199,6 +1274,7 @@ export async function reorderSchema(params: {
   }
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: failedIds.length > 0 ? 'WARN' : 'INFO',
     category: 'CRUD',
     event_name: 'schema_reordered',
@@ -1223,16 +1299,18 @@ export const ListAuditLogsQuerySchema = z.object({
 
 export async function listAuditLogs(params: {
   supabase: SupabaseClient;
+  userId: string;
   level?: z.infer<typeof AuditLogLevelSchema>;
   category?: z.infer<typeof AuditLogCategorySchema>;
   limit?: number;
 }): Promise<{ audit_logs: AuditLogEntry[] }> {
-  const { supabase, level, category } = params;
+  const { supabase, userId, level, category } = params;
   const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
 
   let query = supabase
     .from('audit_logs')
     .select('*')
+    .eq('user_id', userId)
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
     .limit(limit);

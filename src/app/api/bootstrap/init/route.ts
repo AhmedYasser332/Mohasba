@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { TemplateLevelIdSchema } from '@/domain/templates';
 import { IsoDateSchema } from '@/domain/types';
 import { jsonOk, parseJsonBody } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { initStarterPack } from '@/server/services/bootstrap-service';
 import { SettingsPatchSchema } from '@/server/services/crud-service';
 
@@ -36,15 +36,14 @@ const BootstrapInitSchema = z
   });
 
 export async function POST(req: Request): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/bootstrap/init',
-      requireAuth: true,
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, config, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const body = await parseJsonBody(request, BootstrapInitSchema, requestId);
       if (!body.ok) {
         return body.response;
@@ -52,7 +51,7 @@ export async function POST(req: Request): Promise<Response> {
 
       const result = await initStarterPack({
         supabase,
-        config,
+        userId: user.id,
         mode: body.data.mode,
         level: body.data.level,
         excludedPeriodIds: body.data.excluded_period_ids,

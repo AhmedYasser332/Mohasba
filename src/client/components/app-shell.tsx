@@ -27,6 +27,7 @@ import {
 } from '../observability/debug-log';
 import { usePersistedNullableBoolean } from '../utils/disclosure-storage';
 import { AppDialog } from './app-dialog';
+import { AuthGate } from './auth-gate';
 import { CelebrationLayer } from './celebration-layer';
 import {
   CellEditorDialog,
@@ -35,11 +36,7 @@ import {
 import {
   IconAnalytics,
   IconCross,
-  IconDownload,
-  IconEye,
-  IconEyeOff,
   IconKeyboard,
-  IconLock,
   IconLogOut,
   IconMatrix,
   IconMoon,
@@ -230,6 +227,7 @@ export function MohasbaAppShell() {
   const {
     hydrated,
     authStatus,
+    currentUser,
     isOnline,
     isSyncing,
     isIosA2hsPromptVisible,
@@ -252,7 +250,8 @@ export function MohasbaAppShell() {
     discardAttentionItem,
     exportAndDiscardAttentionItem,
     buildOfflineExport,
-    unlockWithPasscode,
+    login,
+    register,
     initOnboarding,
     importBackupChunk,
     signOut,
@@ -281,11 +280,6 @@ export function MohasbaAppShell() {
   const [syncPopoverOpen, setSyncPopoverOpen] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
   const [iosNoticeDismissed, setIosNoticeDismissed] = useState(false);
-
-  const [passcode, setPasscode] = useState('');
-  const [showPasscode, setShowPasscode] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [unlocking, setUnlocking] = useState(false);
 
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [onboardingError, setOnboardingError] = useState<string | null>(null);
@@ -704,28 +698,6 @@ export function MohasbaAppShell() {
     }
   };
 
-  const handleUnlockSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!passcode.trim() || unlocking) return;
-    setUnlocking(true);
-    setAuthError(null);
-    setShellMessage(null);
-    setSignedOutNotice(false);
-    try {
-      const res = await unlockWithPasscode(passcode);
-      if (res.ok) {
-        setPasscode('');
-        setShowPasscode(false);
-      } else if (res.errorCode === 'RATE_LIMITED') {
-        setAuthError(AR_STRINGS.errors.rateLimited);
-      } else {
-        setAuthError(res.errorMessage ?? AR_STRINGS.errors.unlockRequired);
-      }
-    } finally {
-      setUnlocking(false);
-    }
-  };
-
   const handleOnboardingInit = async (payload: InitOnboardingPayload) => {
     if (onboardingBusy) return;
     setOnboardingBusy(true);
@@ -787,10 +759,14 @@ export function MohasbaAppShell() {
         return;
       }
 
+      const remapMode = (firstRes.data as { remap_mode?: string } | undefined)
+        ?.remap_mode;
+
       for (let i = 200; i < logs.length; i += 200) {
         const chunk = logs.slice(i, i + 200);
         const chunkRes = await importBackupChunk({
           schema_version: 1,
+          ...(remapMode ? { remap_mode: remapMode } : {}),
           daily_logs: chunk,
         });
         if (!chunkRes.ok) {
@@ -930,6 +906,18 @@ export function MohasbaAppShell() {
           </nav>
 
           <div className="rail-footer">
+            {currentUser && (
+              <div
+                className="auth-user-pill"
+                data-testid="sidebar-user-badge"
+                title={`@${currentUser.username}`}
+              >
+                <span className="panel-meta">الحساب</span>
+                <bdi dir="ltr" className="nums font-semibold">
+                  @{currentUser.username}
+                </bdi>
+              </div>
+            )}
             <button
               type="button"
               className="btn"
@@ -1057,7 +1045,16 @@ export function MohasbaAppShell() {
                   className="sync-popover"
                 >
                   <div className="sync-popover-head">
-                    <strong className="text-sm">حالة المزامنة المحلية</strong>
+                    <div className="flex flex-col gap-0.5">
+                      <strong className="text-sm">حالة المزامنة المحلية</strong>
+                      {currentUser && (
+                        <span className="panel-meta">
+                          <bdi dir="ltr" className="nums">
+                            @{currentUser.username}
+                          </bdi>
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       className="btn btn-icon"
@@ -1258,82 +1255,19 @@ export function MohasbaAppShell() {
             </section>
           )}
 
-          {/* Inline Passcode Unlock Gate */}
+          {/* Multi-User Login / Register Auth Gate */}
           {authStatus === 'locked' && (
-            <section className="panel auth-gate-wrap">
-              <div className="panel-header">
-                <h2 className="panel-title flex items-center gap-2">
-                  <IconLock size="sm" />
-                  <span>{AR_STRINGS.authAndOnboarding.unlockTitle}</span>
-                </h2>
-              </div>
-              <form
-                onSubmit={(e) => {
-                  void handleUnlockSubmit(e);
-                }}
-                className="p-4 flex flex-col gap-3"
-              >
-                <div className="passcode-field-wrap">
-                  <input
-                    type={showPasscode ? 'text' : 'password'}
-                    className="field-input passcode-input"
-                    aria-label="رمز الدخول (passcode)"
-                    autoComplete="current-password"
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="رمز الدخول"
-                    autoFocus
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-icon passcode-toggle-btn"
-                    aria-label={
-                      showPasscode ? 'إخفاء رمز الدخول' : 'إظهار رمز الدخول'
-                    }
-                    aria-pressed={showPasscode}
-                    onClick={() => setShowPasscode((prev) => !prev)}
-                  >
-                    {showPasscode ? (
-                      <IconEyeOff size="sm" />
-                    ) : (
-                      <IconEye size="sm" />
-                    )}
-                  </button>
-                </div>
-                {authError && (
-                  <div className="confirm-banner" role="alert">
-                    <span>{authError}</span>
-                  </div>
-                )}
-                <button
-                  type="submit"
-                  className="btn btn-live"
-                  disabled={unlocking}
-                  aria-busy={unlocking}
-                >
-                  {unlocking && (
-                    <span className="btn-spinner" aria-hidden="true" />
-                  )}
-                  <span>
-                    {unlocking
-                      ? 'جاري فتح الجلسة...'
-                      : AR_STRINGS.authAndOnboarding.unlockButton}
-                  </span>
-                </button>
-                {outbox.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      void handleDownloadEmergencyExport();
-                    }}
-                  >
-                    <IconDownload size="sm" />
-                    <span>{AR_STRINGS.settings.exportEmergencyButton}</span>
-                  </button>
-                )}
-              </form>
-            </section>
+            <AuthGate
+              isOnline={isOnline}
+              outboxCount={outbox.length}
+              onLogin={login}
+              onRegister={register}
+              onDownloadEmergencyExport={handleDownloadEmergencyExport}
+              onSuccess={() => {
+                setShellMessage(null);
+                setSignedOutNotice(false);
+              }}
+            />
           )}
 
           {/* First-Run Onboarding (2-Step 3-Level Wizard) */}

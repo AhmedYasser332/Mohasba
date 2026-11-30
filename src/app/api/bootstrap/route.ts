@@ -1,21 +1,20 @@
 import { jsonOk } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { getBootstrap } from '@/server/services/bootstrap-service';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/bootstrap',
-      requireAuth: true,
       requireCsrf: false,
     },
-    async ({ req: request, requestId, config, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const url = new URL(request.url);
       const since = url.searchParams.get('since');
-      const data = await getBootstrap({ config, supabase, since });
+      const data = await getBootstrap({ supabase, user, since });
       return jsonOk(data, { requestId });
     },
   );

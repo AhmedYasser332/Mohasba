@@ -63,6 +63,7 @@ export function BackupAuditSection({
   onStatusMessage,
 }: BackupAuditSectionProps) {
   const {
+    currentUser,
     isOnline,
     isIosA2hsPromptVisible,
     periods,
@@ -81,6 +82,7 @@ export function BackupAuditSection({
     retryAttentionItem,
     discardAttentionItem,
     exportAndDiscardAttentionItem,
+    changePassword,
     signOut,
   } = useMohasba();
 
@@ -111,6 +113,16 @@ export function BackupAuditSection({
 
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+
+  const [pwFormOpen, setPwFormOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
 
   const [diagOpen, setDiagOpen] = useState(false);
   const diagEvents = useSyncExternalStore(
@@ -301,6 +313,9 @@ export function BackupAuditSection({
         return;
       }
 
+      const remapMode = (firstRes.data as { remap_mode?: string } | undefined)
+        ?.remap_mode;
+
       for (let i = 200; i < logs.length; i += 200) {
         const chunk = logs.slice(i, i + 200);
         setImportProgress(
@@ -308,6 +323,7 @@ export function BackupAuditSection({
         );
         const chunkRes = await importBackupChunk({
           schema_version: 1,
+          ...(remapMode ? { remap_mode: remapMode } : {}),
           daily_logs: chunk,
         });
         if (!chunkRes.ok) {
@@ -373,6 +389,63 @@ export function BackupAuditSection({
     setAuditOpen(nextOpen);
     if (nextOpen && isOnline) {
       void fetchAuditLogs();
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOnline || pwBusy) return;
+
+    setPwFeedback(null);
+    if (!currentPassword) {
+      setPwFeedback({ text: 'أدخل كلمة المرور الحالية.', isError: true });
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      setPwFeedback({
+        text: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.',
+        isError: true,
+      });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwFeedback({
+        text: 'كلمتا المرور الجديدتان غير متطابقتين.',
+        isError: true,
+      });
+      return;
+    }
+
+    setPwBusy(true);
+    try {
+      const res = await changePassword(currentPassword, newPassword);
+      if (res.ok) {
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        const msg = 'تم تحديث كلمة المرور بنجاح وإنهاء جميع الجلسات على الأجهزة الأخرى.';
+        setPwFeedback({ text: msg, isError: false });
+        onStatusMessage?.(msg);
+      } else if (res.errorCode === 'INVALID_CURRENT_PASSWORD') {
+        setPwFeedback({
+          text: 'كلمة المرور الحالية غير صحيحة.',
+          isError: true,
+        });
+      } else if (res.errorCode === 'RATE_LIMITED') {
+        setPwFeedback({
+          text: res.retryAfterSec
+            ? `محاولات متكررة — انتظر ${res.retryAfterSec} ثانية.`
+            : AR_STRINGS.errors.rateLimited,
+          isError: true,
+        });
+      } else {
+        setPwFeedback({
+          text: res.errorMessage ?? 'تعذر تحديث كلمة المرور.',
+          isError: true,
+        });
+      }
+    } finally {
+      setPwBusy(false);
     }
   };
 
@@ -829,12 +902,108 @@ export function BackupAuditSection({
         )}
       </div>
 
-      {/* iOS A2HS Notice + Sign Out */}
+      {/* Account, Password Change, iOS A2HS Notice & Sign Out */}
       <div className="settings-subpanel" data-testid="settings-account-section">
         <div className="settings-subpanel-head">
-          <strong className="text-sm">الجلسة والجهاز</strong>
+          <div className="flex flex-wrap items-center gap-2">
+            <strong className="text-sm">الحساب والجلسة</strong>
+            {currentUser && (
+              <span
+                className="target-tag nums"
+                data-testid="settings-user-badge"
+              >
+                <bdi dir="ltr">@{currentUser.username}</bdi>
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn"
+            data-testid="change-password-toggle-btn"
+            aria-expanded={pwFormOpen}
+            disabled={!isOnline}
+            onClick={() => {
+              setPwFormOpen((prev) => !prev);
+              setPwFeedback(null);
+            }}
+          >
+            <span>{pwFormOpen ? 'إخفاء' : 'تغيير كلمة المرور'}</span>
+          </button>
         </div>
         <div className="settings-body">
+          {pwFormOpen && (
+            <form
+              className="password-change-form"
+              data-testid="change-password-form"
+              onSubmit={(e) => {
+                void handleChangePassword(e);
+              }}
+              noValidate
+            >
+              <span className="panel-meta">
+                تغيير كلمة المرور يبقي جلستك الحالية مفتوحة وينهى جميع الجلسات على الأجهزة الأخرى فوراً.
+              </span>
+              <div className="field-grid">
+                <label className="field-label">
+                  <span>كلمة المرور الحالية</span>
+                  <input
+                    type="password"
+                    className="field-input"
+                    autoComplete="current-password"
+                    data-testid="current-password-input"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                  />
+                </label>
+                <label className="field-label">
+                  <span>كلمة المرور الجديدة (6 أحرف على الأقل)</span>
+                  <input
+                    type="password"
+                    className="field-input"
+                    autoComplete="new-password"
+                    data-testid="new-password-input"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                </label>
+                <label className="field-label">
+                  <span>تأكيد كلمة المرور الجديدة</span>
+                  <input
+                    type="password"
+                    className="field-input"
+                    autoComplete="new-password"
+                    data-testid="confirm-new-password-input"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  />
+                </label>
+              </div>
+              {pwFeedback && (
+                <div
+                  className={`status-note ${pwFeedback.isError ? 'is-error' : ''}`}
+                  data-testid="change-password-feedback"
+                  role="status"
+                >
+                  {pwFeedback.text}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="btn btn-live"
+                  data-testid="change-password-submit-btn"
+                  disabled={!isOnline || pwBusy}
+                  aria-busy={pwBusy}
+                >
+                  {pwBusy && <span className="btn-spinner" aria-hidden="true" />}
+                  <span>
+                    {pwBusy ? 'جاري التحديث...' : 'حفظ كلمة المرور الجديدة'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          )}
+
           {isIosA2hsPromptVisible && (
             <div className="confirm-banner" role="note">
               <strong>{AR_STRINGS.sync.iosAddToHomeTitle}</strong>

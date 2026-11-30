@@ -1,6 +1,6 @@
 import { ServiceError } from '@/server/errors';
 import { jsonOk } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import {
   ListAuditLogsQuerySchema,
   listAuditLogs,
@@ -9,14 +9,13 @@ import {
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/audit-logs',
-      requireAuth: true,
       requireCsrf: false,
     },
-    async ({ req: request, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const url = new URL(request.url);
       const parsed = ListAuditLogsQuerySchema.safeParse({
         level: url.searchParams.get('level') ?? undefined,
@@ -35,6 +34,7 @@ export async function GET(req: Request): Promise<Response> {
 
       const result = await listAuditLogs({
         supabase,
+        userId: user.id,
         level: parsed.data.level,
         category: parsed.data.category,
         limit: parsed.data.limit,

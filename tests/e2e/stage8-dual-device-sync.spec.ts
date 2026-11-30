@@ -4,11 +4,17 @@ import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { resolveIslamicDate } from '../../src/domain/prayer-engine';
 import {
-  STARTER_PACK_ACTION_IDS,
-  STARTER_PACK_PERIOD_IDS,
+  STARTER_PACK_ACTION_IDS as RAW_STARTER_PACK_ACTION_IDS,
+  STARTER_PACK_PERIOD_IDS as RAW_STARTER_PACK_PERIOD_IDS,
 } from '../../src/domain/starter-pack';
 import { loadTestEnv } from '../helpers/load-env';
 import { createTestAdminClient, resetTestDb } from '../helpers/reset-test-db';
+import {
+  buildE2eServerEnv,
+  loginViaAuthGate,
+  registerViaAuthGate,
+  scopedId,
+} from '../helpers/e2e-auth';
 import { seedStarterPackViaBrowser } from '../helpers/seed-starter-e2e';
 
 loadTestEnv();
@@ -43,15 +49,6 @@ function killServerProcess(proc: ChildProcess | null): void {
     });
   } else {
     proc.kill('SIGTERM');
-  }
-}
-
-async function unlockIfNeeded(page: Page, passcode: string): Promise<void> {
-  const unlockInput = page.getByLabel('passcode');
-  if (await unlockInput.isVisible()) {
-    await unlockInput.fill(passcode);
-    await page.getByRole('button', { name: 'فتح الجدول' }).click();
-    await expect(unlockInput).toBeHidden({ timeout: 10_000 });
   }
 }
 
@@ -112,11 +109,7 @@ test.describe('Stage 8: Real Dual-Browser Airplane-Mode Phone vs Online PC Sync 
       [nextBin, 'start', '-p', String(PORT), '-H', '127.0.0.1'],
       {
         cwd: process.cwd(),
-        env: {
-          ...process.env,
-          NODE_ENV: 'production',
-          APP_URL: BASE_URL,
-        },
+        env: buildE2eServerEnv(BASE_URL),
         stdio: 'pipe',
       },
     );
@@ -133,11 +126,6 @@ test.describe('Stage 8: Real Dual-Browser Airplane-Mode Phone vs Online PC Sync 
   test('verifies Positive > MISSED offline conflict, Dropped-ACK M1->M2 causal self-correction, and independent note_updated_at LWW merge', async ({
     browser,
   }) => {
-    const passcode = process.env.APP_PASSCODE;
-    if (!passcode) {
-      throw new Error('APP_PASSCODE is required for Stage 8 dual-device E2E');
-    }
-
     const admin = createTestAdminClient();
     const todayIslamic = resolveIslamicDate(Date.now(), {
       rollover_mode: 'FAJR',
@@ -202,9 +190,27 @@ test.describe('Stage 8: Real Dual-Browser Airplane-Mode Phone vs Online PC Sync 
         pcPage.reload({ waitUntil: 'networkidle' }),
       ]);
 
-      // Unlock both contexts
-      await unlockIfNeeded(pcPage, passcode);
-      await unlockIfNeeded(phonePage, passcode);
+      // Register user on PC, then log into the SAME user on Phone
+      const { userId } = await registerViaAuthGate(pcPage, {
+        username: 'dual_sync_user',
+        password: 'password123',
+      });
+      await loginViaAuthGate(phonePage, {
+        username: 'dual_sync_user',
+        password: 'password123',
+      });
+      const STARTER_PACK_ACTION_IDS = Object.fromEntries(
+        Object.entries(RAW_STARTER_PACK_ACTION_IDS).map(([k, v]) => [
+          k,
+          scopedId(userId, v),
+        ]),
+      ) as typeof RAW_STARTER_PACK_ACTION_IDS;
+      const STARTER_PACK_PERIOD_IDS = Object.fromEntries(
+        Object.entries(RAW_STARTER_PACK_PERIOD_IDS).map(([k, v]) => [
+          k,
+          scopedId(userId, v),
+        ]),
+      ) as typeof RAW_STARTER_PACK_PERIOD_IDS;
 
       // Onboard Starter Pack on PC, then reload Phone so both share identical state
       await seedStarterPackViaBrowser(pcPage);
@@ -274,6 +280,7 @@ test.describe('Stage 8: Real Dual-Browser Airplane-Mode Phone vs Online PC Sync 
       const { data: pcDbRowA, error: pcDbErrA } = await admin
         .from('daily_logs')
         .select('*')
+        .eq('user_id', userId)
         .eq('action_id', STARTER_PACK_ACTION_IDS.FAJR_FARD)
         .eq('log_date', todayIslamic)
         .single();
@@ -310,6 +317,7 @@ test.describe('Stage 8: Real Dual-Browser Airplane-Mode Phone vs Online PC Sync 
       const { data: convergedRowA, error: convergedErrA } = await admin
         .from('daily_logs')
         .select('*')
+        .eq('user_id', userId)
         .eq('action_id', STARTER_PACK_ACTION_IDS.FAJR_FARD)
         .eq('log_date', todayIslamic)
         .single();
@@ -376,6 +384,7 @@ test.describe('Stage 8: Real Dual-Browser Airplane-Mode Phone vs Online PC Sync 
       const { data: m1DbRow, error: m1DbErr } = await admin
         .from('daily_logs')
         .select('*')
+        .eq('user_id', userId)
         .eq('action_id', STARTER_PACK_ACTION_IDS.FAJR_SUNNAH)
         .eq('log_date', todayIslamic)
         .single();
@@ -444,6 +453,7 @@ test.describe('Stage 8: Real Dual-Browser Airplane-Mode Phone vs Online PC Sync 
       const { data: convergedRowB, error: convergedErrB } = await admin
         .from('daily_logs')
         .select('*')
+        .eq('user_id', userId)
         .eq('action_id', STARTER_PACK_ACTION_IDS.FAJR_SUNNAH)
         .eq('log_date', todayIslamic)
         .single();
@@ -547,6 +557,7 @@ test.describe('Stage 8: Real Dual-Browser Airplane-Mode Phone vs Online PC Sync 
       const { data: convergedRowC, error: convergedErrC } = await admin
         .from('daily_logs')
         .select('*')
+        .eq('user_id', userId)
         .eq('action_id', STARTER_PACK_ACTION_IDS.FAJR_ADHKAR)
         .eq('log_date', todayIslamic)
         .single();

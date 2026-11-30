@@ -5,7 +5,7 @@ import {
   parseDeleteForceFlag,
   parseJsonBody,
 } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import {
   UpdatePeriodInputSchema,
   deletePeriod,
@@ -20,15 +20,14 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/periods/[id]',
-      requireAuth: true,
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const { id } = await context.params;
       if (!UuidSchema.safeParse(id).success) {
         throw new ServiceError(
@@ -49,6 +48,7 @@ export async function PATCH(
 
       const result = await updatePeriod({
         supabase,
+        userId: user.id,
         id,
         patch: body.data,
         requestId,
@@ -63,15 +63,14 @@ export async function DELETE(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/periods/[id]',
-      requireAuth: true,
       requireCsrf: true,
       requireJsonContentType: false,
     },
-    async ({ req: request, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const { id } = await context.params;
       if (!UuidSchema.safeParse(id).success) {
         throw new ServiceError(
@@ -85,6 +84,7 @@ export async function DELETE(
 
       const result = await deletePeriod({
         supabase,
+        userId: user.id,
         id,
         force,
         requestId,

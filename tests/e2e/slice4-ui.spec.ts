@@ -5,6 +5,11 @@ import { expect, test } from '@playwright/test';
 import { STARTER_PACK_ACTION_IDS } from '../../src/domain/starter-pack';
 import { loadTestEnv } from '../helpers/load-env';
 import { resetTestDb } from '../helpers/reset-test-db';
+import {
+  buildE2eServerEnv,
+  registerViaAuthGate,
+  scopedId,
+} from '../helpers/e2e-auth';
 import { seedStarterPackViaBrowser } from '../helpers/seed-starter-e2e';
 
 loadTestEnv();
@@ -62,11 +67,7 @@ test.describe('Slice 4: App Shell, Street Mode (الآن), Weekly Matrix, Cell E
       [nextBin, 'start', '-p', String(PORT), '-H', '127.0.0.1'],
       {
         cwd: process.cwd(),
-        env: {
-          ...process.env,
-          NODE_ENV: 'production',
-          APP_URL: BASE_URL,
-        },
+        env: buildE2eServerEnv(BASE_URL),
         stdio: 'pipe',
       },
     );
@@ -105,17 +106,11 @@ test.describe('Slice 4: App Shell, Street Mode (الآن), Weekly Matrix, Cell E
     });
     await page.reload({ waitUntil: 'networkidle' });
 
-    // Unlock via Passcode UI
-    const unlockInput = page.getByLabel('passcode');
-    if (await unlockInput.isVisible()) {
-      const passcode = process.env.APP_PASSCODE;
-      if (!passcode) {
-        throw new Error('APP_PASSCODE is required for slice4 E2E test');
-      }
-      await unlockInput.fill(passcode);
-      await page.getByRole('button', { name: 'فتح الجدول' }).click();
-      await expect(unlockInput).toBeHidden({ timeout: 10_000 });
-    }
+    // Register account via AuthGate
+    const { userId } = await registerViaAuthGate(page, {
+      username: 'slice4_user',
+    });
+    const quranWirdId = scopedId(userId, STARTER_PACK_ACTION_IDS.QURAN_WIRD);
 
     // Complete First-Run Starter Pack onboarding
     await seedStarterPackViaBrowser(page);
@@ -348,9 +343,7 @@ test.describe('Slice 4: App Shell, Street Mode (الآن), Weekly Matrix, Cell E
 
     // Select a bound/active action (or jump to Quran Wird daily group so it's always present regardless of time-of-day)
     await page.getByRole('tab', { name: 'ورد القرآن' }).click();
-    const quranNowRow = page.getByTestId(
-      `now-action-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}`,
-    );
+    const quranNowRow = page.getByTestId(`now-action-${quranWirdId}`);
     await expect(quranNowRow).toBeVisible();
 
     const doneTapBtn = quranNowRow.getByRole('button', {
@@ -384,7 +377,7 @@ test.describe('Slice 4: App Shell, Street Mode (الآن), Weekly Matrix, Cell E
     await page.getByRole('tab', { name: 'ورد القرآن' }).click();
     await expect(
       page
-        .getByTestId(`now-action-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}`)
+        .getByTestId(`now-action-${quranWirdId}`)
         .getByRole('button', { name: /تسجيل تم للعمل/ }),
     ).toHaveClass(/active-done/);
 

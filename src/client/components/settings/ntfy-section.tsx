@@ -7,8 +7,7 @@ import { generateSecureNtfyTopicUrl } from '../../utils/presets';
 import { IconBell, IconCheck, IconCopy, IconRefresh, IconTrash } from '../icons';
 
 const NTFY_SOURCE_LABELS: Record<NtfySource, string> = {
-  db: 'مُعدّ من التطبيق',
-  env: 'مُعدّ من الخادم (.env)',
+  db: 'مُعدّ لحسابك',
   none: 'غير مُهيّأ',
 };
 
@@ -222,7 +221,7 @@ export function NtfySection() {
         setRevealedFallbackUrl(null);
         setCopiedSavedUrl(false);
         setFeedback({
-          text: 'تم مسح القناة المحفوظة في التطبيق والعودة لإعداد الخادم إن وُجد.',
+          text: 'تم مسح القناة المحفوظة لهذا الحساب.',
           isError: false,
         });
       } else {
@@ -345,7 +344,7 @@ export function NtfySection() {
         }
       } else if (res.errorCode === 'NTFY_NOT_CONFIGURED') {
         setTestFeedback({
-          text: 'قناة ntfy غير مهيأة بعد. أدخل رابط القناة في الخطوة 2 واحفظ الإعدادات أو عرّف NTFY_TOPIC_URL على الخادم.',
+          text: 'قناة ntfy غير مهيأة بعد لهذا الحساب. أدخل رابط القناة في الخطوة 2 واحفظ الإعدادات.',
           isError: true,
         });
       } else if (res.errorCode === 'VALIDATION_ERROR') {

@@ -1,5 +1,5 @@
 import { jsonOk, parseJsonBody } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import {
   CreateActionInputSchema,
   createAction,
@@ -8,15 +8,14 @@ import {
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/actions',
-      requireAuth: true,
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const body = await parseJsonBody(
         request,
         CreateActionInputSchema,
@@ -28,6 +27,7 @@ export async function POST(req: Request): Promise<Response> {
 
       const result = await createAction({
         supabase,
+        userId: user.id,
         input: body.data,
         requestId,
       });

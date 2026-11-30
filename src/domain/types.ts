@@ -76,7 +76,7 @@ export type DefaultWeekMode = z.infer<typeof DefaultWeekModeSchema>;
 export const EnterKeyModeSchema = z.enum(['editor', 'move_down']);
 export type EnterKeyMode = z.infer<typeof EnterKeyModeSchema>;
 
-export const NtfySourceSchema = z.enum(['db', 'env', 'none']);
+export const NtfySourceSchema = z.enum(['db', 'none']);
 export type NtfySource = z.infer<typeof NtfySourceSchema>;
 
 export const NtfyStatusMetaSchema = z.object({

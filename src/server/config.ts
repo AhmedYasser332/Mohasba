@@ -2,10 +2,9 @@ export interface RuntimeConfig {
   supabaseUrl: string;
   supabaseServiceRoleKey: string;
   cronSecret: string | null;
+  sessionSecret: string | null;
+  inviteCode: string | null;
   appUrl: string | null;
-  appPasscode: string | null;
-  ntfyTopicUrl: string | null;
-  allowUnauthenticated: boolean;
   nodeEnv: string;
   isProduction: boolean;
 }
@@ -40,11 +39,9 @@ export function loadRuntimeConfig(
     supabaseUrl,
     supabaseServiceRoleKey,
     cronSecret: trimToNull(env.CRON_SECRET),
+    sessionSecret: trimToNull(env.SESSION_SECRET),
+    inviteCode: trimToNull(env.INVITE_CODE),
     appUrl: trimToNull(env.APP_URL),
-    appPasscode: trimToNull(env.APP_PASSCODE),
-    ntfyTopicUrl: trimToNull(env.NTFY_TOPIC_URL),
-    allowUnauthenticated:
-      env.ALLOW_UNAUTHENTICATED?.trim().toLowerCase() === 'true',
     nodeEnv,
     isProduction: nodeEnv === 'production',
   };

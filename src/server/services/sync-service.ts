@@ -191,11 +191,12 @@ function prepareCommitBatch(params: {
 
 export async function processSyncBatch(params: {
   supabase: SupabaseClient;
+  userId: string;
   deviceId: string;
   mutations: SyncMutation[];
   requestId: string;
 }): Promise<{ server_now: string; results: SyncResultItem[] }> {
-  const { supabase, deviceId, mutations, requestId } = params;
+  const { supabase, userId, deviceId, mutations, requestId } = params;
   const serverNow = new Date().toISOString();
 
   const uniqueMutationIds = Array.from(
@@ -222,21 +223,28 @@ export async function processSyncBatch(params: {
     mutations.map((m) => makeCellKey(m.action_id, m.log_date)),
   );
 
-  // 2-4 bulk reads
+  // 2-4 bulk reads scoped strictly by user_id
   const [actionsRes, targetsRes, appliedRes, logsRes] = await Promise.all([
-    supabase.from('actions').select('*').in('id', uniqueActionIds),
+    supabase
+      .from('actions')
+      .select('*')
+      .eq('user_id', userId)
+      .in('id', uniqueActionIds),
     supabase
       .from('target_versions')
       .select('*')
+      .eq('user_id', userId)
       .in('action_id', uniqueActionIds),
     supabase
       .from('applied_mutations')
       .select('mutation_id')
+      .eq('user_id', userId)
       .in('mutation_id', uniqueMutationIds),
     validLogDates.length > 0
       ? supabase
           .from('daily_logs')
           .select('*')
+          .eq('user_id', userId)
           .in('action_id', uniqueActionIds)
           .in('log_date', validLogDates)
       : Promise.resolve({ data: [], error: null }),
@@ -309,11 +317,12 @@ export async function processSyncBatch(params: {
   if (commitItems.length > 0) {
     const { data: rpcData, error: rpcError } = await supabase.rpc(
       'commit_sync_batch',
-      { p_items: commitItems },
+      { p_user_id: userId, p_items: commitItems },
     );
 
     if (rpcError) {
       await writeAuditLog(supabase, {
+        user_id: userId,
         level: 'ERROR',
         category: 'SYNC',
         event_name: 'commit_sync_batch_failed',
@@ -358,6 +367,7 @@ export async function processSyncBatch(params: {
       const { data: freshLogsData, error: freshErr } = await supabase
         .from('daily_logs')
         .select('*')
+        .eq('user_id', userId)
         .in('action_id', raceActionIds)
         .in('log_date', raceDates);
 
@@ -396,11 +406,12 @@ export async function processSyncBatch(params: {
       if (retryItems.length > 0) {
         const { data: retryRpcData, error: retryRpcErr } = await supabase.rpc(
           'commit_sync_batch',
-          { p_items: retryItems },
+          { p_user_id: userId, p_items: retryItems },
         );
 
         if (retryRpcErr) {
           await writeAuditLog(supabase, {
+            user_id: userId,
             level: 'ERROR',
             category: 'SYNC',
             event_name: 'commit_sync_batch_retry_failed',
@@ -444,6 +455,7 @@ export async function processSyncBatch(params: {
 
   if (conflictResolutions.length > 0) {
     await writeAuditLog(supabase, {
+      user_id: userId,
       level: 'INFO',
       category: 'SYNC',
       event_name: 'sync_conflicts_resolved',
@@ -459,6 +471,7 @@ export async function processSyncBatch(params: {
 
   if (rejectedSummaries.length > 0) {
     await writeAuditLog(supabase, {
+      user_id: userId,
       level: 'WARN',
       category: 'SYNC',
       event_name: 'sync_items_rejected',

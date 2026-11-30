@@ -1,5 +1,6 @@
 # Private local archives & scratch exports (NEVER commit to public OSS repo)
 _archive_v1_sheets/
+docs/superpowers/
 *.rar
 *.zip
 *.xlsx

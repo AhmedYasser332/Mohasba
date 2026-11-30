@@ -9,6 +9,11 @@ import {
 } from '../../src/domain/starter-pack';
 import { loadTestEnv } from '../helpers/load-env';
 import { resetTestDb } from '../helpers/reset-test-db';
+import {
+  buildE2eServerEnv,
+  registerViaAuthGate,
+  scopedId,
+} from '../helpers/e2e-auth';
 import { seedStarterPackViaBrowser } from '../helpers/seed-starter-e2e';
 
 loadTestEnv();
@@ -66,11 +71,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
       [nextBin, 'start', '-p', String(PORT), '-H', '127.0.0.1'],
       {
         cwd: process.cwd(),
-        env: {
-          ...process.env,
-          NODE_ENV: 'production',
-          APP_URL: BASE_URL,
-        },
+        env: buildE2eServerEnv(BASE_URL),
         stdio: 'pipe',
       },
     );
@@ -122,24 +123,19 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     });
     await page.reload({ waitUntil: 'networkidle' });
 
-    const unlockInput = page.getByLabel('passcode');
-    if (await unlockInput.isVisible()) {
-      const passcode = process.env.APP_PASSCODE;
-      if (!passcode) {
-        throw new Error('APP_PASSCODE is required for slice5 E2E test');
-      }
-      await unlockInput.fill(passcode);
-      await page.getByRole('button', { name: 'فتح الجدول' }).click();
-      await expect(unlockInput).toBeHidden({ timeout: 10_000 });
-    }
+    const { userId } = await registerViaAuthGate(page, {
+      username: 'slice5_user',
+    });
+    const quranWirdId = scopedId(userId, STARTER_PACK_ACTION_IDS.QURAN_WIRD);
+    const fajrJamaahId = scopedId(userId, STARTER_PACK_ACTION_IDS.FAJR_JAMAAH);
+    const groupQuranId = scopedId(userId, STARTER_PACK_PERIOD_IDS.GROUP_QURAN);
+    const fajrPeriodId = scopedId(userId, STARTER_PACK_PERIOD_IDS.FAJR);
 
     await seedStarterPackViaBrowser(page);
 
     // 2. Mark Quran Wird MISSED today (10 صفحات) & Fajr Jamaah MISSED today (non-recoverable core)
     await page.getByRole('tab', { name: 'ورد القرآن' }).click();
-    const quranRow = page.getByTestId(
-      `now-action-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}`,
-    );
+    const quranRow = page.getByTestId(`now-action-${quranWirdId}`);
     await expect(quranRow).toBeVisible();
     await quranRow.getByRole('button', { name: /تسجيل فات للعمل/ }).click();
     await expect(
@@ -147,9 +143,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     ).toHaveClass(/active-missed/);
 
     await page.getByRole('tab', { name: 'الفجر' }).click();
-    const fajrJamaahRow = page.getByTestId(
-      `now-action-${STARTER_PACK_ACTION_IDS.FAJR_JAMAAH}`,
-    );
+    const fajrJamaahRow = page.getByTestId(`now-action-${fajrJamaahId}`);
     await expect(fajrJamaahRow).toBeVisible();
     await fajrJamaahRow.getByRole('button', { name: /تسجيل فات للعمل/ }).click();
     await expect(
@@ -190,15 +184,11 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     // Expand Actions accordion & Quran group (accordions start collapsed by default)
     await page.getByTestId('accordion-toggle-actions').click();
     await page
-      .getByTestId(
-        `actions-period-toggle-${STARTER_PACK_PERIOD_IDS.GROUP_QURAN}`,
-      )
+      .getByTestId(`actions-period-toggle-${groupQuranId}`)
       .click();
 
     // 3a. Live open-Qadaa warning when toggling is_qadaa_eligible true -> false on QURAN_WIRD
-    await page
-      .getByTestId(`action-edit-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}`)
-      .click();
+    await page.getByTestId(`action-edit-${quranWirdId}`).click();
     const qadaaCheckbox = page.getByTestId('action-qadaa-checkbox');
     await expect(qadaaCheckbox).toBeChecked();
     await qadaaCheckbox.uncheck();
@@ -207,9 +197,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     await page.locator('dialog.app-dialog[open] button:has-text("إلغاء")').click();
 
     // 3b. Target Evolution ("تطوير الهدف"): assert default effective_from = tomorrow (D+1), upgrade to "20 صفحة"
-    await page
-      .getByTestId(`action-evolve-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}`)
-      .click();
+    await page.getByTestId(`action-evolve-${quranWirdId}`).click();
     const evolveDateInput = page.getByTestId('evolve-effective-from-input');
     await expect(evolveDateInput).toHaveValue(tomorrowIslamic);
     await page.getByTestId('evolve-target-label-input').fill('20 صفحة');
@@ -225,9 +213,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
         res.url().includes('/api/schema/reorder') &&
         res.request().method() === 'POST',
     );
-    const fajrHandle = page.getByTestId(
-      `period-drag-handle-${STARTER_PACK_PERIOD_IDS.FAJR}`,
-    );
+    const fajrHandle = page.getByTestId(`period-drag-handle-${fajrPeriodId}`);
     await fajrHandle.focus();
     await page.keyboard.press('Alt+ArrowDown');
     const reorderRes = await reorderPromise;
@@ -257,7 +243,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     // 4. Qadaa View: verify historical "10 صفحات" is preserved, capture Desktop & Mobile screenshots, then resolve!
     await navDesktop('القضاء');
     const quranPendingItem = page.getByTestId(
-      `qadaa-pending-item-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}-${todayIslamic}`,
+      `qadaa-pending-item-${quranWirdId}-${todayIslamic}`,
     );
     await expect(quranPendingItem).toBeVisible();
     await expect(quranPendingItem).toContainText('10 صفحات');
@@ -280,9 +266,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     // Back to Desktop and resolve Qadaa via 1-tap "تم القضاء"
     await page.setViewportSize({ width: 1440, height: 900 });
     await page
-      .getByTestId(
-        `qadaa-resolve-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}-${todayIslamic}`,
-      )
+      .getByTestId(`qadaa-resolve-${quranWirdId}-${todayIslamic}`)
       .click();
     await expect(quranPendingItem).toBeHidden();
     await expect(page.getByTestId('undo-toast')).toBeHidden({ timeout: 8_000 });
@@ -297,7 +281,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     await expect(page).toHaveURL(/view=qadaa&tab=nonrecoverable/);
     await expect(
       page.getByTestId(
-        `qadaa-nonrecoverable-item-${STARTER_PACK_ACTION_IDS.FAJR_JAMAAH}-${todayIslamic}`,
+        `qadaa-nonrecoverable-item-${fajrJamaahId}-${todayIslamic}`,
       ),
     ).toBeVisible();
 
@@ -428,7 +412,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     await expect(page).toHaveURL(/view=qadaa&tab=catchup/);
     const yesterdayIslamic = addDaysIso(todayIslamic, -1);
     const catchupDoneBtn = page.getByTestId(
-      `catchup-done-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}-${yesterdayIslamic}`,
+      `catchup-done-${quranWirdId}-${yesterdayIslamic}`,
     );
     await expect(catchupDoneBtn).toBeVisible();
     await catchupDoneBtn.click();

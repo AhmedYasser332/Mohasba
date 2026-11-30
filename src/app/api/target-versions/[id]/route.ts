@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ServiceError } from '@/server/errors';
 import { jsonOk, parseJsonBody } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import {
   UpdateTargetVersionInputSchema,
   deleteTargetVersion,
@@ -16,15 +16,14 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/target-versions/[id]',
-      requireAuth: true,
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const { id } = await context.params;
       if (!UuidSchema.safeParse(id).success) {
         throw new ServiceError(
@@ -45,6 +44,7 @@ export async function PATCH(
 
       const result = await updateTargetVersion({
         supabase,
+        userId: user.id,
         id,
         patch: body.data,
         requestId,
@@ -59,15 +59,14 @@ export async function DELETE(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/target-versions/[id]',
-      requireAuth: true,
       requireCsrf: true,
       requireJsonContentType: false,
     },
-    async ({ requestId, supabase }) => {
+    async ({ requestId, supabase, user }) => {
       const { id } = await context.params;
       if (!UuidSchema.safeParse(id).success) {
         throw new ServiceError(
@@ -79,6 +78,7 @@ export async function DELETE(
 
       const result = await deleteTargetVersion({
         supabase,
+        userId: user.id,
         id,
         requestId,
       });

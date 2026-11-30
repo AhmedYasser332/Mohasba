@@ -4,9 +4,53 @@ import { jsonError } from '../http/response';
 
 export const SESSION_COOKIE_NAME = 'mohasba_session';
 export const SESSION_MAX_AGE_SECONDS = 180 * 24 * 60 * 60; // 15552000 (180 days)
-export const MAX_UNLOCK_FAILURES = 5;
-export const LOCKOUT_DURATION_MS = 60_000;
-export const UNLOCK_WINDOW_MS = 15 * 60_000;
+export const MIN_PRODUCTION_SESSION_SECRET_LEN = 32;
+
+const DEV_FALLBACK_SESSION_SECRET =
+  'dev-only-mohasba-session-secret-not-for-production';
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface AuthenticatedUser {
+  id: string;
+  username: string;
+  sessionVersion: number;
+}
+
+export interface RateLimitPolicy {
+  maxAttempts: number;
+  lockMs: number;
+  windowMs: number;
+}
+
+export const RATE_LIMIT_POLICIES = {
+  registerIp: {
+    maxAttempts: 5,
+    lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
+  loginIpUser: {
+    maxAttempts: 5,
+    lockMs: 60_000,
+    windowMs: 15 * 60_000,
+  },
+  loginIp: {
+    maxAttempts: 25,
+    lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
+  loginUser: {
+    maxAttempts: 20,
+    lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
+  pwChangeUser: {
+    maxAttempts: 5,
+    lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
+} as const satisfies Record<string, RateLimitPolicy>;
 
 const encoder = new TextEncoder();
 
@@ -62,8 +106,18 @@ export async function constantTimeStringEqual(
   return diff === 0;
 }
 
+function getEffectiveSessionSecret(config: RuntimeConfig): string {
+  if (config.sessionSecret && config.sessionSecret.length > 0) {
+    return config.sessionSecret;
+  }
+  if (config.isProduction) {
+    throw new Error('SESSION_SECRET is missing in production.');
+  }
+  return DEV_FALLBACK_SESSION_SECRET;
+}
+
 async function deriveSessionHmacKey(config: RuntimeConfig): Promise<CryptoKey> {
-  const ikm = `${config.cronSecret ?? ''}:${config.appPasscode ?? ''}`;
+  const ikm = getEffectiveSessionSecret(config);
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
     encoder.encode(ikm),
@@ -77,7 +131,7 @@ async function deriveSessionHmacKey(config: RuntimeConfig): Promise<CryptoKey> {
       name: 'HKDF',
       hash: 'SHA-256',
       salt: new Uint8Array(0),
-      info: encoder.encode('mohasba-session-v1'),
+      info: encoder.encode('mohasba-session-v2'),
     },
     keyMaterial,
     { name: 'HMAC', hash: 'SHA-256', length: 256 },
@@ -88,12 +142,13 @@ async function deriveSessionHmacKey(config: RuntimeConfig): Promise<CryptoKey> {
 
 export async function createSessionToken(
   config: RuntimeConfig,
+  user: { id: string; sessionVersion: number },
   nowMs: number = Date.now(),
 ): Promise<string> {
   const issuedSec = Math.floor(nowMs / 1000);
   const expSec = issuedSec + SESSION_MAX_AGE_SECONDS;
   const nonce = toHex(crypto.getRandomValues(new Uint8Array(12)));
-  const payload = `v1.${expSec}.${nonce}`;
+  const payload = `v2.${user.id}.${user.sessionVersion}.${expSec}.${nonce}`;
 
   const key = await deriveSessionHmacKey(config);
   const sigBuf = await crypto.subtle.sign('HMAC', key, encoder.encode(payload));
@@ -105,28 +160,44 @@ export async function verifySessionToken(
   token: string,
   config: RuntimeConfig,
   nowMs: number = Date.now(),
-): Promise<boolean> {
+): Promise<{ userId: string; sessionVersion: number } | null> {
   const parts = token.split('.');
-  if (parts.length !== 4 || parts[0] !== 'v1') {
-    return false;
+  if (parts.length !== 6 || parts[0] !== 'v2') {
+    return null;
   }
-  const expSec = Number(parts[1]);
+  const userId = parts[1] ?? '';
+  if (!UUID_REGEX.test(userId)) {
+    return null;
+  }
+  const sessionVersion = Number(parts[2]);
+  if (!Number.isInteger(sessionVersion) || sessionVersion < 1) {
+    return null;
+  }
+  const expSec = Number(parts[3]);
   if (!Number.isInteger(expSec) || expSec <= Math.floor(nowMs / 1000)) {
-    return false;
+    return null;
   }
-  const sigBytes = fromBase64Url(parts[3] ?? '');
+  const nonce = parts[4] ?? '';
+  if (nonce.length < 16) {
+    return null;
+  }
+  const sigBytes = fromBase64Url(parts[5] ?? '');
   if (!sigBytes) {
-    return false;
+    return null;
   }
 
-  const payload = `${parts[0]}.${parts[1]}.${parts[2]}`;
+  const payload = `${parts[0]}.${userId}.${sessionVersion}.${expSec}.${nonce}`;
   const key = await deriveSessionHmacKey(config);
-  return crypto.subtle.verify(
+  const valid = await crypto.subtle.verify(
     'HMAC',
     key,
     sigBytes.buffer as ArrayBuffer,
     encoder.encode(payload),
   );
+  if (!valid) {
+    return null;
+  }
+  return { userId, sessionVersion };
 }
 
 export function parseCookieHeader(
@@ -193,7 +264,11 @@ export function buildLogoutSetCookieHeader(
 }
 
 export function isSetupIncomplete(config: RuntimeConfig): boolean {
-  return config.isProduction && !config.appPasscode && !config.allowUnauthenticated;
+  return (
+    config.isProduction &&
+    (!config.sessionSecret ||
+      config.sessionSecret.length < MIN_PRODUCTION_SESSION_SECRET_LEN)
+  );
 }
 
 export function extractClientIp(req: Request): string | null {
@@ -222,13 +297,13 @@ export function resolveClientIpForRateLimit(
   return isProduction ? 'unknown' : null;
 }
 
-export async function hashClientIp(
-  ip: string,
-  cronSecret: string | null,
+export async function hashRateLimitInput(
+  value: string,
+  secret: string | null,
 ): Promise<string> {
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
-    encoder.encode(cronSecret ?? 'mohasba-local-ip-salt'),
+    encoder.encode(secret ?? 'mohasba-local-ip-salt'),
     'HKDF',
     false,
     ['deriveBits'],
@@ -244,28 +319,35 @@ export async function hashClientIp(
     256,
   );
   const saltBytes = new Uint8Array(saltBits);
-  const ipBytes = encoder.encode(ip);
-  const combined = new Uint8Array(saltBytes.length + ipBytes.length);
+  const valueBytes = encoder.encode(value);
+  const combined = new Uint8Array(saltBytes.length + valueBytes.length);
   combined.set(saltBytes, 0);
-  combined.set(ipBytes, saltBytes.length);
+  combined.set(valueBytes, saltBytes.length);
 
   const digest = await crypto.subtle.digest('SHA-256', combined);
   return toHex(new Uint8Array(digest));
 }
 
-export async function checkUnlockRateLimit(
+export async function hashClientIp(
+  ip: string,
+  secret: string | null,
+): Promise<string> {
+  return hashRateLimitInput(ip, secret);
+}
+
+export async function checkRateLimitBucket(
   supabase: SupabaseClient,
-  ipHash: string | null,
+  bucketKey: string | null,
   nowMs: number = Date.now(),
 ): Promise<{ locked: boolean; retryAfterSec: number; existingAttempts: number }> {
-  if (!ipHash) {
+  if (!bucketKey) {
     return { locked: false, retryAfterSec: 0, existingAttempts: 0 };
   }
 
   const { data, error } = await supabase
     .from('unlock_rate_limits')
     .select('failed_attempts, locked_until')
-    .eq('ip_hash', ipHash)
+    .eq('ip_hash', bucketKey)
     .maybeSingle();
 
   if (error || !data) {
@@ -282,7 +364,6 @@ export async function checkUnlockRateLimit(
     };
   }
 
-  // Cooldown expired: reset count for fresh window
   if (lockedUntilMs > 0 && lockedUntilMs <= nowMs) {
     return { locked: false, retryAfterSec: 0, existingAttempts: 0 };
   }
@@ -294,25 +375,26 @@ export async function checkUnlockRateLimit(
   };
 }
 
-export async function recordUnlockFailure(
+export async function recordRateLimitFailure(
   supabase: SupabaseClient,
-  ipHash: string | null,
+  bucketKey: string | null,
+  policy: RateLimitPolicy,
   nowMs: number = Date.now(),
 ): Promise<{ nowLocked: boolean; attempts: number; retryAfterSec: number }> {
-  if (!ipHash) {
+  if (!bucketKey) {
     return { nowLocked: false, attempts: 0, retryAfterSec: 0 };
   }
 
   const { data, error } = await supabase.rpc('record_unlock_failure_atomic', {
-    p_ip_hash: ipHash,
+    p_ip_hash: bucketKey,
     p_now: new Date(nowMs).toISOString(),
-    p_window_ms: UNLOCK_WINDOW_MS,
-    p_max_attempts: MAX_UNLOCK_FAILURES,
-    p_lock_ms: LOCKOUT_DURATION_MS,
+    p_window_ms: policy.windowMs,
+    p_max_attempts: policy.maxAttempts,
+    p_lock_ms: policy.lockMs,
   });
 
   if (error) {
-    throw new Error(`Failed recording unlock failure: ${error.message}`);
+    throw new Error(`Failed recording rate-limit failure: ${error.message}`);
   }
 
   const row = (Array.isArray(data) ? data[0] : data) as
@@ -336,14 +418,14 @@ export async function recordUnlockFailure(
   };
 }
 
-export async function clearUnlockRateLimit(
+export async function clearRateLimitBucket(
   supabase: SupabaseClient,
-  ipHash: string | null,
+  bucketKey: string | null,
 ): Promise<void> {
-  if (!ipHash) {
+  if (!bucketKey) {
     return;
   }
-  await supabase.from('unlock_rate_limits').delete().eq('ip_hash', ipHash);
+  await supabase.from('unlock_rate_limits').delete().eq('ip_hash', bucketKey);
 }
 
 function getAllowedOrigins(req: Request, config: RuntimeConfig): Set<string> {
@@ -413,19 +495,22 @@ export function verifyCsrf(
 }
 
 /**
- * Enforces Fail-Closed production check, session cookie (when `APP_PASSCODE` is set),
- * and CSRF check on mutating methods (`POST`/`PATCH`/`DELETE`).
+ * Enforces Fail-Closed production check, live DB-verified `v2` session cookie,
+ * and CSRF protection on mutating methods (`POST`/`PATCH`/`DELETE`).
  */
 export async function guardAppRequest(
   req: Request,
   config: RuntimeConfig,
+  supabase: SupabaseClient,
   requestId: string,
   options: {
     requireAuth?: boolean;
     requireCsrf?: boolean;
     requireJsonContentType?: boolean;
   } = {},
-): Promise<{ ok: true } | { ok: false; response: Response }> {
+): Promise<
+  { ok: true; user: AuthenticatedUser | null } | { ok: false; response: Response }
+> {
   if (isSetupIncomplete(config)) {
     return {
       ok: false,
@@ -433,7 +518,7 @@ export async function guardAppRequest(
         status: 503,
         code: 'SETUP_INCOMPLETE',
         message:
-          'Server security configuration is incomplete: set APP_PASSCODE or ALLOW_UNAUTHENTICATED=true.',
+          'Server security configuration is incomplete: set SESSION_SECRET (at least 32 characters).',
         requestId,
       }),
     };
@@ -447,23 +532,80 @@ export async function guardAppRequest(
     requireJsonContentType = requireCsrf,
   } = options;
 
-  if (requireAuth && config.appPasscode) {
+  let authenticatedUser: AuthenticatedUser | null = null;
+
+  if (requireAuth) {
     const token = parseCookieHeader(
       req.headers.get('cookie'),
       SESSION_COOKIE_NAME,
     );
-    const valid = token ? await verifySessionToken(token, config) : false;
-    if (!valid) {
+    const parsed = token ? await verifySessionToken(token, config) : null;
+    if (!parsed) {
       return {
         ok: false,
         response: jsonError({
           status: 401,
-          code: 'UNLOCK_REQUIRED',
-          message: 'Passcode unlock is required.',
+          code: 'AUTH_REQUIRED',
+          message: 'Authentication is required.',
           requestId,
         }),
       };
     }
+
+    let data: {
+      id?: unknown;
+      username?: unknown;
+      session_version?: unknown;
+      is_active?: unknown;
+    } | null = null;
+    let dbError: { message?: string } | null = null;
+    try {
+      const result = await supabase
+        .from('users')
+        .select('id, username, session_version, is_active')
+        .eq('id', parsed.userId)
+        .maybeSingle();
+      data = result.data;
+      dbError = result.error;
+    } catch (err) {
+      dbError = {
+        message: err instanceof Error ? err.message : 'Database transport error',
+      };
+    }
+
+    if (dbError) {
+      return {
+        ok: false,
+        response: jsonError({
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Unable to verify session right now. Please retry shortly.',
+          requestId,
+        }),
+      };
+    }
+
+    if (
+      !data ||
+      data.is_active !== true ||
+      Number(data.session_version) !== parsed.sessionVersion
+    ) {
+      return {
+        ok: false,
+        response: jsonError({
+          status: 401,
+          code: 'AUTH_REQUIRED',
+          message: 'Session is invalid or has been revoked.',
+          requestId,
+        }),
+      };
+    }
+
+    authenticatedUser = {
+      id: String(data.id),
+      username: String(data.username),
+      sessionVersion: Number(data.session_version),
+    };
   }
 
   if (requireCsrf) {
@@ -481,7 +623,7 @@ export async function guardAppRequest(
     }
   }
 
-  return { ok: true };
+  return { ok: true, user: authenticatedUser };
 }
 
 export async function verifyCronSecret(

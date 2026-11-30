@@ -92,18 +92,12 @@ export function extractNtfySecretsFromRow(row: Record<string, unknown>): {
 export function buildNtfyStatusMeta(params: {
   ntfyTopicUrlDb: string | null;
   ntfyAccessTokenDb: string | null;
-  envTopicUrl: string | null;
 }): NtfyStatusMeta {
-  const ntfy_source = params.ntfyTopicUrlDb
-    ? 'db'
-    : params.envTopicUrl
-      ? 'env'
-      : 'none';
-  const effectiveUrl = params.ntfyTopicUrlDb ?? params.envTopicUrl;
+  const ntfy_source = params.ntfyTopicUrlDb ? 'db' : 'none';
   return {
-    ntfy_configured: Boolean(effectiveUrl),
+    ntfy_configured: Boolean(params.ntfyTopicUrlDb),
     ntfy_source,
-    ntfy_topic_hint: formatNtfyTopicHint(effectiveUrl),
+    ntfy_topic_hint: formatNtfyTopicHint(params.ntfyTopicUrlDb),
     ntfy_has_token: Boolean(params.ntfyAccessTokenDb),
   };
 }
@@ -198,16 +192,17 @@ export function normalizeTargetVersionRow(
 
 export async function fetchAppSettings(
   supabase: SupabaseClient,
+  userId: string,
 ): Promise<AppSettings> {
   const { data, error } = await supabase
     .from('app_settings')
     .select('*')
-    .eq('id', 1)
+    .eq('user_id', userId)
     .single();
 
   if (error || !data) {
     throw new Error(
-      `Failed loading app_settings: ${error?.message ?? 'missing singleton row'}`,
+      `Failed loading app_settings: ${error?.message ?? 'missing user settings row'}`,
     );
   }
   return normalizeAppSettingsRow(data as Record<string, unknown>);
@@ -215,16 +210,17 @@ export async function fetchAppSettings(
 
 export async function fetchAppSettingsWithNtfySecrets(
   supabase: SupabaseClient,
+  userId: string,
 ): Promise<AppSettingsWithNtfySecrets> {
   const { data, error } = await supabase
     .from('app_settings')
     .select('*')
-    .eq('id', 1)
+    .eq('user_id', userId)
     .single();
 
   if (error || !data) {
     throw new Error(
-      `Failed loading app_settings: ${error?.message ?? 'missing singleton row'}`,
+      `Failed loading app_settings: ${error?.message ?? 'missing user settings row'}`,
     );
   }
 

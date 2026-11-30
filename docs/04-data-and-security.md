@@ -691,4 +691,25 @@ Supabase PostgREST caps a single `.select()` at **1,000 rows** by default, and `
 6. **Fail-Closed, CSRF, Sign-Out & Zero-Leak Export Checks:** Verify `503 SETUP_INCOMPLETE` when both `APP_PASSCODE` and `ALLOW_UNAUTHENTICATED` are unset in production; cross-origin `POST /api/sync` returns `403`; `POST /api/logout` clears cookie + wipes IDB; `GET /api/export` and `audit_logs` contain zero secrets and zero raw `note` leaks.
 
 ### 4.4 `v1.1+` Reserved Boundary (Zero MVP Tables/Routes Added)
-No `/api/agent/*` routes, no `agent_api_keys`, and no `ai_insights` table are created in `0001_init.sql`. Because `app_settings` holds zero secrets and `actions.analytics_role` + `target_versions` are cleanly normalized, `v1.1+` plugs in via migration `0002_agent_insights.sql` with zero breaking schema changes.
+No `/api/agent/*` routes, no `agent_api_keys`, and no `ai_insights` table are created in `0001_init.sql`. Because `app_settings` holds zero server secrets and `actions.analytics_role` + `target_versions` are cleanly normalized, `v1.1+` plugs in via an additive migration with zero breaking schema changes.
+
+---
+
+## 5. Stage 10 Post-Gate Addendum — Migration `0006_multi_user_accounts.sql` (`2026-11-30`)
+
+- **New Tables (default-deny RLS enabled, `PUBLIC`/`anon`/`authenticated` revoked):**
+  - `public.users (id UUID PK, username TEXT UNIQUE CHECK lowercase 3..24, password_hash TEXT, session_version INTEGER >= 1, is_active BOOLEAN, created_at, updated_at)`
+  - `public.system_state (id SMALLINT PK CHECK id = 1, last_pruned_date DATE NULL, updated_at)`
+- **Tenant-Scoped Tables & Composite FKs:**
+  - Added `user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE` to `periods`, `actions`, `target_versions`, `daily_logs`, `applied_mutations`, `reminder_dispatches` (and nullable `user_id` to `audit_logs`); migrated `app_settings` PK from singleton `id = 1` to `user_id UUID PRIMARY KEY`.
+  - Replaced single-column FKs with composite tenant FKs (`(user_id, period_id)`, `(user_id, action_id)`, `(user_id, action_id, target_version_id)`) and updated `reminder_dispatches` uniqueness to `(user_id, period_id, islamic_date, reminder_kind) NULLS NOT DISTINCT`.
+  - Zero-data-loss backfill automatically creates primary user `ahmed` (`!BOOTSTRAP_LOCKED!`) if existing data exists and assigns all pre-existing rows to `ahmed`.
+- **Updated & New `service_role`-Only RPCs (old single-user overloads dropped):**
+  - `create_user_with_settings_atomic(p_username, p_password_hash)`
+  - `upsert_import_entities_atomic(p_user_id, p_periods, p_actions, p_target_versions)`
+  - `commit_sync_batch(p_user_id, p_items)`
+  - `delete_action_atomic(p_user_id, p_action_id, p_force)`
+  - `delete_period_atomic(p_user_id, p_period_id, p_force)`
+  - `reset_workspace_atomic(p_user_id)`
+- **Auth Routes & CLI:**
+  - Added `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/change-password`; retired `POST /api/unlock` (`410 LEGACY_AUTH_RETIRED`); added `POST /api/sync` `expected_user_id` (`409 USER_MISMATCH`); added `scripts/set-user-password.mjs` (`npm run auth:set-password`).

@@ -21,8 +21,10 @@ import {
   type Action,
   type DailyLog,
   type ExportSnapshot,
+  type Period,
   type TargetVersion,
 } from '@/domain/types';
+import { deriveUserScopedUuid } from '@/domain/uuid-scope';
 import { z } from 'zod';
 import {
   fetchAppSettings,
@@ -37,28 +39,32 @@ import { assertValidIanaTimezone } from '../validation';
 
 export async function buildFullExport(params: {
   supabase: SupabaseClient;
+  userId: string;
 }): Promise<ExportSnapshot> {
-  const { supabase } = params;
+  const { supabase, userId } = params;
 
   const [settings, periodsRes, actionsRes, targetsRes, daily_logs] =
     await Promise.all([
-      fetchAppSettings(supabase),
+      fetchAppSettings(supabase, userId),
       supabase
         .from('periods')
         .select('*')
+        .eq('user_id', userId)
         .order('sort_order', { ascending: true })
         .order('id', { ascending: true }),
       supabase
         .from('actions')
         .select('*')
+        .eq('user_id', userId)
         .order('sort_order', { ascending: true })
         .order('id', { ascending: true }),
       supabase
         .from('target_versions')
         .select('*')
+        .eq('user_id', userId)
         .order('effective_from', { ascending: true })
         .order('id', { ascending: true }),
-      fetchAllDailyLogsKeyset(supabase),
+      fetchAllDailyLogsKeyset(supabase, userId),
     ]);
 
   if (periodsRes.error) {
@@ -140,8 +146,15 @@ const ImportDailyLogSchema = z.object({
   client_updated_at: z.string(),
 });
 
+export const ImportRemapModeSchema = z.enum([
+  'none',
+  'deterministic_user_scope',
+]);
+export type ImportRemapMode = z.infer<typeof ImportRemapModeSchema>;
+
 export const ImportChunkInputSchema = z.object({
   schema_version: z.literal(1),
+  remap_mode: ImportRemapModeSchema.optional(),
   settings: ImportSettingsSchema,
   periods: z.array(PeriodSchema).optional(),
   actions: z.array(ActionSchema).optional(),
@@ -149,12 +162,18 @@ export const ImportChunkInputSchema = z.object({
   daily_logs: z.array(ImportDailyLogSchema).max(200).optional(),
 });
 
+function scopeImportId(userId: string, rawId: string): string {
+  return deriveUserScopedUuid(userId, `import:${rawId}`);
+}
+
 export async function processImportChunk(params: {
   supabase: SupabaseClient;
+  userId: string;
   input: z.infer<typeof ImportChunkInputSchema>;
   requestId: string;
 }): Promise<{
   ok: true;
+  remap_mode: ImportRemapMode;
   imported: {
     periods: number;
     actions: number;
@@ -165,10 +184,10 @@ export async function processImportChunk(params: {
     skipped: number;
   };
 }> {
-  const { supabase, input, requestId } = params;
+  const { supabase, userId, input, requestId } = params;
   const serverNow = new Date().toISOString();
 
-  // 1. Settings
+  // 1. Settings (strictly scoped by user_id; ntfy secrets are never imported)
   if (input.settings && Object.keys(input.settings).length > 0) {
     if (input.settings.iana_timezone) {
       assertValidIanaTimezone(input.settings.iana_timezone);
@@ -179,116 +198,325 @@ export async function processImportChunk(params: {
         ...input.settings,
         updated_at: serverNow,
       })
-      .eq('id', 1);
+      .eq('user_id', userId);
     if (error) {
       throw new Error(`Import failed updating settings: ${error.message}`);
     }
   }
 
-  // 2. Periods
+  let remapMode: ImportRemapMode = input.remap_mode ?? 'none';
+
+  const incomingPeriods = input.periods ?? [];
+  const incomingActions = input.actions ?? [];
+  const incomingTargets = input.target_versions ?? [];
+  const hasSchemaEntities =
+    incomingPeriods.length > 0 ||
+    incomingActions.length > 0 ||
+    incomingTargets.length > 0;
+
+  // 2. Detect cross-user UUID collision OR prior deterministic remap on Chunk 1
+  if (hasSchemaEntities && remapMode !== 'deterministic_user_scope') {
+    const rawPeriodIds = Array.from(
+      new Set([
+        ...incomingPeriods.map((p) => p.id),
+        ...incomingActions.map((a) => a.period_id),
+        ...incomingActions
+          .map((a) => a.bound_time_period_id)
+          .filter((id): id is string => id !== null),
+      ]),
+    );
+    const rawActionIds = Array.from(
+      new Set([
+        ...incomingActions.map((a) => a.id),
+        ...incomingTargets.map((tv) => tv.action_id),
+      ]),
+    );
+    const rawTvIds = Array.from(new Set(incomingTargets.map((tv) => tv.id)));
+
+    const probePeriodIds = Array.from(
+      new Set([
+        ...rawPeriodIds,
+        ...rawPeriodIds.map((id) => scopeImportId(userId, id)),
+      ]),
+    );
+    const probeActionIds = Array.from(
+      new Set([
+        ...rawActionIds,
+        ...rawActionIds.map((id) => scopeImportId(userId, id)),
+      ]),
+    );
+    const probeTvIds = Array.from(
+      new Set([
+        ...rawTvIds,
+        ...rawTvIds.map((id) => scopeImportId(userId, id)),
+      ]),
+    );
+
+    const [pProbe, aProbe, tProbe] = await Promise.all([
+      probePeriodIds.length > 0
+        ? supabase.from('periods').select('id, user_id').in('id', probePeriodIds)
+        : Promise.resolve({ data: [], error: null }),
+      probeActionIds.length > 0
+        ? supabase.from('actions').select('id, user_id').in('id', probeActionIds)
+        : Promise.resolve({ data: [], error: null }),
+      probeTvIds.length > 0
+        ? supabase
+            .from('target_versions')
+            .select('id, user_id')
+            .in('id', probeTvIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    if (pProbe.error) {
+      throw new Error(`Import probe failed on periods: ${pProbe.error.message}`);
+    }
+    if (aProbe.error) {
+      throw new Error(`Import probe failed on actions: ${aProbe.error.message}`);
+    }
+    if (tProbe.error) {
+      throw new Error(
+        `Import probe failed on target_versions: ${tProbe.error.message}`,
+      );
+    }
+
+    const inspectOwnership = (
+      rawIds: readonly string[],
+      rows: Array<{ id: string; user_id: string }>,
+    ): boolean => {
+      const ownerById = new Map<string, string>();
+      for (const r of rows) {
+        ownerById.set(String(r.id), String(r.user_id));
+      }
+      for (const rawId of rawIds) {
+        const rawOwner = ownerById.get(rawId);
+        if (rawOwner && rawOwner !== userId) {
+          return true;
+        }
+        // Idempotency guard: if user previously imported this foreign backup (so scopedId exists
+        // for userId while rawId does not), keep deterministic_user_scope even if foreign user reset.
+        if (!rawOwner && ownerById.get(scopeImportId(userId, rawId)) === userId) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (
+      inspectOwnership(
+        rawPeriodIds,
+        (pProbe.data ?? []) as Array<{ id: string; user_id: string }>,
+      ) ||
+      inspectOwnership(
+        rawActionIds,
+        (aProbe.data ?? []) as Array<{ id: string; user_id: string }>,
+      ) ||
+      inspectOwnership(
+        rawTvIds,
+        (tProbe.data ?? []) as Array<{ id: string; user_id: string }>,
+      )
+    ) {
+      remapMode = 'deterministic_user_scope';
+    }
+  }
+
+  const mapId = (rawId: string): string =>
+    remapMode === 'deterministic_user_scope'
+      ? scopeImportId(userId, rawId)
+      : rawId;
+
+  const effectivePeriods: Period[] = incomingPeriods.map((p) => ({
+    ...p,
+    id: mapId(p.id),
+  }));
+
+  const effectiveActions: Action[] = incomingActions.map((a) => ({
+    ...a,
+    id: mapId(a.id),
+    period_id: mapId(a.period_id),
+    bound_time_period_id: a.bound_time_period_id
+      ? mapId(a.bound_time_period_id)
+      : null,
+  }));
+
+  const effectiveTargets: TargetVersion[] = incomingTargets.map((tv) => ({
+    ...tv,
+    id: mapId(tv.id),
+    action_id: mapId(tv.action_id),
+  }));
+
+  // 3. Validate post-remap FK ownership + deduplicate target_versions on (action_id, effective_from)
   let periodsCount = 0;
-  if (input.periods && input.periods.length > 0) {
-    const { error } = await supabase
-      .from('periods')
-      .upsert(input.periods, { onConflict: 'id' });
-    if (error) {
-      throw new Error(`Import failed upserting periods: ${error.message}`);
-    }
-    periodsCount = input.periods.length;
-  }
-
-  // 3. Actions
   let actionsCount = 0;
-  if (input.actions && input.actions.length > 0) {
-    const { error } = await supabase
-      .from('actions')
-      .upsert(input.actions, { onConflict: 'id' });
-    if (error) {
-      throw new Error(`Import failed upserting actions: ${error.message}`);
-    }
-    actionsCount = input.actions.length;
-  }
-
-  // 4. Target Versions (match by UUID first, then by (action_id, effective_from))
   let targetsCount = 0;
   const targetIdRemap = new Map<string, string>();
-  if (input.target_versions && input.target_versions.length > 0) {
-    const tvActionIds = Array.from(
-      new Set(input.target_versions.map((tv) => tv.action_id)),
-    );
-    const { data: existingTvRows, error: existingTvErr } = await supabase
-      .from('target_versions')
-      .select('*')
-      .in('action_id', tvActionIds);
 
-    if (existingTvErr) {
-      throw new Error(
-        `Import failed reading target_versions: ${existingTvErr.message}`,
-      );
-    }
+  if (hasSchemaEntities) {
+    const incomingPeriodIdSet = new Set(effectivePeriods.map((p) => p.id));
+    const missingPeriodRefs = Array.from(
+      new Set([
+        ...effectiveActions.map((a) => a.period_id),
+        ...effectiveActions
+          .map((a) => a.bound_time_period_id)
+          .filter((id): id is string => id !== null),
+      ]),
+    ).filter((id) => !incomingPeriodIdSet.has(id));
 
-    const existingTvs = (existingTvRows ?? []).map((r) =>
-      normalizeTargetVersionRow(r as Record<string, unknown>),
-    );
-    const byId = new Map(existingTvs.map((tv) => [tv.id, tv]));
-    const byActionDate = new Map(
-      existingTvs.map((tv) => [`${tv.action_id}|${tv.effective_from}`, tv]),
-    );
-
-    const toInsertOrUpsert: TargetVersion[] = [];
-    for (const incomingTv of input.target_versions) {
-      const sameId = byId.get(incomingTv.id);
-      if (sameId) {
-        if (sameId.action_id !== incomingTv.action_id) {
-          throw new ServiceError(
-            400,
-            'INVALID_TARGET_VERSION',
-            `Target version ${incomingTv.id} belongs to a different action on server.`,
-          );
-        }
-        targetIdRemap.set(incomingTv.id, sameId.id);
-        continue;
-      }
-
-      const sameActionDate = byActionDate.get(
-        `${incomingTv.action_id}|${incomingTv.effective_from}`,
-      );
-      if (sameActionDate) {
-        targetIdRemap.set(incomingTv.id, sameActionDate.id);
-        continue;
-      }
-
-      toInsertOrUpsert.push(incomingTv);
-      byId.set(incomingTv.id, incomingTv);
-      byActionDate.set(
-        `${incomingTv.action_id}|${incomingTv.effective_from}`,
-        incomingTv,
-      );
-    }
-
-    if (toInsertOrUpsert.length > 0) {
-      const { error: tvUpsertErr } = await supabase
-        .from('target_versions')
-        .upsert(toInsertOrUpsert, { onConflict: 'id' });
-      if (tvUpsertErr) {
+    if (missingPeriodRefs.length > 0) {
+      const { data: ownedPeriods, error: ownedPErr } = await supabase
+        .from('periods')
+        .select('id')
+        .eq('user_id', userId)
+        .in('id', missingPeriodRefs);
+      if (ownedPErr) {
         throw new Error(
-          `Import failed inserting target_versions: ${tvUpsertErr.message}`,
+          `Import failed verifying period ownership: ${ownedPErr.message}`,
         );
       }
-      targetsCount = toInsertOrUpsert.length;
+      const ownedSet = new Set(
+        (ownedPeriods ?? []).map((r) => String((r as Record<string, unknown>).id)),
+      );
+      for (const pid of missingPeriodRefs) {
+        if (!ownedSet.has(pid)) {
+          throw new ServiceError(
+            400,
+            'VALIDATION_ERROR',
+            `Imported action references unknown period_id ${pid}.`,
+          );
+        }
+      }
     }
+
+    const incomingActionIdSet = new Set(effectiveActions.map((a) => a.id));
+    const missingActionRefs = Array.from(
+      new Set(effectiveTargets.map((tv) => tv.action_id)),
+    ).filter((id) => !incomingActionIdSet.has(id));
+
+    if (missingActionRefs.length > 0) {
+      const { data: ownedActions, error: ownedAErr } = await supabase
+        .from('actions')
+        .select('id')
+        .eq('user_id', userId)
+        .in('id', missingActionRefs);
+      if (ownedAErr) {
+        throw new Error(
+          `Import failed verifying action ownership: ${ownedAErr.message}`,
+        );
+      }
+      const ownedSet = new Set(
+        (ownedActions ?? []).map((r) => String((r as Record<string, unknown>).id)),
+      );
+      for (const aid of missingActionRefs) {
+        if (!ownedSet.has(aid)) {
+          throw new ServiceError(
+            400,
+            'VALIDATION_ERROR',
+            `Imported target_version references unknown action_id ${aid}.`,
+          );
+        }
+      }
+    }
+
+    const tvsToPersist: TargetVersion[] = [];
+    if (effectiveTargets.length > 0) {
+      const tvActionIds = Array.from(
+        new Set(effectiveTargets.map((tv) => tv.action_id)),
+      );
+      const { data: existingTvRows, error: existingTvErr } = await supabase
+        .from('target_versions')
+        .select('*')
+        .eq('user_id', userId)
+        .in('action_id', tvActionIds);
+
+      if (existingTvErr) {
+        throw new Error(
+          `Import failed reading target_versions: ${existingTvErr.message}`,
+        );
+      }
+
+      const existingTvs = (existingTvRows ?? []).map((r) =>
+        normalizeTargetVersionRow(r as Record<string, unknown>),
+      );
+      const byId = new Map(existingTvs.map((tv) => [tv.id, tv]));
+      const byActionDate = new Map(
+        existingTvs.map((tv) => [`${tv.action_id}|${tv.effective_from}`, tv]),
+      );
+
+      for (const incomingTv of effectiveTargets) {
+        const sameId = byId.get(incomingTv.id);
+        if (sameId) {
+          if (sameId.action_id !== incomingTv.action_id) {
+            throw new ServiceError(
+              400,
+              'INVALID_TARGET_VERSION',
+              `Target version ${incomingTv.id} belongs to a different action on server.`,
+            );
+          }
+          targetIdRemap.set(incomingTv.id, sameId.id);
+          continue;
+        }
+
+        const sameActionDate = byActionDate.get(
+          `${incomingTv.action_id}|${incomingTv.effective_from}`,
+        );
+        if (sameActionDate) {
+          targetIdRemap.set(incomingTv.id, sameActionDate.id);
+          continue;
+        }
+
+        tvsToPersist.push(incomingTv);
+        byId.set(incomingTv.id, incomingTv);
+        byActionDate.set(
+          `${incomingTv.action_id}|${incomingTv.effective_from}`,
+          incomingTv,
+        );
+      }
+    }
+
+    // 1 atomic DB roundtrip with SQL-level `WHERE <table>.user_id = p_user_id` ownership guard
+    const { data: rpcCounts, error: rpcErr } = await supabase.rpc(
+      'upsert_import_entities_atomic',
+      {
+        p_user_id: userId,
+        p_periods: effectivePeriods,
+        p_actions: effectiveActions,
+        p_target_versions: tvsToPersist,
+      },
+    );
+
+    if (rpcErr) {
+      if (rpcErr.code === '42501') {
+        throw new ServiceError(
+          409,
+          'TENANT_ID_CONFLICT',
+          'Imported entity identifier conflicts with another account.',
+        );
+      }
+      throw new Error(`Import entities RPC failed: ${rpcErr.message}`);
+    }
+
+    const written = rpcCounts as
+      | {
+          periods_written?: number;
+          actions_written?: number;
+          target_versions_written?: number;
+        }
+      | null
+      | undefined;
+
+    periodsCount = Number(written?.periods_written ?? effectivePeriods.length);
+    actionsCount = Number(written?.actions_written ?? effectiveActions.length);
+    targetsCount = Number(
+      written?.target_versions_written ?? tvsToPersist.length,
+    );
   }
 
-  // 5. Daily Logs (<= 200 per chunk, resolved via domain/conflict.ts without applied_mutations)
+  // 4. Daily Logs (<= 200 per chunk, resolved via domain/conflict.ts)
   let created = 0;
   let updated = 0;
   let skipped = 0;
   let logsCount = 0;
 
   if (input.daily_logs && input.daily_logs.length > 0) {
-    const logActionIds = Array.from(
-      new Set(input.daily_logs.map((l) => l.action_id)),
-    );
     const logDates = Array.from(new Set(input.daily_logs.map((l) => l.log_date)));
 
     for (const d of logDates) {
@@ -303,24 +531,90 @@ export async function processImportChunk(params: {
       }
     }
 
-    const [actionsRes, targetsRes, existingLogsRes] = await Promise.all([
-      supabase.from('actions').select('*').in('id', logActionIds),
+    // Support both explicit remap_mode AND stateless fallback for Chunk 2..N callers
+    const rawLogActionIds = Array.from(
+      new Set(input.daily_logs.map((l) => l.action_id)),
+    );
+    const candidateActionIds =
+      remapMode === 'deterministic_user_scope'
+        ? rawLogActionIds.map((id) => scopeImportId(userId, id))
+        : Array.from(
+            new Set([
+              ...rawLogActionIds,
+              ...rawLogActionIds.map((id) => scopeImportId(userId, id)),
+            ]),
+          );
+
+    const { data: ownedActionRows, error: actionsErr } = await supabase
+      .from('actions')
+      .select('*')
+      .eq('user_id', userId)
+      .in('id', candidateActionIds);
+
+    if (actionsErr) {
+      throw new Error(`Import failed reading actions: ${actionsErr.message}`);
+    }
+
+    const actionsById = new Map<string, Action>();
+    for (const row of ownedActionRows ?? []) {
+      const action = normalizeActionRow(row as Record<string, unknown>);
+      actionsById.set(action.id, action);
+    }
+
+    // Resolve each log's action_id AND target_version_id consistently in lockstep
+    const resolvedLogs = input.daily_logs.map((rawLog) => {
+      let resolvedActionId: string;
+      let usedScopedFallback = remapMode === 'deterministic_user_scope';
+
+      if (remapMode === 'deterministic_user_scope') {
+        resolvedActionId = scopeImportId(userId, rawLog.action_id);
+      } else if (actionsById.has(rawLog.action_id)) {
+        resolvedActionId = rawLog.action_id;
+      } else {
+        const scopedCandidate = scopeImportId(userId, rawLog.action_id);
+        if (actionsById.has(scopedCandidate)) {
+          resolvedActionId = scopedCandidate;
+          usedScopedFallback = true;
+          remapMode = 'deterministic_user_scope';
+        } else {
+          resolvedActionId = rawLog.action_id;
+        }
+      }
+
+      const rawTv = rawLog.target_version_id;
+      const mappedTv =
+        rawTv === null
+          ? null
+          : usedScopedFallback
+            ? (targetIdRemap.get(scopeImportId(userId, rawTv)) ??
+              scopeImportId(userId, rawTv))
+            : (targetIdRemap.get(rawTv) ?? rawTv);
+
+      return {
+        ...rawLog,
+        action_id: resolvedActionId,
+        target_version_id: mappedTv,
+      };
+    });
+
+    const resolvedActionIds = Array.from(
+      new Set(resolvedLogs.map((l) => l.action_id)),
+    );
+
+    const [targetsRes, existingLogsRes] = await Promise.all([
       supabase
         .from('target_versions')
         .select('*')
-        .in('action_id', logActionIds),
+        .eq('user_id', userId)
+        .in('action_id', resolvedActionIds),
       supabase
         .from('daily_logs')
         .select('*')
-        .in('action_id', logActionIds)
+        .eq('user_id', userId)
+        .in('action_id', resolvedActionIds)
         .in('log_date', logDates),
     ]);
 
-    if (actionsRes.error) {
-      throw new Error(
-        `Import failed reading actions: ${actionsRes.error.message}`,
-      );
-    }
     if (targetsRes.error) {
       throw new Error(
         `Import failed reading target_versions: ${targetsRes.error.message}`,
@@ -330,12 +624,6 @@ export async function processImportChunk(params: {
       throw new Error(
         `Import failed reading daily_logs: ${existingLogsRes.error.message}`,
       );
-    }
-
-    const actionsById = new Map<string, Action>();
-    for (const row of actionsRes.data ?? []) {
-      const action = normalizeActionRow(row as Record<string, unknown>);
-      actionsById.set(action.id, action);
     }
 
     const allTargetVersions: TargetVersion[] = (targetsRes.data ?? []).map((r) =>
@@ -351,15 +639,10 @@ export async function processImportChunk(params: {
       targetsByAction.set(tv.action_id, list);
     }
 
-    // Also inspect any referenced target_version_id not belonging to logActionIds so cross-action refs fail explicitly!
     const referencedTvIds = Array.from(
       new Set(
-        input.daily_logs
-          .map((l) =>
-            l.target_version_id
-              ? (targetIdRemap.get(l.target_version_id) ?? l.target_version_id)
-              : null,
-          )
+        resolvedLogs
+          .map((l) => l.target_version_id)
           .filter((id): id is string => id !== null),
       ),
     );
@@ -370,6 +653,7 @@ export async function processImportChunk(params: {
       const { data: extraTvRows } = await supabase
         .from('target_versions')
         .select('*')
+        .eq('user_id', userId)
         .in('id', unknownTvIds);
       for (const r of extraTvRows ?? []) {
         const tv = normalizeTargetVersionRow(r as Record<string, unknown>);
@@ -385,7 +669,7 @@ export async function processImportChunk(params: {
 
     const rowsToUpsertByCell = new Map<string, Record<string, unknown>>();
 
-    for (const rawLog of input.daily_logs) {
+    for (const rawLog of resolvedLogs) {
       const action = actionsById.get(rawLog.action_id);
       if (!action) {
         throw new ServiceError(
@@ -395,11 +679,7 @@ export async function processImportChunk(params: {
         );
       }
 
-      const remappedTvId = rawLog.target_version_id
-        ? (targetIdRemap.get(rawLog.target_version_id) ??
-          rawLog.target_version_id)
-        : null;
-
+      const remappedTvId = rawLog.target_version_id;
       if (remappedTvId !== null) {
         const tv = targetVersionsById.get(remappedTvId);
         if (!tv || tv.action_id !== rawLog.action_id) {
@@ -439,7 +719,6 @@ export async function processImportChunk(params: {
       }
 
       if (merged.resolution === 'import_existing_won') {
-        // Note: independent note LWW may still have updated note even when status stayed existing
         const noteChanged =
           existingRow &&
           (merged.row.note !== existingRow.note ||
@@ -458,6 +737,7 @@ export async function processImportChunk(params: {
       const nextRowVersion = existingRow ? existingRow.row_version + 1 : 1;
       rowsToUpsertByCell.set(key, {
         ...merged.row,
+        user_id: userId,
         row_version: nextRowVersion,
         last_mutation_id: null,
         last_device_id: null,
@@ -484,16 +764,18 @@ export async function processImportChunk(params: {
       }
     }
 
-    logsCount = input.daily_logs.length;
+    logsCount = resolvedLogs.length;
   }
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'EXPORT_IMPORT',
     event_name: 'json_import_chunk_processed',
     request_id: requestId,
     summary: `Imported chunk: ${periodsCount} periods, ${actionsCount} actions, ${targetsCount} targets, ${logsCount} logs.`,
     context: {
+      remap_mode: remapMode,
       periods: periodsCount,
       actions: actionsCount,
       target_versions: targetsCount,
@@ -506,6 +788,7 @@ export async function processImportChunk(params: {
 
   return {
     ok: true,
+    remap_mode: remapMode,
     imported: {
       periods: periodsCount,
       actions: actionsCount,

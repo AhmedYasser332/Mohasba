@@ -1,13 +1,12 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
-import dotenv from 'dotenv';
 import { expect, test } from '@playwright/test';
+import { loadTestEnv } from '../helpers/load-env';
+import { resetTestDb } from '../helpers/reset-test-db';
+import { buildE2eServerEnv, registerViaAuthGate } from '../helpers/e2e-auth';
 import { seedStarterPackViaBrowser } from '../helpers/seed-starter-e2e';
 
-dotenv.config({
-  path: path.resolve(process.cwd(), '.env.local'),
-  quiet: true,
-});
+loadTestEnv();
 
 const PORT = 3100;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
@@ -41,6 +40,7 @@ function killServerProcess(proc: ChildProcess | null): void {
 
 test.describe('Slice 3+4: Service Worker, Precache Manifest, Offline Reload & Sign-Out Wipe', () => {
   test.beforeAll(async () => {
+    await resetTestDb();
     const nextBin = path.resolve(
       process.cwd(),
       'node_modules',
@@ -54,11 +54,7 @@ test.describe('Slice 3+4: Service Worker, Precache Manifest, Offline Reload & Si
       [nextBin, 'start', '-p', String(PORT), '-H', '127.0.0.1'],
       {
         cwd: process.cwd(),
-        env: {
-          ...process.env,
-          NODE_ENV: 'production',
-          APP_URL: BASE_URL,
-        },
+        env: buildE2eServerEnv(BASE_URL),
         stdio: 'pipe',
       },
     );
@@ -66,9 +62,10 @@ test.describe('Slice 3+4: Service Worker, Precache Manifest, Offline Reload & Si
     await waitForHealth(BASE_URL);
   });
 
-  test.afterAll(() => {
+  test.afterAll(async () => {
     killServerProcess(serverProcess);
     serverProcess = null;
+    await resetTestDb();
   });
 
   test('verifies headers, atomic SW cache.addAll(), NetworkOnly /api/*, offline deep-link reload, and logout 4-store IDB wipe', async ({
@@ -153,17 +150,8 @@ test.describe('Slice 3+4: Service Worker, Precache Manifest, Offline Reload & Si
     );
     expect(hasController).toBe(true);
 
-    // 3. Unlock if APP_PASSCODE is configured so IDB hydrates with bootstrap data
-    const unlockInput = page.getByLabel('passcode');
-    if (await unlockInput.isVisible()) {
-      const passcode = process.env.APP_PASSCODE;
-      if (!passcode) {
-        throw new Error('APP_PASSCODE is required to unlock during E2E test');
-      }
-      await unlockInput.fill(passcode);
-      await page.getByRole('button', { name: 'فتح الجدول' }).click();
-      await expect(unlockInput).toBeHidden({ timeout: 10_000 });
-    }
+    // 3. Register account via AuthGate so IDB hydrates with bootstrap data
+    await registerViaAuthGate(page, { username: 'sw_pwa_user' });
 
     // Complete onboarding if first-run so workspace chrome (.desktop-rail) renders cleanly
     const wizard = page.getByTestId('onboarding-wizard');

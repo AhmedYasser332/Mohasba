@@ -59,6 +59,7 @@ export type DailyLogQueryFilter = (query: any) => any;
  */
 export async function fetchAllDailyLogsKeyset(
   supabase: SupabaseClient,
+  userId: string,
   applyFilters?: DailyLogQueryFilter,
   pageSize: number = DAILY_LOGS_PAGE_SIZE,
 ): Promise<DailyLog[]> {
@@ -70,6 +71,7 @@ export async function fetchAllDailyLogsKeyset(
     let query = supabase
       .from('daily_logs')
       .select('*')
+      .eq('user_id', userId)
       .order('log_date', { ascending: true })
       .order('action_id', { ascending: true })
       .limit(pageSize);

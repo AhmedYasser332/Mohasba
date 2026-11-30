@@ -1,40 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { hashPassword } from '@/server/access/password';
 import { loadTestEnv } from './load-env';
-
-const DEFAULT_APP_SETTINGS = {
-  id: 1,
-  rollover_mode: 'FAJR',
-  iana_timezone: 'Africa/Cairo',
-  city_name: 'Cairo',
-  latitude: 30.0444,
-  longitude: 31.2357,
-  calc_method: 'Egyptian',
-  asr_madhhab: 'Shafi',
-  prayer_offsets: {
-    fajr: 0,
-    sunrise: 0,
-    dhuhr: 0,
-    asr: 0,
-    maghrib: 0,
-    isha: 0,
-  },
-  week_start_day: 6,
-  ntfy_master_enabled: false,
-  quiet_start_hhmm: null,
-  quiet_end_hhmm: null,
-  digest_enabled: true,
-  digest_hhmm: '22:00',
-  backup_reminder_enabled: true,
-  onboarding_completed: false,
-  last_pruned_date: null,
-  show_catchup_banner: true,
-  default_home_view: 'now',
-  default_week_mode: 'standard',
-  enter_key_mode: 'editor',
-  keyboard_shortcuts: {},
-  ntfy_topic_url: null,
-  ntfy_access_token: null,
-} as const;
 
 export function assertSafeTestDatabase(): {
   supabaseUrl: string;
@@ -114,7 +80,7 @@ export async function resetTestDb(): Promise<void> {
   const supabase = createTestAdminClient();
 
   // Delete in strict FK order:
-  // daily_logs -> applied_mutations -> reminder_dispatches -> target_versions -> actions -> periods -> unlock_rate_limits -> audit_logs
+  // daily_logs -> applied_mutations -> reminder_dispatches -> target_versions -> actions -> periods -> unlock_rate_limits -> audit_logs -> app_settings -> users
   await deleteAllRows(supabase, 'daily_logs', 'action_id');
   await deleteAllRows(supabase, 'applied_mutations', 'mutation_id');
   await deleteAllRows(supabase, 'reminder_dispatches', 'id');
@@ -123,14 +89,53 @@ export async function resetTestDb(): Promise<void> {
   await deleteAllRows(supabase, 'periods', 'id');
   await deleteAllRows(supabase, 'unlock_rate_limits', 'ip_hash');
   await deleteAllRows(supabase, 'audit_logs', 'id');
+  await deleteAllRows(supabase, 'app_settings', 'user_id');
+  await deleteAllRows(supabase, 'users', 'id');
 
-  const { error: settingsError } = await supabase
-    .from('app_settings')
-    .upsert(DEFAULT_APP_SETTINGS, { onConflict: 'id' });
+  const { error: sysErr } = await supabase
+    .from('system_state')
+    .upsert({ id: 1, last_pruned_date: null }, { onConflict: 'id' });
 
-  if (settingsError) {
+  if (sysErr) {
+    throw new Error(`Failed resetting system_state: ${sysErr.message}`);
+  }
+}
+
+export async function seedTestUser(
+  username = 'testuser',
+  password = 'password123',
+): Promise<{ id: string; username: string; password: string }> {
+  const supabase = createTestAdminClient();
+  const passwordHash = await hashPassword(password);
+  const { data, error } = await supabase.rpc(
+    'create_user_with_settings_atomic',
+    {
+      p_username: username,
+      p_password_hash: passwordHash,
+    },
+  );
+
+  if (error) {
+    throw new Error(`Failed seeding test user ${username}: ${error.message}`);
+  }
+
+  const result = data as
+    | {
+        outcome?: string;
+        user?: { id?: string; username?: string };
+      }
+    | null
+    | undefined;
+
+  if (result?.outcome !== 'created' || !result.user?.id || !result.user.username) {
     throw new Error(
-      `Failed restoring app_settings defaults: ${settingsError.message}`,
+      `Unexpected outcome seeding test user ${username}: ${JSON.stringify(result)}`,
     );
   }
+
+  return {
+    id: String(result.user.id),
+    username: String(result.user.username),
+    password,
+  };
 }

@@ -5,6 +5,11 @@ import { expect, test } from '@playwright/test';
 import { buildTemplateBundle } from '../../src/domain/templates';
 import { loadTestEnv } from '../helpers/load-env';
 import { resetTestDb } from '../helpers/reset-test-db';
+import {
+  buildE2eServerEnv,
+  registerViaAuthGate,
+  scopedId,
+} from '../helpers/e2e-auth';
 
 loadTestEnv();
 
@@ -59,7 +64,7 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
       [nextBin, 'start', '-H', '127.0.0.1', '-p', String(PORT)],
       {
         cwd: process.cwd(),
-        env: { ...process.env, NODE_ENV: 'production', APP_URL: BASE_URL },
+        env: buildE2eServerEnv(BASE_URL),
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -94,15 +99,10 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
 
-    // Unlock
-    const unlockInput = page.getByLabel('passcode');
-    if (await unlockInput.isVisible()) {
-      const passcode = process.env.APP_PASSCODE;
-      if (!passcode) throw new Error('APP_PASSCODE is required');
-      await unlockInput.fill(passcode);
-      await page.getByRole('button', { name: 'فتح الجدول' }).click();
-      await expect(unlockInput).toBeHidden({ timeout: 10_000 });
-    }
+    // Register account via AuthGate
+    const { userId } = await registerViaAuthGate(page, {
+      username: 'onboard_user',
+    });
 
     // 1. Verify Onboarding Wizard & switching across all 3 levels
     await expect(page.getByTestId('onboarding-wizard')).toBeVisible({ timeout: 10_000 });
@@ -206,7 +206,8 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
 
     // Log 1 day on صلاة الوتر so we can test logged-history delete guard in Settings!
     const witrAction = l1.actions.find((a) => a.title === 'صلاة الوتر')!;
-    const witrRow = page.getByTestId(`now-action-${witrAction.id}`);
+    const witrActionId = scopedId(userId, witrAction.id);
+    const witrRow = page.getByTestId(`now-action-${witrActionId}`);
     await witrRow.getByRole('button', { name: /تسجيل تم للعمل/ }).click();
     await expect(witrRow.getByRole('button', { name: /تسجيل تم للعمل/ })).toHaveClass(
       /active-done/,
@@ -234,7 +235,7 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
     await expect(customActionRow).toHaveCount(0, { timeout: 15_000 });
 
     // 2b. Click Delete on logged action (صلاة الوتر) -> DeleteConfirmDialog opens with proper Arabic singular count & Archive default
-    await page.getByTestId(`action-delete-${witrAction.id}`).click();
+    await page.getByTestId(`action-delete-${witrActionId}`).click();
     await expect(openConfirmDialog).toBeVisible({ timeout: 10_000 });
     await expect(openConfirmDialog).toContainText('سجل تاريخي واحد');
     await expect(
@@ -249,16 +250,16 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
     // Choose Archive Instead -> safely archived!
     await openConfirmDialog.getByTestId('delete-confirm-archive-btn').click();
     await expect(openConfirmDialog).toHaveCount(0);
-    await expect(page.getByTestId(`action-delete-${witrAction.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`action-delete-${witrActionId}`)).toHaveCount(0);
 
     // Show archived -> click Delete -> confirm Force Delete permanently!
     await actionsSection.getByRole('button', { name: /عرض المؤرشف/ }).click();
-    await expect(page.getByTestId(`action-delete-${witrAction.id}`)).toBeVisible();
-    await page.getByTestId(`action-delete-${witrAction.id}`).click();
+    await expect(page.getByTestId(`action-delete-${witrActionId}`)).toBeVisible();
+    await page.getByTestId(`action-delete-${witrActionId}`).click();
     await expect(openConfirmDialog).toBeVisible();
     await openConfirmDialog.getByTestId('delete-confirm-force-btn').click();
     await expect(openConfirmDialog).toHaveCount(0);
-    await expect(page.getByTestId(`action-delete-${witrAction.id}`)).toHaveCount(0, {
+    await expect(page.getByTestId(`action-delete-${witrActionId}`)).toHaveCount(0, {
       timeout: 15_000,
     });
 
@@ -284,12 +285,13 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
 
     // 2d. Delete period with unlogged actions (وظائف الجمعة) -> HAS_CHILDREN confirm -> force delete
     const fridayPeriod = l1.periods.find((p) => p.title === 'وظائف الجمعة')!;
-    await page.getByTestId(`period-delete-${fridayPeriod.id}`).click();
+    const fridayPeriodId = scopedId(userId, fridayPeriod.id);
+    await page.getByTestId(`period-delete-${fridayPeriodId}`).click();
     await expect(openConfirmDialog).toBeVisible({ timeout: 10_000 });
     await expect(openConfirmDialog).toContainText('7 أعمال');
     await openConfirmDialog.getByTestId('delete-confirm-force-btn').click();
     await expect(openConfirmDialog).toHaveCount(0);
-    await expect(page.getByTestId(`period-row-${fridayPeriod.id}`)).toHaveCount(0, {
+    await expect(page.getByTestId(`period-row-${fridayPeriodId}`)).toHaveCount(0, {
       timeout: 15_000,
     });
 

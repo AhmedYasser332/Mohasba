@@ -4,9 +4,9 @@ import { POST as initPost } from '@/app/api/bootstrap/init/route';
 import { GET as exportGet } from '@/app/api/export/route';
 import { POST as importPost } from '@/app/api/import/route';
 import { POST as periodsPost } from '@/app/api/periods/route';
+import { PATCH as settingsPatch } from '@/app/api/settings/route';
 import { POST as targetVersionsPost } from '@/app/api/target-versions/route';
 import { PATCH as targetVersionPatch } from '@/app/api/target-versions/[id]/route';
-import { POST as unlockPost } from '@/app/api/unlock/route';
 import {
   addDaysIso,
   getIsoDayOfWeek,
@@ -18,7 +18,14 @@ import {
   STARTER_PACK_ACTION_IDS,
   STARTER_PACK_TARGET_IDS,
 } from '@/domain/starter-pack';
-import type { Action, DailyLog, ExportSnapshot, Period, TargetVersion } from '@/domain/types';
+import type {
+  Action,
+  DailyLog,
+  ExportSnapshot,
+  Period,
+  TargetVersion,
+} from '@/domain/types';
+import { deriveUserScopedUuid, scopeBundleForUser } from '@/domain/uuid-scope';
 import {
   normalizeActionRow,
   normalizeAppSettingsRow,
@@ -27,12 +34,12 @@ import {
 } from '@/server/db/normalizers';
 import { fetchAllDailyLogsKeyset } from '@/server/db/pagination';
 import {
-  extractCookiePair,
-  makeGetRequest,
-  makeJsonRequest,
+  configureMultiUserTestEnv,
+  makeAuthedGetRequest,
+  makeAuthedJsonRequest,
+  registerTestUser,
   restoreEnv,
   snapshotEnv,
-  TEST_ORIGIN,
   type EnvSnapshot,
 } from '../helpers/api-test-client';
 import { createTestAdminClient, resetTestDb } from '../helpers/reset-test-db';
@@ -40,29 +47,26 @@ import { createTestAdminClient, resetTestDb } from '../helpers/reset-test-db';
 describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity Restore Drill', () => {
   const admin = createTestAdminClient();
   let envSnap: EnvSnapshot;
+  let userId = '';
   let sessionCookie = '';
 
-  const SECRET_PASSCODE = 'stage8-secret-passcode-999';
+  const SECRET_PASSWORD = 'stage8-secret-password-999';
   const SECRET_CRON = 'stage8-super-secret-cron-token-999';
   const SECRET_NTFY = 'https://ntfy.sh/stage8-super-secret-topic-999';
 
+  const scopedId = (canonical: string) =>
+    deriveUserScopedUuid(userId, canonical);
+
   beforeAll(async () => {
     envSnap = snapshotEnv();
-    const env = process.env as Record<string, string | undefined>;
-    env.NODE_ENV = 'test';
-    env.APP_URL = TEST_ORIGIN;
-    env.APP_PASSCODE = SECRET_PASSCODE;
-    env.CRON_SECRET = SECRET_CRON;
-    env.NTFY_TOPIC_URL = SECRET_NTFY;
-    delete env.ALLOW_UNAUTHENTICATED;
+    configureMultiUserTestEnv();
+    process.env.CRON_SECRET = SECRET_CRON;
 
     await resetTestDb();
 
-    const unlockRes = await unlockPost(
-      makeJsonRequest('/api/unlock', 'POST', { passcode: SECRET_PASSCODE }),
-    );
-    expect(unlockRes.status).toBe(200);
-    sessionCookie = extractCookiePair(unlockRes.headers.get('set-cookie'));
+    const auth = await registerTestUser('stage8_user', SECRET_PASSWORD);
+    userId = auth.user.id;
+    sessionCookie = auth.cookie;
   });
 
   afterAll(async () => {
@@ -73,45 +77,46 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
   it('exports 1,260 rich daily_logs + custom period/action + upgraded target, wipes mohasba-test, restores via chunked import with 100% parity', async () => {
     // 1. Initialize Starter Pack active since 2026-07-01 so >120d history is valid
     const initRes = await initPost(
-      makeJsonRequest(
-        '/api/bootstrap/init',
-        'POST',
-        {
-          mode: 'starter_pack',
-          active_from: '2026-07-01',
-        },
-        { cookie: sessionCookie },
-      ),
+      makeAuthedJsonRequest('/api/bootstrap/init', 'POST', sessionCookie, {
+        mode: 'starter_pack',
+        active_from: '2026-07-01',
+      }),
     );
     expect(initRes.status).toBe(200);
 
+    // Save DB ntfy URL so we verify it is never leaked in export
+    const ntfyRes = await settingsPatch(
+      makeAuthedJsonRequest('/api/settings', 'PATCH', sessionCookie, {
+        ntfy_topic_url: SECRET_NTFY,
+      }),
+    );
+    expect(ntfyRes.status).toBe(200);
+
+    const quranWirdId = scopedId(STARTER_PACK_ACTION_IDS.QURAN_WIRD);
+    const quranV1Id = scopedId(STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1);
+
     // Align Quran Wird v1 effective_from to 2026-08-01 ("10 صفحات" on 2026-08-01)
     const patchTvRes = await targetVersionPatch(
-      makeJsonRequest(
-        `/api/target-versions/${STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1}`,
+      makeAuthedJsonRequest(
+        `/api/target-versions/${quranV1Id}`,
         'PATCH',
+        sessionCookie,
         { effective_from: '2026-08-01' },
-        { cookie: sessionCookie },
       ),
-      { params: Promise.resolve({ id: STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1 }) },
+      { params: Promise.resolve({ id: quranV1Id }) },
     );
     expect(patchTvRes.status).toBe(200);
 
     // Upgrade Quran Wird target: "20 صفحة" on 2026-11-01
     const upgradeTvRes = await targetVersionsPost(
-      makeJsonRequest(
-        '/api/target-versions',
-        'POST',
-        {
-          action_id: STARTER_PACK_ACTION_IDS.QURAN_WIRD,
-          effective_from: '2026-11-01',
-          target_label: '20 صفحة',
-          target_value: 20,
-          target_unit: 'صفحة',
-          direction: 'level_up',
-        },
-        { cookie: sessionCookie },
-      ),
+      makeAuthedJsonRequest('/api/target-versions', 'POST', sessionCookie, {
+        action_id: quranWirdId,
+        effective_from: '2026-11-01',
+        target_label: '20 صفحة',
+        target_value: 20,
+        target_unit: 'صفحة',
+        direction: 'level_up',
+      }),
     );
     expect(upgradeTvRes.status).toBe(201);
     const upgradeTvBody = (await upgradeTvRes.json()) as {
@@ -121,19 +126,14 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
 
     // 2. Add 1 custom DAILY_GROUP period + 1 custom action
     const customPeriodRes = await periodsPost(
-      makeJsonRequest(
-        '/api/periods',
-        'POST',
-        {
-          title: 'مراجعة العلم الشرعي',
-          side: 'DAILY_GROUP',
-          sort_order: 105,
-          ntfy_enabled: false,
-          ntfy_mode: null,
-          active_from: '2026-07-01',
-        },
-        { cookie: sessionCookie },
-      ),
+      makeAuthedJsonRequest('/api/periods', 'POST', sessionCookie, {
+        title: 'مراجعة العلم الشرعي',
+        side: 'DAILY_GROUP',
+        sort_order: 105,
+        ntfy_enabled: false,
+        ntfy_mode: null,
+        active_from: '2026-07-01',
+      }),
     );
     expect(customPeriodRes.status).toBe(201);
     const customPeriod = (
@@ -141,23 +141,18 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
     ).period;
 
     const customActionRes = await actionsPost(
-      makeJsonRequest(
-        '/api/actions',
-        'POST',
-        {
-          period_id: customPeriod.id,
-          title: 'مذاكرة الفقه 30 دقيقة',
-          sort_order: 1,
-          is_mosque_action: false,
-          is_qadaa_eligible: true,
-          supports_percentage: true,
-          include_in_normal_day_preset: true,
-          analytics_role: 'standard',
-          default_disabled_days: [],
-          active_from: '2026-07-01',
-        },
-        { cookie: sessionCookie },
-      ),
+      makeAuthedJsonRequest('/api/actions', 'POST', sessionCookie, {
+        period_id: customPeriod.id,
+        title: 'مذاكرة الفقه 30 دقيقة',
+        sort_order: 1,
+        is_mosque_action: false,
+        is_qadaa_eligible: true,
+        supports_percentage: true,
+        include_in_normal_day_preset: true,
+        analytics_role: 'standard',
+        default_disabled_days: [],
+        active_from: '2026-07-01',
+      }),
     );
     expect(customActionRes.status).toBe(201);
     const customAction = (
@@ -168,11 +163,14 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
     const { data: settingsRow } = await admin
       .from('app_settings')
       .select('*')
-      .eq('id', 1)
+      .eq('user_id', userId)
       .single();
     const todayIslamic = resolveIslamicDate(Date.now(), settingsRow);
 
-    const starterBundle = buildStarterPack('2026-07-01');
+    const starterBundle = scopeBundleForUser(
+      buildStarterPack('2026-07-01'),
+      userId,
+    );
     const poolActions: Action[] = [
       ...starterBundle.actions.slice(0, 9),
       customAction,
@@ -202,7 +200,6 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
           note = `قضاء قديم يوم ${logDate}`;
           noteUpdatedAt = baseUpdatedAt;
         } else if (dayOffset % 15 === 0 && idx === 2) {
-          // idx === 2 is FAJR_SUNNAH (is_qadaa_eligible: true)
           status = 'QADAA_DONE';
           qadaaResolvedAt = baseUpdatedAt;
           note = `تم القضاء في ${logDate}`;
@@ -220,6 +217,7 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
         }
 
         seedRows.push({
+          user_id: userId,
           action_id: actionId,
           log_date: logDate,
           availability_override: availabilityOverride,
@@ -236,9 +234,6 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
       }
     }
 
-    // Replace 12 entries in seedRows with explicit QURAN_WIRD rows (6 >90d open Qadaa referencing V1 "10 صفحات", 6 recent referencing V2 "20 صفحة")
-    // while keeping total row count strictly equal to 1,260!
-    // Wait: QURAN_WIRD is not in starterBundle.actions.slice(0, 9), so replacing action_id for 12 rows (at distinct dayOffsets) keeps primary key unique & total = 1,260!
     const quranOldDates = [95, 96, 97, 98, 99, 100].map((d) =>
       addDaysIso(todayIslamic, -d),
     );
@@ -255,13 +250,14 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
         quranOldDates.includes(String(row.log_date))
       ) {
         seedRows[i] = {
-          action_id: STARTER_PACK_ACTION_IDS.QURAN_WIRD,
+          user_id: userId,
+          action_id: quranWirdId,
           log_date: row.log_date,
           availability_override: null,
           status: 'MISSED',
           percent_value: null,
           qadaa_resolved_at: null,
-          target_version_id: STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1,
+          target_version_id: quranV1Id,
           note: `ورد قديم 10 صفحات (${String(row.log_date)})`,
           note_updated_at: baseUpdatedAt,
           row_version: 1,
@@ -274,7 +270,8 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
         quranNewDates.includes(String(row.log_date))
       ) {
         seedRows[i] = {
-          action_id: STARTER_PACK_ACTION_IDS.QURAN_WIRD,
+          user_id: userId,
+          action_id: quranWirdId,
           log_date: row.log_date,
           availability_override: null,
           status: newReplaced % 2 === 0 ? 'PERCENT' : 'DONE',
@@ -303,14 +300,14 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
 
     // 4. Live GET /api/export -> assert counts.daily_logs === 1260 and zero secrets
     const exportRes = await exportGet(
-      makeGetRequest('/api/export', { cookie: sessionCookie }),
+      makeAuthedGetRequest('/api/export', sessionCookie),
     );
     expect(exportRes.status).toBe(200);
     const exportText = await exportRes.text();
 
     expect(exportText).not.toContain(process.env.SUPABASE_SERVICE_ROLE_KEY!);
     expect(exportText).not.toContain(SECRET_CRON);
-    expect(exportText).not.toContain(SECRET_PASSCODE);
+    expect(exportText).not.toContain(SECRET_PASSWORD);
     expect(exportText).not.toContain(SECRET_NTFY);
 
     const snapshot = JSON.parse(exportText) as ExportSnapshot;
@@ -341,37 +338,33 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
     expect(tvCount.count).toBe(0);
     expect(dlCount.count).toBe(0);
 
-    // 6. Replay full snapshot via chunked POST /api/import (<= 200 logs/chunk)
+    // Re-register fresh user on wiped DB and replay full snapshot via chunked POST /api/import (<= 200 logs/chunk)
+    const restoredAuth = await registerTestUser('stage8_user', SECRET_PASSWORD);
+
     const metaChunkRes = await importPost(
-      makeJsonRequest(
-        '/api/import',
-        'POST',
-        {
-          schema_version: 1,
-          settings: snapshot.settings,
-          periods: snapshot.periods,
-          actions: snapshot.actions,
-          target_versions: snapshot.target_versions,
-          daily_logs: [],
-        },
-        { cookie: sessionCookie },
-      ),
+      makeAuthedJsonRequest('/api/import', 'POST', restoredAuth.cookie, {
+        schema_version: 1,
+        settings: snapshot.settings,
+        periods: snapshot.periods,
+        actions: snapshot.actions,
+        target_versions: snapshot.target_versions,
+        daily_logs: [],
+      }),
     );
     expect(metaChunkRes.status).toBe(200);
+    const metaBody = (await metaChunkRes.json()) as {
+      remap_mode: 'none' | 'deterministic_user_scope';
+    };
 
     for (let i = 0; i < snapshot.daily_logs.length; i += 200) {
       const chunkLogs = snapshot.daily_logs.slice(i, i + 200);
       expect(chunkLogs.length).toBeLessThanOrEqual(200);
       const chunkRes = await importPost(
-        makeJsonRequest(
-          '/api/import',
-          'POST',
-          {
-            schema_version: 1,
-            daily_logs: chunkLogs,
-          },
-          { cookie: sessionCookie },
-        ),
+        makeAuthedJsonRequest('/api/import', 'POST', restoredAuth.cookie, {
+          schema_version: 1,
+          remap_mode: metaBody.remap_mode,
+          daily_logs: chunkLogs,
+        }),
       );
       expect(chunkRes.status).toBe(200);
     }
@@ -384,23 +377,30 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
       restoredTvsRes,
       restoredLogs,
     ] = await Promise.all([
-      admin.from('app_settings').select('*').eq('id', 1).single(),
+      admin
+        .from('app_settings')
+        .select('*')
+        .eq('user_id', restoredAuth.user.id)
+        .single(),
       admin
         .from('periods')
         .select('*')
+        .eq('user_id', restoredAuth.user.id)
         .order('sort_order', { ascending: true })
         .order('id', { ascending: true }),
       admin
         .from('actions')
         .select('*')
+        .eq('user_id', restoredAuth.user.id)
         .order('sort_order', { ascending: true })
         .order('id', { ascending: true }),
       admin
         .from('target_versions')
         .select('*')
+        .eq('user_id', restoredAuth.user.id)
         .order('effective_from', { ascending: true })
         .order('id', { ascending: true }),
-      fetchAllDailyLogsKeyset(admin),
+      fetchAllDailyLogsKeyset(admin, restoredAuth.user.id),
     ]);
 
     expect(restoredSettingsRes.error).toBeNull();
@@ -505,8 +505,8 @@ describe('Stage 8: >1,250-Row Full JSON Export -> Wipe -> Chunked Import Parity 
     expect(
       restoredOpenQadaa.filter(
         (q) =>
-          q.action.id === STARTER_PACK_ACTION_IDS.QURAN_WIRD &&
-          q.targetVersion?.id === STARTER_PACK_TARGET_IDS.QURAN_WIRD_V1 &&
+          q.action.id === quranWirdId &&
+          q.targetVersion?.id === quranV1Id &&
           q.targetLabel === '10 صفحات' &&
           q.ageDays > 90,
       ),

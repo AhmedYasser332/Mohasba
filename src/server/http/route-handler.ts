@@ -1,5 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { guardAppRequest } from '../access/guard';
+import {
+  guardAppRequest,
+  type AuthenticatedUser,
+} from '../access/guard';
 import { loadRuntimeConfig, type RuntimeConfig } from '../config';
 import { createServerSupabaseClient } from '../db/supabase';
 import { ServiceError } from '../errors';
@@ -11,6 +14,11 @@ export interface RouteContext {
   requestId: string;
   config: RuntimeConfig;
   supabase: SupabaseClient;
+  user: AuthenticatedUser | null;
+}
+
+export interface AuthedRouteContext extends RouteContext {
+  user: AuthenticatedUser;
 }
 
 function computeMergedIntervalMs(
@@ -116,7 +124,14 @@ export async function handleAppRoute(
     return res;
   }
 
-  const guard = await guardAppRequest(req, config, requestId, {
+  const dbIntervals: Array<{ startMs: number; endMs: number }> = [];
+  const supabase = createServerSupabaseClient(config, {
+    onFetchTiming: (ev) => {
+      dbIntervals.push({ startMs: ev.startMs, endMs: ev.endMs });
+    },
+  });
+
+  const guard = await guardAppRequest(req, config, supabase, requestId, {
     requireAuth: options.requireAuth,
     requireCsrf: options.requireCsrf,
     requireJsonContentType: options.requireJsonContentType,
@@ -124,6 +139,8 @@ export async function handleAppRoute(
 
   if (!guard.ok) {
     const totalMs = performance.now() - startMs;
+    const dbMs = computeMergedIntervalMs(dbIntervals);
+    const dbCalls = dbIntervals.length;
     const guardCode =
       guard.response.status === 401
         ? 'AUTH_REQUIRED'
@@ -140,25 +157,26 @@ export async function handleAppRoute(
       method: req.method,
       status: guard.response.status,
       ms: totalMs,
+      dbMs,
+      dbCalls,
       code: guardCode,
     });
     return attachTimingHeaders(guard.response, {
       totalMs,
-      dbMs: 0,
-      dbCalls: 0,
+      dbMs,
+      dbCalls,
       requestId,
     });
   }
 
-  const dbIntervals: Array<{ startMs: number; endMs: number }> = [];
-  const supabase = createServerSupabaseClient(config, {
-    onFetchTiming: (ev) => {
-      dbIntervals.push({ startMs: ev.startMs, endMs: ev.endMs });
-    },
-  });
-
   try {
-    const response = await handler({ req, requestId, config, supabase });
+    const response = await handler({
+      req,
+      requestId,
+      config,
+      supabase,
+      user: guard.user,
+    });
     const totalMs = performance.now() - startMs;
     const dbMs = computeMergedIntervalMs(dbIntervals);
     const dbCalls = dbIntervals.length;
@@ -211,6 +229,7 @@ export async function handleAppRoute(
     }
 
     await writeAuditLog(supabase, {
+      user_id: guard.user?.id ?? null,
       level: 'ERROR',
       category: 'SYSTEM',
       event_name: 'unhandled_route_error',
@@ -248,4 +267,37 @@ export async function handleAppRoute(
     });
     return res;
   }
+}
+
+/**
+ * Compile-time guarantee for authenticated workspace routes:
+ * always enforces `requireAuth: true` and provides a non-null `ctx.user`.
+ */
+export async function handleAuthedAppRoute(
+  req: Request,
+  options: {
+    route: string;
+    requireCsrf?: boolean;
+    requireJsonContentType?: boolean;
+  },
+  handler: (ctx: AuthedRouteContext) => Promise<Response>,
+): Promise<Response> {
+  return handleAppRoute(
+    req,
+    {
+      ...options,
+      requireAuth: true,
+    },
+    async (ctx) => {
+      if (!ctx.user) {
+        return jsonError({
+          status: 401,
+          code: 'AUTH_REQUIRED',
+          message: 'Authentication is required.',
+          requestId: ctx.requestId,
+        });
+      }
+      return handler({ ...ctx, user: ctx.user });
+    },
+  );
 }

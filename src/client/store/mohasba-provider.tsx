@@ -28,6 +28,7 @@ import {
   type Action,
   type ActiveWindowResolution,
   type AppSettings,
+  type AuthUser,
   type CatchUpItem,
   type DailyLog,
   type NtfySource,
@@ -37,11 +38,7 @@ import {
   type TemplateLevelId,
   makeCellKey,
 } from '@/domain';
-import {
-  wipeAllLocalData,
-  type LocalDailyLog,
-  type OutboxItem,
-} from '../db/idb';
+import type { LocalDailyLog, OutboxItem } from '../db/idb';
 import {
   applyWaitingServiceWorker,
   isIosNonStandalone,
@@ -63,6 +60,7 @@ import {
   type UndoResult,
 } from '../sync/outbox-engine';
 import {
+  clearDebugEvents,
   parseServerTimingHeader,
   recordDebugEvent,
 } from '../observability/debug-log';
@@ -106,6 +104,7 @@ export interface CrudResponse<T = unknown> {
   errorCode?: string;
   errorMessage?: string;
   errorDetails?: Record<string, unknown>;
+  retryAfterSec?: number;
   drainResult?: DrainBeforeCrudResult;
 }
 
@@ -130,6 +129,7 @@ export interface MergeTemplatePayload {
 export interface MohasbaContextValue {
   hydrated: boolean;
   authStatus: AuthStatus;
+  currentUser: AuthUser | null;
   isOnline: boolean;
   isSyncing: boolean;
   ntfyConfigured: boolean;
@@ -185,7 +185,19 @@ export interface MohasbaContextValue {
   }>;
   buildOfflineExport: () => Promise<OfflineEmergencyExport>;
   drainBeforeCrud: () => Promise<DrainBeforeCrudResult>;
-  unlockWithPasscode: (passcode: string) => Promise<CrudResponse>;
+  login: (
+    username: string,
+    password: string,
+  ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  register: (
+    username: string,
+    password: string,
+    inviteCode: string,
+  ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   initOnboarding: (
     modeOrPayload: 'starter_pack' | 'blank' | InitOnboardingPayload,
     activeFrom?: string,
@@ -195,7 +207,7 @@ export interface MohasbaContextValue {
   updateSettings: (patch: Record<string, unknown>) => Promise<CrudResponse>;
   testNtfy: () => Promise<CrudResponse>;
   revealNtfyTopicUrl: () => Promise<
-    CrudResponse<{ url: string; source: 'db' | 'env' }>
+    CrudResponse<{ url: string; source: 'db' }>
   >;
   createPeriod: (input: Record<string, unknown>) => Promise<CrudResponse>;
   updatePeriod: (
@@ -258,6 +270,31 @@ async function parseApiError(res: Response): Promise<{
   }
 }
 
+function clearUiLocalStorageKeys(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('mohasba.ui.')) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function parseRetryAfterHeader(res: Response): number | undefined {
+  const raw = res.headers.get('retry-after');
+  if (!raw) return undefined;
+  const sec = Number(raw);
+  return Number.isFinite(sec) && sec > 0 ? Math.ceil(sec) : undefined;
+}
+
 export function MohasbaProvider({
   children,
   dbName,
@@ -269,6 +306,7 @@ export function MohasbaProvider({
 
   const [hydrated, setHydrated] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus>('checking');
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [isOnline, setIsOnline] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   const [ntfyConfigured, setNtfyConfigured] = useState(false);
@@ -314,6 +352,7 @@ export function MohasbaProvider({
     const state = await engine.readHydrationState();
     if (!mountedRef.current) return state;
 
+    setCurrentUser(state.currentUser);
     setSettings(state.settings);
     setPeriods(state.periods);
     setActions(state.actions);
@@ -326,6 +365,26 @@ export function MohasbaProvider({
     setHydrated(true);
     return state;
   }, [engine]);
+
+  const resetClientSessionState = useCallback(() => {
+    if (!mountedRef.current) return;
+    setCurrentUser(null);
+    setSettings(null);
+    setPeriods([]);
+    setActions([]);
+    setTargetVersions([]);
+    setLogs([]);
+    setOutbox([]);
+    setLastSyncedAt(null);
+    setConsecutiveFailures(0);
+    setHasAuthError(false);
+    lastUndoTargetRef.current = null;
+    setActiveUndoToast(null);
+    setNtfyConfigured(false);
+    setNtfySource('none');
+    setNtfyTopicHint(null);
+    setNtfyHasToken(false);
+  }, []);
 
   const flushOutbox = useCallback(async (): Promise<FlushResult> => {
     if (flushInFlightRef.current) {
@@ -362,6 +421,9 @@ export function MohasbaProvider({
 
         if (res.reason === 'auth_required') {
           setAuthStatus('locked');
+          break;
+        }
+        if (res.reason === 'user_mismatch') {
           break;
         }
         if (res.reason === 'offline') {
@@ -487,6 +549,7 @@ export function MohasbaProvider({
 
           if (response.status === 401) {
             await response.body?.cancel().catch(() => {});
+            await engine.markAuthRequired('AUTH_REQUIRED');
             recordDebugEvent({
               level: 'warn',
               kind: 'api',
@@ -497,6 +560,7 @@ export function MohasbaProvider({
               reqId,
             });
             setAuthStatus('locked');
+            await syncStateFromIdb();
             return false;
           }
           if (response.status === 503) {
@@ -529,35 +593,92 @@ export function MohasbaProvider({
             return false;
           }
 
-          const payload = (await response.json()) as BootstrapPayload;
+          let effectivePayload = (await response.json()) as BootstrapPayload;
+          let effectiveIsDelta = useDelta;
           if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
             return false;
           }
 
+          // Hard User-Switch Gate: if local IDB holds another account (or legacy unattributed data),
+          // wipe atomically before merging and re-fetch full non-delta payload inside this same task.
+          const hasLegacyUnattributedCache =
+            state.currentUser === null &&
+            (state.settings !== null ||
+              state.logs.length > 0 ||
+              state.outbox.length > 0);
+          const isDifferentUser =
+            state.currentUser !== null &&
+            state.currentUser.id !== effectivePayload.user.id;
+
+          if (isDifferentUser || hasLegacyUnattributedCache) {
+            lastUndoTargetRef.current = null;
+            if (mountedRef.current) {
+              setActiveUndoToast(null);
+            }
+            clearDebugEvents();
+            clearUiLocalStorageKeys();
+            await engine.wipeForAccountSwitch({
+              nextUser: effectivePayload.user,
+              reason: isDifferentUser ? 'user_switched' : 'login',
+            });
+            if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
+              return false;
+            }
+            if (effectiveIsDelta) {
+              const fullRes = await fetch('/api/bootstrap', {
+                method: 'GET',
+                credentials: 'same-origin',
+                signal: controller.signal,
+              });
+              if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
+                return false;
+              }
+              if (fullRes.status === 401) {
+                await fullRes.body?.cancel().catch(() => {});
+                await engine.markAuthRequired('AUTH_REQUIRED');
+                setAuthStatus('locked');
+                return false;
+              }
+              if (!fullRes.ok) {
+                await fullRes.body?.cancel().catch(() => {});
+                return false;
+              }
+              effectivePayload = (await fullRes.json()) as BootstrapPayload;
+              effectiveIsDelta = false;
+              if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
+                return false;
+              }
+            }
+          }
+
           const idbStart = performance.now();
-          await engine.mergeBootstrapIntoIdb(payload, { isDelta: useDelta });
+          await engine.mergeBootstrapIntoIdb(effectivePayload, {
+            isDelta: effectiveIsDelta,
+          });
           const idbMs = performance.now() - idbStart;
           recordDebugEvent({
             level: netMs > 1800 ? 'warn' : 'info',
             kind: 'api',
-            name: useDelta ? 'GET /api/bootstrap?since' : 'GET /api/bootstrap',
+            name: effectiveIsDelta ? 'GET /api/bootstrap?since' : 'GET /api/bootstrap',
             status: response.status,
             netMs,
             idbMs,
             ...timing,
             reqId,
-            detail: `logs=${payload.daily_logs.length} actions=${payload.actions.length}`,
+            detail: `logs=${effectivePayload.daily_logs.length} actions=${effectivePayload.actions.length}`,
           });
           if (epoch !== sessionEpochRef.current) {
             return false;
           }
           if (mountedRef.current) {
-            setNtfyConfigured(Boolean(payload.ntfy_configured));
+            setCurrentUser(effectivePayload.user);
+            setNtfyConfigured(Boolean(effectivePayload.ntfy_configured));
             setNtfySource(
-              payload.ntfy_source ?? (payload.ntfy_configured ? 'env' : 'none'),
+              effectivePayload.ntfy_source ??
+                (effectivePayload.ntfy_configured ? 'db' : 'none'),
             );
-            setNtfyTopicHint(payload.ntfy_topic_hint ?? null);
-            setNtfyHasToken(Boolean(payload.ntfy_has_token));
+            setNtfyTopicHint(effectivePayload.ntfy_topic_hint ?? null);
+            setNtfyHasToken(Boolean(effectivePayload.ntfy_has_token));
             setAuthStatus('unlocked');
             setNowMs(Date.now());
           }
@@ -613,22 +734,57 @@ export function MohasbaProvider({
     });
 
     const boot = async () => {
-      await syncStateFromIdb();
+      const initialState = await syncStateFromIdb();
+      const onlineNow =
+        typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
       if (mountedRef.current) {
-        if (typeof navigator !== 'undefined') {
-          setIsOnline(navigator.onLine !== false);
-        }
+        setIsOnline(onlineNow);
         setIsIosA2hsPromptVisible(isIosNonStandalone());
       }
+
+      // Offline-logout resurrection guard: finish clearing server cookie before ever touching /api/bootstrap
+      if (initialState.pendingLogout) {
+        if (onlineNow) {
+          try {
+            const logoutRes = await fetch('/api/logout', {
+              method: 'POST',
+              credentials: 'same-origin',
+            });
+            if (logoutRes.ok || logoutRes.status === 401) {
+              await engine.setPendingLogout(false);
+            }
+          } catch {
+            // Keep pending_logout=true until next online boot
+          }
+        }
+        if (mountedRef.current) {
+          setAuthStatus('locked');
+        }
+        return;
+      }
+
       await engine.promoteExpiredHolds();
 
       const ok = await refreshBootstrap();
       if (ok) {
-        await flushOutbox();
+        const flushRes = await flushOutbox();
+        if (flushRes.reason === 'user_mismatch') {
+          await refreshBootstrap({ full: true });
+        }
       } else if (mountedRef.current) {
-        // Offline or lie-fi network failure: never leave user stuck on 'checking'
-        // (locked / setup_incomplete states are already set explicitly on 401/503)
-        setAuthStatus((prev) => (prev === 'checking' ? 'unlocked' : prev));
+        // Offline / lie-fi: unlock ONLY when a valid, non-revoked cached user snapshot exists locally.
+        const canUnlockOffline =
+          !initialState.hasAuthError &&
+          !initialState.pendingLogout &&
+          initialState.currentUser !== null &&
+          initialState.settings !== null;
+        setAuthStatus((prev) =>
+          prev === 'checking'
+            ? canUnlockOffline
+              ? 'unlocked'
+              : 'locked'
+            : prev,
+        );
       }
     };
     void boot();
@@ -636,10 +792,31 @@ export function MohasbaProvider({
     const handleOnline = () => {
       setIsOnline(true);
       void (async () => {
+        const state = await engine.readHydrationState();
+        if (state.pendingLogout) {
+          try {
+            const res = await fetch('/api/logout', {
+              method: 'POST',
+              credentials: 'same-origin',
+            });
+            if (res.ok || res.status === 401) {
+              await engine.setPendingLogout(false);
+            }
+          } catch {
+            // keep pendingLogout
+          }
+          if (mountedRef.current) {
+            setAuthStatus('locked');
+          }
+          return;
+        }
         await engine.promoteExpiredHolds();
         const ok = await refreshBootstrap();
         if (ok) {
-          await flushOutbox();
+          const flushRes = await flushOutbox();
+          if (flushRes.reason === 'user_mismatch') {
+            await refreshBootstrap({ full: true });
+          }
         }
       })();
     };
@@ -650,8 +827,13 @@ export function MohasbaProvider({
       if (document.visibilityState === 'visible') {
         setNowMs(Date.now());
         void (async () => {
+          if (authStatusRef.current !== 'unlocked') return;
           await engine.promoteExpiredHolds();
           const flushRes = await flushOutbox();
+          if (flushRes.reason === 'user_mismatch') {
+            await refreshBootstrap({ full: true });
+            return;
+          }
           if (
             authStatusRef.current === 'unlocked' &&
             !inFlightBootstrapRef.current &&
@@ -674,8 +856,29 @@ export function MohasbaProvider({
         ? new BroadcastChannel(SYNC_BROADCAST_CHANNEL)
         : null;
     const handleBroadcast = (ev: MessageEvent<SyncBroadcastMessage>) => {
-      if (ev.data?.type === 'idb_updated') {
+      if (!ev.data || ev.data.senderId === engine.senderId) {
+        return;
+      }
+      if (ev.data.type === 'idb_updated') {
         void syncStateFromIdb();
+      } else if (ev.data.type === 'auth_changed') {
+        sessionEpochRef.current += 1;
+        bootstrapAbortRef.current?.abort();
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        if (ev.data.reason === 'logout') {
+          resetClientSessionState();
+          if (mountedRef.current) {
+            setAuthStatus('locked');
+          }
+        } else {
+          if (ev.data.reason === 'user_switched') {
+            resetClientSessionState();
+          }
+          void refreshBootstrap({ full: true });
+        }
       }
     };
     bc?.addEventListener('message', handleBroadcast);
@@ -703,7 +906,7 @@ export function MohasbaProvider({
       bc?.close();
       swHandle?.dispose();
     };
-  }, [engine, flushOutbox, refreshBootstrap, syncStateFromIdb]);
+  }, [engine, flushOutbox, refreshBootstrap, resetClientSessionState, syncStateFromIdb]);
 
   useEffect(() => {
     const engineToDispose = engine;
@@ -797,13 +1000,17 @@ export function MohasbaProvider({
           setActiveUndoToast(target);
         }
         if (holdMs <= 0) {
-          void flushOutbox();
+          void flushOutbox().then((flushRes) => {
+            if (flushRes.reason === 'user_mismatch') {
+              void refreshBootstrap({ full: true });
+            }
+          });
         }
       }
 
       return res;
     },
-    [actions, engine, flushOutbox, periods, settings, syncStateFromIdb, targetVersions],
+    [actions, engine, flushOutbox, periods, refreshBootstrap, settings, syncStateFromIdb, targetVersions],
   );
 
   const logCellTap = useCallback(
@@ -1023,7 +1230,11 @@ export function MohasbaProvider({
 
   const fetchLogsRange = useCallback(
     async (from: string, to: string): Promise<DailyLog[]> => {
+      const epoch = sessionEpochRef.current;
       const rows = await engine.fetchAndCacheLogsRange(from, to);
+      if (epoch !== sessionEpochRef.current) {
+        return [];
+      }
       await syncStateFromIdb();
       return rows;
     },
@@ -1072,9 +1283,11 @@ export function MohasbaProvider({
     setActiveUndoToast(null);
     if (res.reason === 'auth_required') {
       setAuthStatus('locked');
+    } else if (res.reason === 'user_mismatch') {
+      void refreshBootstrap({ full: true });
     }
     return res;
-  }, [engine, syncStateFromIdb]);
+  }, [engine, refreshBootstrap, syncStateFromIdb]);
 
   const executeOnlineCrud = useCallback(
     async <T = unknown>(
@@ -1090,14 +1303,18 @@ export function MohasbaProvider({
             ok: false,
             errorCode:
               drainResult.reason === 'auth_required'
-                ? 'UNLOCK_REQUIRED'
-                : 'DRAIN_BLOCKED',
+                ? 'AUTH_REQUIRED'
+                : drainResult.reason === 'user_mismatch'
+                  ? 'USER_MISMATCH'
+                  : 'DRAIN_BLOCKED',
             errorMessage:
               drainResult.reason === 'offline'
                 ? 'Offline: connect to internet before editing settings or targets.'
                 : drainResult.reason === 'auth_required'
-                  ? 'Unlock required to sync pending edits.'
-                  : 'Pending edits could not finish syncing yet.',
+                  ? 'Sign in required to sync pending edits.'
+                  : drainResult.reason === 'user_mismatch'
+                    ? 'Active session switched to another account. Reloading...'
+                    : 'Pending edits could not finish syncing yet.',
             drainResult,
           };
         }
@@ -1122,6 +1339,7 @@ export function MohasbaProvider({
         const reqId = res.headers.get('x-request-id') ?? undefined;
 
         if (res.status === 401) {
+          await engine.markAuthRequired('AUTH_REQUIRED');
           setAuthStatus('locked');
           const err = await parseApiError(res);
           recordDebugEvent({
@@ -1192,24 +1410,66 @@ export function MohasbaProvider({
         };
       }
     },
-    [drainBeforeCrud, refreshBootstrap],
+    [drainBeforeCrud, engine, refreshBootstrap],
   );
 
-  const unlockWithPasscode = useCallback(
-    async (passcode: string): Promise<CrudResponse> => {
+  const login = useCallback(
+    async (
+      username: string,
+      password: string,
+    ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
-        const res = await fetch('/api/unlock', {
+        const res = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
-          body: JSON.stringify({ passcode }),
+          body: JSON.stringify({ username, password }),
         });
         if (!res.ok) {
           const err = await parseApiError(res);
-          return { ok: false, errorCode: err.code, errorMessage: err.message };
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            retryAfterSec: parseRetryAfterHeader(res),
+          };
         }
-        const data = await res.json();
-        setAuthStatus('unlocked');
+        const data = (await res.json()) as { ok: true; user: AuthUser };
+        sessionEpochRef.current += 1;
+        bootstrapAbortRef.current?.abort();
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        if (inFlightBootstrapRef.current) {
+          await inFlightBootstrapRef.current.catch(() => {});
+        }
+        const existingState = await engine.readHydrationState();
+        const switchingAccount =
+          existingState.currentUser !== null &&
+          existingState.currentUser.id !== data.user.id;
+        const hasStaleUnattributed =
+          existingState.currentUser === null &&
+          (existingState.settings !== null ||
+            existingState.logs.length > 0 ||
+            existingState.outbox.length > 0);
+
+        if (switchingAccount || hasStaleUnattributed) {
+          clearDebugEvents();
+          clearUiLocalStorageKeys();
+          resetClientSessionState();
+          await engine.wipeForAccountSwitch({
+            nextUser: data.user,
+            reason: switchingAccount ? 'user_switched' : 'login',
+          });
+        } else {
+          await engine.setCurrentUser(data.user, { broadcast: true });
+        }
+
+        if (mountedRef.current) {
+          setCurrentUser(data.user);
+          setAuthStatus('unlocked');
+        }
         await refreshBootstrap({ full: true });
         await flushOutbox();
         return { ok: true, data };
@@ -1221,7 +1481,112 @@ export function MohasbaProvider({
         };
       }
     },
-    [flushOutbox, refreshBootstrap],
+    [engine, flushOutbox, refreshBootstrap, resetClientSessionState],
+  );
+
+  const register = useCallback(
+    async (
+      username: string,
+      password: string,
+      inviteCode: string,
+    ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+      try {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            username,
+            password,
+            invite_code: inviteCode,
+          }),
+        });
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            retryAfterSec: parseRetryAfterHeader(res),
+          };
+        }
+        const data = (await res.json()) as { ok: true; user: AuthUser };
+        sessionEpochRef.current += 1;
+        bootstrapAbortRef.current?.abort();
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        if (inFlightBootstrapRef.current) {
+          await inFlightBootstrapRef.current.catch(() => {});
+        }
+        clearDebugEvents();
+        clearUiLocalStorageKeys();
+        resetClientSessionState();
+        await engine.wipeForAccountSwitch({
+          nextUser: data.user,
+          reason: 'login',
+        });
+
+        if (mountedRef.current) {
+          setCurrentUser(data.user);
+          setAuthStatus('unlocked');
+        }
+        await refreshBootstrap({ full: true });
+        return { ok: true, data };
+      } catch {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'Network request failed.',
+        };
+      }
+    },
+    [engine, refreshBootstrap, resetClientSessionState],
+  );
+
+  const changePassword = useCallback(
+    async (
+      currentPassword: string,
+      newPassword: string,
+    ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+      try {
+        const res = await fetch('/api/auth/change-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            current_password: currentPassword,
+            new_password: newPassword,
+          }),
+        });
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          // Only lock session when the session itself is revoked/invalid, NOT on wrong current_password
+          if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
+            await engine.markAuthRequired('AUTH_REQUIRED');
+            if (mountedRef.current) {
+              setAuthStatus('locked');
+            }
+          }
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            retryAfterSec: parseRetryAfterHeader(res),
+          };
+        }
+        const data = (await res.json()) as { ok: true; user: AuthUser };
+        return { ok: true, data };
+      } catch {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'Network request failed.',
+        };
+      }
+    },
+    [engine],
   );
 
   const initOnboarding = useCallback(
@@ -1266,6 +1631,7 @@ export function MohasbaProvider({
 
       if (res.status === 401) {
         const err = await parseApiError(res);
+        await engine.markAuthRequired('AUTH_REQUIRED');
         setAuthStatus('locked');
         setHasAuthError(true);
         return {
@@ -1295,7 +1661,10 @@ export function MohasbaProvider({
       }
 
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-      await wipeAllLocalData(engine.dbName);
+      const prevState = await engine.readHydrationState();
+      await engine.wipeForAccountSwitch({
+        nextUser: prevState.currentUser,
+      });
 
       if (mountedRef.current) {
         setPeriods([]);
@@ -1307,16 +1676,6 @@ export function MohasbaProvider({
         setActiveUndoToast(null);
       }
 
-      if (typeof BroadcastChannel !== 'undefined') {
-        try {
-          const bc = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
-          bc.postMessage({ type: 'idb_updated', reason: 'wipe', ts: Date.now() });
-          bc.close();
-        } catch {
-          // ignore
-        }
-      }
-
       await refreshBootstrap({ full: true });
       return { ok: true, data };
     } catch {
@@ -1326,7 +1685,7 @@ export function MohasbaProvider({
         errorMessage: 'Network request failed.',
       };
     }
-  }, [engine.dbName, refreshBootstrap]);
+  }, [engine, refreshBootstrap]);
 
   const updateSettings = useCallback(
     (patch: Record<string, unknown>) =>
@@ -1341,7 +1700,7 @@ export function MohasbaProvider({
 
   const revealNtfyTopicUrl = useCallback(
     () =>
-      executeOnlineCrud<{ url: string; source: 'db' | 'env' }>(
+      executeOnlineCrud<{ url: string; source: 'db' }>(
         '/api/settings/ntfy-reveal',
         'POST',
         undefined,
@@ -1447,59 +1806,39 @@ export function MohasbaProvider({
   }> => {
     sessionEpochRef.current += 1;
     bootstrapAbortRef.current?.abort();
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
 
+    let logoutSucceeded = false;
     try {
       const res = await fetch('/api/logout', {
         method: 'POST',
         credentials: 'same-origin',
       });
-      if (!res.ok && res.status !== 401) {
-        const err = await parseApiError(res);
-        return { ok: false, errorMessage: err.message };
+      if (res.ok || res.status === 401) {
+        logoutSucceeded = true;
       }
       await res.body?.cancel().catch(() => {});
     } catch {
-      return { ok: false, errorMessage: 'Network request failed.' };
-    }
-
-    if (inFlightBootstrapRef.current) {
-      await inFlightBootstrapRef.current.catch(() => false);
-    }
-
-    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-
-    await wipeAllLocalData(engine.dbName);
-    if (mountedRef.current) {
-      setSettings(null);
-      setPeriods([]);
-      setActions([]);
-      setTargetVersions([]);
-      setLogs([]);
-      setOutbox([]);
-      setLastSyncedAt(null);
-      setConsecutiveFailures(0);
-      setHasAuthError(false);
-      lastUndoTargetRef.current = null;
-      setActiveUndoToast(null);
-      setNtfyConfigured(false);
-      setNtfySource('none');
-      setNtfyTopicHint(null);
-      setNtfyHasToken(false);
-      setAuthStatus('locked');
-    }
-
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        const bc = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
-        bc.postMessage({ type: 'idb_updated', reason: 'wipe', ts: Date.now() });
-        bc.close();
-      } catch {
-        // ignore
+      logoutSucceeded = false;
+    } finally {
+      if (inFlightBootstrapRef.current) {
+        await inFlightBootstrapRef.current.catch(() => false);
+      }
+      await engine.wipeForAccountSwitch({
+        nextUser: null,
+        pendingLogout: !logoutSucceeded,
+        reason: 'logout',
+      });
+      clearDebugEvents();
+      clearUiLocalStorageKeys();
+      resetClientSessionState();
+      if (mountedRef.current) {
+        setAuthStatus('locked');
       }
     }
 
     return { ok: true };
-  }, [engine.dbName]);
+  }, [engine, resetClientSessionState]);
 
   const applySwUpdate = useCallback(() => {
     applyWaitingServiceWorker(swRegistration);
@@ -1627,6 +1966,7 @@ export function MohasbaProvider({
     () => ({
       hydrated,
       authStatus,
+      currentUser,
       isOnline,
       isSyncing,
       ntfyConfigured,
@@ -1670,7 +2010,9 @@ export function MohasbaProvider({
       exportAndDiscardAttentionItem,
       buildOfflineExport,
       drainBeforeCrud,
-      unlockWithPasscode,
+      login,
+      register,
+      changePassword,
       initOnboarding,
       mergeTemplate,
       resetWorkspace,
@@ -1700,9 +2042,11 @@ export function MohasbaProvider({
       authStatus,
       buildOfflineExport,
       catchUp48hItems,
+      changePassword,
       createAction,
       createPeriod,
       createTargetVersion,
+      currentUser,
       deleteAction,
       deletePeriod,
       deleteTargetVersion,
@@ -1726,6 +2070,7 @@ export function MohasbaProvider({
       logBulkPeriodDone,
       logCellBatch,
       logCellTap,
+      login,
       logs,
       logsByKey,
       mergeTemplate,
@@ -1738,6 +2083,7 @@ export function MohasbaProvider({
       outbox,
       periods,
       refreshBootstrap,
+      register,
       reorderSchema,
       resetWorkspace,
       retryAttentionItem,
@@ -1752,7 +2098,6 @@ export function MohasbaProvider({
       undoBatch,
       undoLastAction,
       undoMutation,
-      unlockWithPasscode,
       updateAction,
       updatePeriod,
       updateSettings,

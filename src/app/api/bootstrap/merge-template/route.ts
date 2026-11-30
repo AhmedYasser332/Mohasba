@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { TemplateLevelIdSchema } from '@/domain/templates';
 import { IsoDateSchema } from '@/domain/types';
 import { jsonOk, parseJsonBody } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { mergeTemplateIntoWorkspace } from '@/server/services/bootstrap-service';
 
 export const dynamic = 'force-dynamic';
@@ -15,15 +15,14 @@ const MergeTemplateSchema = z.object({
 });
 
 export async function POST(req: Request): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/bootstrap/merge-template',
-      requireAuth: true,
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const body = await parseJsonBody(request, MergeTemplateSchema, requestId);
       if (!body.ok) {
         return body.response;
@@ -31,6 +30,7 @@ export async function POST(req: Request): Promise<Response> {
 
       const result = await mergeTemplateIntoWorkspace({
         supabase,
+        userId: user.id,
         level: body.data.level,
         excludedPeriodIds: body.data.excluded_period_ids,
         excludedActionIds: body.data.excluded_action_ids,

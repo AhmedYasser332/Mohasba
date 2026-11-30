@@ -1,19 +1,18 @@
 import { jsonOk } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { buildFullExport } from '@/server/services/export-import-service';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/export',
-      requireAuth: true,
       requireCsrf: false,
     },
-    async ({ requestId, supabase }) => {
-      const snapshot = await buildFullExport({ supabase });
+    async ({ requestId, supabase, user }) => {
+      const snapshot = await buildFullExport({ supabase, userId: user.id });
       const dateStamp = snapshot.exported_at.slice(0, 10);
 
       return jsonOk(snapshot, {

@@ -3,19 +3,18 @@ import { IsoDateSchema } from '@/domain/types';
 import { fetchAllDailyLogsKeyset } from '@/server/db/pagination';
 import { ServiceError } from '@/server/errors';
 import { jsonOk } from '@/server/http/response';
-import { handleAppRoute } from '@/server/http/route-handler';
+import { handleAuthedAppRoute } from '@/server/http/route-handler';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request): Promise<Response> {
-  return handleAppRoute(
+  return handleAuthedAppRoute(
     req,
     {
       route: '/api/logs',
-      requireAuth: true,
       requireCsrf: false,
     },
-    async ({ req: request, requestId, supabase }) => {
+    async ({ req: request, requestId, supabase, user }) => {
       const url = new URL(request.url);
       const fromRaw = url.searchParams.get('from');
       const toRaw = url.searchParams.get('to');
@@ -61,7 +60,7 @@ export async function GET(req: Request): Promise<Response> {
         );
       }
 
-      const daily_logs = await fetchAllDailyLogsKeyset(supabase, (q) =>
+      const daily_logs = await fetchAllDailyLogsKeyset(supabase, user.id, (q) =>
         q.gte('log_date', from).lte('log_date', to),
       );
 

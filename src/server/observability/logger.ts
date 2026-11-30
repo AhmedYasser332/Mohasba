@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuditLogCategory, AuditLogLevel } from '@/domain/types';
 
 const SENSITIVE_KEY_PATTERN =
-  /passcode|secret|token|cookie|authorization|password|topic_url|service_role|key/i;
+  /passcode|secret|token|cookie|authorization|password|password_hash|current_password|new_password|invite_code|topic_url|service_role|key/i;
 const RAW_NOTE_KEY_PATTERN = /^note$/i;
 const MAX_AUDIT_CONTEXT_BYTES = 2048;
 const MAX_ERROR_STACK_CHARS = 1500;
@@ -79,7 +79,7 @@ function scrubErrorString(input: string): string {
   return input
     .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
     .replace(
-      /(["']?(?:passcode|secret|token|cookie|authorization|password|topic_url|service_role|apikey|api_key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)/gi,
+      /(["']?(?:passcode|secret|token|cookie|authorization|password|password_hash|current_password|new_password|invite_code|topic_url|service_role|apikey|api_key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)/gi,
       '$1[REDACTED]',
     )
     .replace(/https?:\/\/[^\s"'<>]+/gi, (url) => {
@@ -167,6 +167,7 @@ export function logAccess(entry: {
 }
 
 export interface AuditLogInput {
+  user_id?: string | null;
   level: AuditLogLevel;
   category: AuditLogCategory;
   event_name: string;
@@ -191,6 +192,7 @@ export async function writeAuditLog(
     const errorStack = truncateErrorStack(input.error);
 
     const { error } = await supabase.from('audit_logs').insert({
+      user_id: input.user_id ?? null,
       level: input.level,
       category: input.category,
       event_name: input.event_name.slice(0, 80),

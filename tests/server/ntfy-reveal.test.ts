@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { RuntimeConfig } from '@/server/config';
 import { ServiceError } from '@/server/errors';
 import { revealNtfyTopicUrl } from '@/server/services/ntfy-dispatcher';
+
+const USER_ID = '11111111-1111-4111-8111-111111111111';
 
 function makeMockSupabase(row: Record<string, unknown>): SupabaseClient {
   const query = {
@@ -16,7 +17,7 @@ function makeMockSupabase(row: Record<string, unknown>): SupabaseClient {
 }
 
 const BASE_SETTINGS_ROW: Record<string, unknown> = {
-  id: 1,
+  user_id: USER_ID,
   rollover_mode: 'FAJR',
   iana_timezone: 'Africa/Cairo',
   city_name: 'Cairo',
@@ -43,31 +44,15 @@ const BASE_SETTINGS_ROW: Record<string, unknown> = {
   last_pruned_date: null,
 };
 
-const BASE_CONFIG: RuntimeConfig = {
-  supabaseUrl: 'https://example.supabase.co',
-  supabaseServiceRoleKey: 'test-key',
-  appPasscode: 'secret',
-  cronSecret: 'cron-secret',
-  appUrl: 'http://127.0.0.1:3000',
-  ntfyTopicUrl: null,
-  allowUnauthenticated: false,
-  nodeEnv: 'test',
-  isProduction: false,
-};
-
 describe('server/services/ntfy-dispatcher revealNtfyTopicUrl', () => {
-  it('gives DB ntfy_topic_url precedence over env and never returns ntfy_access_token', async () => {
+  it('returns the user DB ntfy_topic_url and never returns ntfy_access_token', async () => {
     const supabase = makeMockSupabase({
       ...BASE_SETTINGS_ROW,
       ntfy_topic_url: 'https://ntfy.sh/mohasba-db-topic-1234',
       ntfy_access_token: 'tk_super_secret_token_should_never_leak',
     });
-    const config: RuntimeConfig = {
-      ...BASE_CONFIG,
-      ntfyTopicUrl: 'https://ntfy.sh/mohasba-env-topic-9999',
-    };
 
-    const result = await revealNtfyTopicUrl(config, supabase);
+    const result = await revealNtfyTopicUrl(supabase, USER_ID);
     expect(result).toEqual({
       url: 'https://ntfy.sh/mohasba-db-topic-1234',
       source: 'db',
@@ -76,42 +61,24 @@ describe('server/services/ntfy-dispatcher revealNtfyTopicUrl', () => {
     expect(JSON.stringify(result)).not.toContain('tk_super_secret_token');
   });
 
-  it('falls back to env config.ntfyTopicUrl when DB ntfy_topic_url is null or blank', async () => {
-    const supabase = makeMockSupabase({
-      ...BASE_SETTINGS_ROW,
-      ntfy_topic_url: '   ',
-      ntfy_access_token: 'tk_super_secret_token_should_never_leak',
-    });
-    const config: RuntimeConfig = {
-      ...BASE_CONFIG,
-      ntfyTopicUrl: 'https://ntfy.sh/mohasba-env-fallback-5678',
-    };
+  it('throws ServiceError 400 NTFY_NOT_CONFIGURED when user DB URL is null or blank (zero env fallback)', async () => {
+    for (const rawUrl of [null, '   ']) {
+      const supabase = makeMockSupabase({
+        ...BASE_SETTINGS_ROW,
+        ntfy_topic_url: rawUrl,
+        ntfy_access_token: null,
+      });
 
-    const result = await revealNtfyTopicUrl(config, supabase);
-    expect(result).toEqual({
-      url: 'https://ntfy.sh/mohasba-env-fallback-5678',
-      source: 'env',
-    });
-    expect(Object.keys(result).sort()).toEqual(['source', 'url']);
-    expect(JSON.stringify(result)).not.toContain('tk_super_secret_token');
-  });
+      await expect(revealNtfyTopicUrl(supabase, USER_ID)).rejects.toMatchObject({
+        status: 400,
+        code: 'NTFY_NOT_CONFIGURED',
+      });
 
-  it('throws ServiceError 400 NTFY_NOT_CONFIGURED when neither DB nor env URL is configured', async () => {
-    const supabase = makeMockSupabase({
-      ...BASE_SETTINGS_ROW,
-      ntfy_topic_url: null,
-      ntfy_access_token: null,
-    });
-
-    await expect(revealNtfyTopicUrl(BASE_CONFIG, supabase)).rejects.toMatchObject({
-      status: 400,
-      code: 'NTFY_NOT_CONFIGURED',
-    });
-
-    try {
-      await revealNtfyTopicUrl(BASE_CONFIG, supabase);
-    } catch (err) {
-      expect(err).toBeInstanceOf(ServiceError);
+      try {
+        await revealNtfyTopicUrl(supabase, USER_ID);
+      } catch (err) {
+        expect(err).toBeInstanceOf(ServiceError);
+      }
     }
   });
 });

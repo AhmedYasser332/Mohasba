@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { StarterPackBundle } from './starter-pack';
+import { deriveUserScopedUuid } from './uuid-scope';
 import type {
   Action,
   AnalyticsRole,
@@ -815,7 +816,11 @@ function defaultDeterministicCollisionUuid(
   return `${kind}9000000-0000-4000-8000-${suffix}`;
 }
 
-type UniqueIdAllocator = (kind: '4' | '5' | '6', occupied: Set<string>) => string;
+type UniqueIdAllocator = (
+  kind: '4' | '5' | '6',
+  occupied: Set<string>,
+  canonicalId?: string,
+) => string;
 
 interface KeptNewTemplateAction {
   templateAction: Action;
@@ -841,6 +846,7 @@ function matchTemplatePeriods(params: {
   activeActions: readonly Action[];
   occupiedPeriodIds: Set<string>;
   nextUniqueId: UniqueIdAllocator;
+  userId?: string;
 }): MatchedTemplatePeriodsResult {
   const {
     templatePeriods,
@@ -849,6 +855,7 @@ function matchTemplatePeriods(params: {
     activeActions,
     occupiedPeriodIds,
     nextUniqueId,
+    userId,
   } = params;
 
   const activePeriodById = new Map<string, Period>();
@@ -910,8 +917,11 @@ function matchTemplatePeriods(params: {
   for (const tp of templatePeriods) {
     let matched: Period | null = null;
 
-    // 1. Exact ID match
-    const byId = activePeriodById.get(tp.id);
+    // 1. Exact ID match (prefer user-scoped ID, fallback to legacy canonical ID)
+    const scopedPeriodId = userId ? deriveUserScopedUuid(userId, tp.id) : tp.id;
+    const byId =
+      (userId ? activePeriodById.get(scopedPeriodId) : undefined) ??
+      activePeriodById.get(tp.id);
     if (byId && !usedMatchedPeriodIds.has(byId.id)) {
       matched = byId;
     }
@@ -950,7 +960,9 @@ function matchTemplatePeriods(params: {
       const votesByPeriod = new Map<string, number>();
       let matchedActionCount = 0;
       for (const ta of tpActions) {
+        const scopedActionId = userId ? deriveUserScopedUuid(userId, ta.id) : ta.id;
         const ex =
+          (userId ? activeActionById.get(scopedActionId) : undefined) ??
           activeActionById.get(ta.id) ??
           activeActionByTitle.get(normalizeArabicKey(ta.title));
         if (!ex) continue;
@@ -986,9 +998,9 @@ function matchTemplatePeriods(params: {
 
     const targetPeriodId = matched
       ? matched.id
-      : occupiedPeriodIds.has(tp.id)
-        ? nextUniqueId('4', occupiedPeriodIds)
-        : (occupiedPeriodIds.add(tp.id), tp.id);
+      : occupiedPeriodIds.has(scopedPeriodId)
+        ? nextUniqueId('4', occupiedPeriodIds, tp.id)
+        : (occupiedPeriodIds.add(scopedPeriodId), scopedPeriodId);
 
     const status: TemplateMergePeriodStatus = {
       templatePeriod: tp,
@@ -1021,6 +1033,7 @@ function classifyTemplateActions(params: {
   excludedActions: ReadonlySet<string>;
   occupiedActionIds: Set<string>;
   nextUniqueId: UniqueIdAllocator;
+  userId?: string;
 }): {
   actionStatuses: TemplateMergeActionStatus[];
   neededNewPeriodTemplateIds: Set<string>;
@@ -1036,6 +1049,7 @@ function classifyTemplateActions(params: {
     excludedActions,
     occupiedActionIds,
     nextUniqueId,
+    userId,
   } = params;
 
   const actionStatuses: TemplateMergeActionStatus[] = [];
@@ -1047,7 +1061,9 @@ function classifyTemplateActions(params: {
     const pStatus = periodStatusByTemplateId.get(ta.period_id);
     if (!pStatus) continue;
 
+    const scopedActionId = userId ? deriveUserScopedUuid(userId, ta.id) : ta.id;
     const matchedAction =
+      (userId ? activeActionById.get(scopedActionId) : undefined) ??
       activeActionById.get(ta.id) ??
       activeActionByTitle.get(normalizeArabicKey(ta.title)) ??
       null;
@@ -1063,7 +1079,15 @@ function classifyTemplateActions(params: {
       continue;
     }
 
-    if (excludedPeriods.has(ta.period_id) || excludedActions.has(ta.id)) {
+    const scopedPeriodId = userId
+      ? deriveUserScopedUuid(userId, ta.period_id)
+      : ta.period_id;
+    if (
+      excludedPeriods.has(ta.period_id) ||
+      excludedPeriods.has(scopedPeriodId) ||
+      excludedActions.has(ta.id) ||
+      excludedActions.has(scopedActionId)
+    ) {
       continue;
     }
 
@@ -1071,9 +1095,9 @@ function classifyTemplateActions(params: {
       neededNewPeriodTemplateIds.add(ta.period_id);
     }
 
-    const newActionId = occupiedActionIds.has(ta.id)
-      ? nextUniqueId('5', occupiedActionIds)
-      : (occupiedActionIds.add(ta.id), ta.id);
+    const newActionId = occupiedActionIds.has(scopedActionId)
+      ? nextUniqueId('5', occupiedActionIds, ta.id)
+      : (occupiedActionIds.add(scopedActionId), scopedActionId);
 
     keptNewTemplateActions.push({
       templateAction: ta,
@@ -1102,6 +1126,7 @@ function materializeMergeBundle(params: {
   maxDailySortOrder: number;
   maxActionSortByPeriod: Map<string, number>;
   nextUniqueId: UniqueIdAllocator;
+  userId?: string;
 }): {
   newPeriods: Period[];
   newActions: Action[];
@@ -1117,6 +1142,7 @@ function materializeMergeBundle(params: {
     occupiedTargetIds,
     maxActionSortByPeriod,
     nextUniqueId,
+    userId,
   } = params;
   let { maxTimeSortOrder, maxDailySortOrder } = params;
 
@@ -1165,9 +1191,10 @@ function materializeMergeBundle(params: {
   for (const tv of templateTargetVersions) {
     const mappedActionId = templateToNewActionId.get(tv.action_id);
     if (!mappedActionId) continue;
-    const tvId = occupiedTargetIds.has(tv.id)
-      ? nextUniqueId('6', occupiedTargetIds)
-      : (occupiedTargetIds.add(tv.id), tv.id);
+    const preferredTvId = userId ? deriveUserScopedUuid(userId, tv.id) : tv.id;
+    const tvId = occupiedTargetIds.has(preferredTvId)
+      ? nextUniqueId('6', occupiedTargetIds, tv.id)
+      : (occupiedTargetIds.add(preferredTvId), preferredTvId);
     newTargetVersions.push({
       ...tv,
       id: tvId,
@@ -1193,6 +1220,7 @@ export function planTemplateMerge(params: {
   excludedPeriodIds?: readonly string[];
   excludedActionIds?: readonly string[];
   generateId?: () => string;
+  userId?: string;
 }): TemplateMergePlan {
   const base = buildTemplateBundle(params.level, params.activeFromIso);
   const excludedPeriods = new Set(params.excludedPeriodIds ?? []);
@@ -1209,11 +1237,17 @@ export function planTemplateMerge(params: {
   const occupiedTargetIds = new Set(params.existingTargetVersionIds ?? []);
 
   let collisionSeq = 1;
-  const nextUniqueId: UniqueIdAllocator = (kind, occupied) => {
+  const nextUniqueId: UniqueIdAllocator = (kind, occupied, canonicalId) => {
     for (let attempt = 0; attempt < 200; attempt += 1) {
+      const seq = collisionSeq++;
       const candidate = params.generateId
         ? params.generateId()
-        : defaultDeterministicCollisionUuid(kind, collisionSeq++);
+        : params.userId && canonicalId
+          ? deriveUserScopedUuid(
+              params.userId,
+              `merge-readd:${canonicalId}:${occupied.size}:${seq}`,
+            )
+          : defaultDeterministicCollisionUuid(kind, seq);
       if (!occupied.has(candidate)) {
         occupied.add(candidate);
         return candidate;
@@ -1229,6 +1263,7 @@ export function planTemplateMerge(params: {
     activeActions,
     occupiedPeriodIds,
     nextUniqueId,
+    userId: params.userId,
   });
 
   const classified = classifyTemplateActions({
@@ -1240,6 +1275,7 @@ export function planTemplateMerge(params: {
     excludedActions,
     occupiedActionIds,
     nextUniqueId,
+    userId: params.userId,
   });
 
   const materialized = materializeMergeBundle({
@@ -1254,6 +1290,7 @@ export function planTemplateMerge(params: {
     maxDailySortOrder: matched.maxDailySortOrder,
     maxActionSortByPeriod: matched.maxActionSortByPeriod,
     nextUniqueId,
+    userId: params.userId,
   });
 
   const matchedExistingPeriodsCount = matched.periodStatuses.filter(

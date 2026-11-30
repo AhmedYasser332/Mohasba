@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { GET as auditLogsGet } from '@/app/api/audit-logs/route';
+import { POST as loginPost } from '@/app/api/auth/login/route';
+import { POST as registerPost } from '@/app/api/auth/register/route';
 import { GET as bootstrapGet } from '@/app/api/bootstrap/route';
 import { POST as initPost } from '@/app/api/bootstrap/init/route';
 import { GET as cronGet, POST as cronPost } from '@/app/api/cron/tick/route';
@@ -15,6 +17,7 @@ import {
   STARTER_PACK_ACTION_IDS,
   STARTER_PACK_PERIOD_IDS,
 } from '@/domain/starter-pack';
+import { deriveUserScopedUuid, scopeBundleForUser } from '@/domain/uuid-scope';
 import { loadRuntimeConfig } from '@/server/config';
 import {
   sanitizeAuditContext,
@@ -22,17 +25,22 @@ import {
 } from '@/server/observability/logger';
 import { runCronTick } from '@/server/services/ntfy-dispatcher';
 import {
+  configureMultiUserTestEnv,
   extractCookiePair,
+  makeAuthedGetRequest,
+  makeAuthedJsonRequest,
   makeGetRequest,
   makeJsonRequest,
+  registerTestUser,
   restoreEnv,
   snapshotEnv,
+  TEST_INVITE_CODE,
   TEST_ORIGIN,
   type EnvSnapshot,
 } from '../helpers/api-test-client';
 import { createTestAdminClient, resetTestDb } from '../helpers/reset-test-db';
 
-describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () => {
+describe('Slice 2 + Multi-User: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () => {
   const admin = createTestAdminClient();
   let envSnap: EnvSnapshot;
 
@@ -47,20 +55,22 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
 
   beforeEach(async () => {
     await resetTestDb();
-    const env = process.env as Record<string, string | undefined>;
-    env.NODE_ENV = 'test';
-    env.APP_URL = TEST_ORIGIN;
-    env.APP_PASSCODE = 'test-passcode-min-12';
-    env.CRON_SECRET = 'test-cron-secret-min-32-chars-0001';
-    env.NTFY_TOPIC_URL = 'https://ntfy.sh/test-private-topic-0001';
-    delete env.ALLOW_UNAUTHENTICATED;
+    configureMultiUserTestEnv();
   });
 
-  it('fails closed (503 SETUP_INCOMPLETE) in production when APP_PASSCODE and ALLOW_UNAUTHENTICATED are unset', async () => {
+  it('fails closed (503 SETUP_INCOMPLETE) in production when SESSION_SECRET is unset or too short, and retires /api/unlock (410)', async () => {
+    const retiredRes = await unlockPost(
+      makeJsonRequest('/api/unlock', 'POST', { passcode: 'legacy' }),
+    );
+    expect(retiredRes.status).toBe(410);
+    const retiredBody = (await retiredRes.json()) as {
+      error: { code: string };
+    };
+    expect(retiredBody.error.code).toBe('LEGACY_AUTH_RETIRED');
+
     const env = process.env as Record<string, string | undefined>;
     env.NODE_ENV = 'production';
-    delete env.APP_PASSCODE;
-    delete env.ALLOW_UNAUTHENTICATED;
+    delete env.SESSION_SECRET;
 
     // Health stays 200
     const healthRes = await healthGet(makeGetRequest('/api/health'));
@@ -71,27 +81,32 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
     const bootErr = (await bootRes.json()) as { error: { code: string } };
     expect(bootErr.error.code).toBe('SETUP_INCOMPLETE');
 
-    const unlockRes = await unlockPost(
-      makeJsonRequest('/api/unlock', 'POST', { passcode: 'anything' }),
+    const loginRes = await loginPost(
+      makeJsonRequest('/api/auth/login', 'POST', {
+        username: 'ahmed',
+        password: 'password123',
+      }),
     );
-    expect(unlockRes.status).toBe(503);
+    expect(loginRes.status).toBe(503);
   });
 
-  it('completes POST /api/unlock -> cookie -> authenticated route -> POST /api/logout -> 401 UNLOCK_REQUIRED round-trip', async () => {
+  it('completes register -> v2 cookie -> authenticated route -> logout -> 401 AUTH_REQUIRED -> login round-trip', async () => {
     const unauthBoot = await bootstrapGet(makeGetRequest('/api/bootstrap'));
     expect(unauthBoot.status).toBe(401);
     expect(
       ((await unauthBoot.json()) as { error: { code: string } }).error.code,
-    ).toBe('UNLOCK_REQUIRED');
+    ).toBe('AUTH_REQUIRED');
 
-    const unlockRes = await unlockPost(
-      makeJsonRequest('/api/unlock', 'POST', {
-        passcode: 'test-passcode-min-12',
+    const regRes = await registerPost(
+      makeJsonRequest('/api/auth/register', 'POST', {
+        username: 'auth_tester',
+        password: 'password123',
+        invite_code: TEST_INVITE_CODE,
       }),
     );
-    expect(unlockRes.status).toBe(200);
-    const setCookie = unlockRes.headers.get('set-cookie');
-    expect(setCookie).toContain('mohasba_session=');
+    expect(regRes.status).toBe(201);
+    const setCookie = regRes.headers.get('set-cookie');
+    expect(setCookie).toContain('mohasba_session=v2.');
     expect(setCookie).toContain('HttpOnly');
     expect(setCookie).toContain('SameSite=Lax');
     expect(setCookie).toContain('Max-Age=15552000');
@@ -99,68 +114,86 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
     const cookiePair = extractCookiePair(setCookie);
 
     const authBoot = await bootstrapGet(
-      makeGetRequest('/api/bootstrap', { cookie: cookiePair }),
+      makeAuthedGetRequest('/api/bootstrap', cookiePair),
     );
     expect(authBoot.status).toBe(200);
+    const bootBody = (await authBoot.json()) as {
+      user: { username: string };
+    };
+    expect(bootBody.user.username).toBe('auth_tester');
 
     const logoutRes = await logoutPost(
-      makeJsonRequest('/api/logout', 'POST', undefined, {
-        cookie: cookiePair,
-      }),
+      makeAuthedJsonRequest('/api/logout', 'POST', cookiePair),
     );
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
 
-    // Without cookie after logout -> 401 UNLOCK_REQUIRED
+    // Without cookie after logout -> 401 AUTH_REQUIRED
     const afterLogout = await bootstrapGet(makeGetRequest('/api/bootstrap'));
     expect(afterLogout.status).toBe(401);
+
+    // Login again succeeds
+    const loginRes = await loginPost(
+      makeJsonRequest('/api/auth/login', 'POST', {
+        username: 'auth_tester',
+        password: 'password123',
+      }),
+    );
+    expect(loginRes.status).toBe(200);
+    const loginCookie = extractCookiePair(loginRes.headers.get('set-cookie'));
+    const reAuthBoot = await bootstrapGet(
+      makeAuthedGetRequest('/api/bootstrap', loginCookie),
+    );
+    expect(reAuthBoot.status).toBe(200);
   });
 
-  it('enforces per-IP 429 lockout after 5 failures without locking a second IP', async () => {
+  it('enforces per-(IP, username) 429 lockout after 5 login failures without locking a second IP', async () => {
+    await registerTestUser('lock_user', 'correct-pass-123');
+
     const ip1 = '203.0.113.10';
     const ip2 = '203.0.113.11';
 
     for (let i = 0; i < 4; i += 1) {
-      const res = await unlockPost(
+      const res = await loginPost(
         makeJsonRequest(
-          '/api/unlock',
+          '/api/auth/login',
           'POST',
-          { passcode: 'wrong-passcode' },
+          { username: 'lock_user', password: 'wrong-password' },
           { 'cf-connecting-ip': ip1 },
         ),
       );
       expect(res.status).toBe(401);
     }
 
-    // 5th failure triggers 429 lockout for IP 1
-    const fifthRes = await unlockPost(
+    // 5th failure triggers 429 lockout for IP 1 + lock_user
+    const fifthRes = await loginPost(
       makeJsonRequest(
-        '/api/unlock',
+        '/api/auth/login',
         'POST',
-        { passcode: 'wrong-passcode' },
+        { username: 'lock_user', password: 'wrong-password' },
         { 'cf-connecting-ip': ip1 },
       ),
     );
     expect(fifthRes.status).toBe(429);
-    expect(fifthRes.headers.get('retry-after')).toBe('60');
+    expect(Number(fifthRes.headers.get('retry-after'))).toBeGreaterThan(0);
 
-    // Even the correct passcode from IP 1 stays locked out during cooldown
-    const lockedRes = await unlockPost(
+    // Even the correct password from IP 1 stays locked out during cooldown
+    const lockedRes = await loginPost(
       makeJsonRequest(
-        '/api/unlock',
+        '/api/auth/login',
         'POST',
-        { passcode: 'test-passcode-min-12' },
+        { username: 'lock_user', password: 'correct-pass-123' },
         { 'cf-connecting-ip': ip1 },
       ),
     );
     expect(lockedRes.status).toBe(429);
 
-    // 2nd IP is NOT locked out and unlocks cleanly
-    const ip2Res = await unlockPost(
+    // 2nd IP is NOT locked out and logs in cleanly
+    const ip2Res = await loginPost(
       makeJsonRequest(
-        '/api/unlock',
+        '/api/auth/login',
         'POST',
-        { passcode: 'test-passcode-min-12' },
+        { username: 'lock_user', password: 'correct-pass-123' },
         { 'cf-connecting-ip': ip2 },
       ),
     );
@@ -168,12 +201,10 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
   });
 
   it('rejects cross-origin and invalid Content-Type mutating requests with 403 CSRF_REJECTED', async () => {
-    const unlockRes = await unlockPost(
-      makeJsonRequest('/api/unlock', 'POST', {
-        passcode: 'test-passcode-min-12',
-      }),
+    const { cookie: cookiePair } = await registerTestUser(
+      'csrf_user',
+      'password123',
     );
-    const cookiePair = extractCookiePair(unlockRes.headers.get('set-cookie'));
 
     const crossOriginSync = await syncPost(
       new Request(`${TEST_ORIGIN}/api/sync`, {
@@ -206,7 +237,7 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
     expect(wrongCtSync.status).toBe(403);
   });
 
-  it('guards /api/cron/tick (GET 405, unset 503, bad token 401) and runs idempotent anti-flood ntfy dispatch', async () => {
+  it('guards /api/cron/tick (GET 405, unset 503, bad token 401) and runs idempotent anti-flood per-user ntfy dispatch', async () => {
     // GET -> 405
     const getRes = await cronGet(makeGetRequest('/api/cron/tick'));
     expect(getRes.status).toBe(405);
@@ -232,35 +263,27 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
     expect(unsetCron.status).toBe(503);
     process.env.CRON_SECRET = savedCron;
 
-    // Unlock and seed starter pack + enable ntfy_master_enabled
-    const unlockRes = await unlockPost(
-      makeJsonRequest('/api/unlock', 'POST', {
-        passcode: 'test-passcode-min-12',
-      }),
+    // Register user, seed starter pack, and configure per-user DB ntfy topic URL
+    const { user, cookie: cookiePair } = await registerTestUser(
+      'cron_user',
+      'password123',
     );
-    const cookiePair = extractCookiePair(unlockRes.headers.get('set-cookie'));
 
     await initPost(
-      makeJsonRequest(
-        '/api/bootstrap/init',
-        'POST',
-        { mode: 'starter_pack', active_from: '2026-10-01' },
-        { cookie: cookiePair },
-      ),
+      makeAuthedJsonRequest('/api/bootstrap/init', 'POST', cookiePair, {
+        mode: 'starter_pack',
+        active_from: '2026-10-01',
+      }),
     );
     await settingsPatch(
-      makeJsonRequest(
-        '/api/settings',
-        'PATCH',
-        {
-          ntfy_master_enabled: true,
-          quiet_start_hhmm: null,
-          quiet_end_hhmm: null,
-          backup_reminder_enabled: false,
-          digest_enabled: false,
-        },
-        { cookie: cookiePair },
-      ),
+      makeAuthedJsonRequest('/api/settings', 'PATCH', cookiePair, {
+        ntfy_master_enabled: true,
+        ntfy_topic_url: 'https://ntfy.sh/test-private-topic-0001',
+        quiet_start_hhmm: null,
+        quiet_end_hhmm: null,
+        backup_reminder_enabled: false,
+        digest_enabled: false,
+      }),
     );
 
     // Valid POST /api/cron/tick executes keep-alive + daily prune
@@ -288,11 +311,18 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
     const { data: settingsRow } = await admin
       .from('app_settings')
       .select('*')
-      .eq('id', 1)
+      .eq('user_id', user.id)
       .single();
-    const bundle = buildStarterPack('2026-10-01');
+    const scopedBundle = scopeBundleForUser(
+      buildStarterPack('2026-10-01'),
+      user.id,
+    );
     const middayUtc = Date.parse('2026-11-21T11:30:00.000Z');
-    const resolved = resolveActiveWindow(middayUtc, bundle.periods, settingsRow);
+    const resolved = resolveActiveWindow(
+      middayUtc,
+      scopedBundle.periods,
+      settingsRow,
+    );
     const activePeriodWindow =
       resolved.primaryWindow ?? resolved.activeWindows[0]!;
     expect(activePeriodWindow).toBeDefined();
@@ -333,11 +363,12 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
     expect(tick2.dispatched_count).toBe(0);
     expect(sentRequests).toHaveLength(1);
 
-    // Tick AFTER endInstant (e.g. +20m past expiry) on a different window -> anti-flood bound skips expired window!
+    // Tick AFTER endInstant -> anti-flood bound skips expired window!
     const afterExpiryMs = activePeriodWindow.endInstant + 1000;
-    // Clear dispatches to test anti-flood bound purely
-    await admin.from('reminder_dispatches').delete().neq('id', STARTER_PACK_PERIOD_IDS.FAJR);
-    // Mark all items in the next period done or check that expired period wasn't sent:
+    await admin
+      .from('reminder_dispatches')
+      .delete()
+      .neq('id', deriveUserScopedUuid(user.id, STARTER_PACK_PERIOD_IDS.FAJR));
     await runCronTick(config, admin, {
       now: afterExpiryMs,
       fetchImpl: mockFetch,
@@ -352,6 +383,10 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
   it('scrubs all secrets and raw user note text from audit_logs, GET /api/audit-logs, and GET /api/export', async () => {
     const scrubbed = sanitizeAuditContext({
       passcode: 'my-secret-passcode',
+      password_hash: 'pbkdf2_sha256$100000$aa$bb',
+      invite_code: TEST_INVITE_CODE,
+      current_password: 'old-pw-secret',
+      new_password: 'new-pw-secret',
       cron_secret: 'secret-cron',
       authorization: 'Bearer top-secret-token',
       topic_url: 'https://ntfy.sh/private',
@@ -364,20 +399,31 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
       safe_count: 3,
     });
 
-    expect(JSON.stringify(scrubbed)).not.toContain('my-secret-passcode');
-    expect(JSON.stringify(scrubbed)).not.toContain('secret-cron');
-    expect(JSON.stringify(scrubbed)).not.toContain('top-secret-token');
-    expect(JSON.stringify(scrubbed)).not.toContain('https://ntfy.sh/private');
-    expect(JSON.stringify(scrubbed)).not.toContain('service-role-xyz');
-    expect(JSON.stringify(scrubbed)).not.toContain('ملاحظة خاصة');
-    expect(JSON.stringify(scrubbed)).not.toContain('nested private note');
+    const scrubbedStr = JSON.stringify(scrubbed);
+    expect(scrubbedStr).not.toContain('my-secret-passcode');
+    expect(scrubbedStr).not.toContain('pbkdf2_sha256');
+    expect(scrubbedStr).not.toContain(TEST_INVITE_CODE);
+    expect(scrubbedStr).not.toContain('old-pw-secret');
+    expect(scrubbedStr).not.toContain('new-pw-secret');
+    expect(scrubbedStr).not.toContain('secret-cron');
+    expect(scrubbedStr).not.toContain('top-secret-token');
+    expect(scrubbedStr).not.toContain('https://ntfy.sh/private');
+    expect(scrubbedStr).not.toContain('service-role-xyz');
+    expect(scrubbedStr).not.toContain('ملاحظة خاصة');
+    expect(scrubbedStr).not.toContain('nested private note');
     expect(scrubbed).toMatchObject({
       has_note: true,
       note_length: 'ملاحظة خاصة في قيام الليل'.length,
       safe_count: 3,
     });
 
+    const { user, cookie: cookiePair } = await registerTestUser(
+      'privacy_user',
+      'my-super-secret-pw',
+    );
+
     await writeAuditLog(admin, {
+      user_id: user.id,
       level: 'INFO',
       category: 'SYNC',
       event_name: 'privacy_check',
@@ -388,69 +434,66 @@ describe('Slice 2: Auth, Fail-Closed 503, Rate-Limit, CSRF, Cron & Privacy', () 
       },
     });
 
-    const unlockRes = await unlockPost(
-      makeJsonRequest('/api/unlock', 'POST', {
-        passcode: 'test-passcode-min-12',
+    await initPost(
+      makeAuthedJsonRequest('/api/bootstrap/init', 'POST', cookiePair, {
+        mode: 'starter_pack',
+        active_from: '2026-10-01',
       }),
     );
-    const cookiePair = extractCookiePair(unlockRes.headers.get('set-cookie'));
 
-    await initPost(
-      makeJsonRequest(
-        '/api/bootstrap/init',
-        'POST',
-        { mode: 'starter_pack', active_from: '2026-10-01' },
-        { cookie: cookiePair },
-      ),
+    await settingsPatch(
+      makeAuthedJsonRequest('/api/settings', 'PATCH', cookiePair, {
+        ntfy_topic_url: 'https://ntfy.sh/test-private-topic-0001',
+      }),
+    );
+
+    const fajrFardId = deriveUserScopedUuid(
+      user.id,
+      STARTER_PACK_ACTION_IDS.FAJR_FARD,
     );
 
     // Sync a log with personal note
     await syncPost(
-      makeJsonRequest(
-        '/api/sync',
-        'POST',
-        {
-          device_id: crypto.randomUUID(),
-          mutations: [
-            {
-              mutation_id: crypto.randomUUID(),
-              device_id: crypto.randomUUID(),
-              parent_mutation_id: null,
-              action_id: STARTER_PACK_ACTION_IDS.FAJR_FARD,
-              log_date: '2026-11-20',
-              base_row_version: null,
-              availability_override: null,
-              status: 'DONE',
-              percent_value: null,
-              qadaa_resolved_at: null,
-              client_target_version_id: null,
-              note: 'تأثر خاص بالدعاء',
-              note_updated_at: '2026-11-20T05:00:00.000Z',
-              client_updated_at: '2026-11-20T05:00:00.000Z',
-            },
-          ],
-        },
-        { cookie: cookiePair },
-      ),
+      makeAuthedJsonRequest('/api/sync', 'POST', cookiePair, {
+        device_id: crypto.randomUUID(),
+        mutations: [
+          {
+            mutation_id: crypto.randomUUID(),
+            device_id: crypto.randomUUID(),
+            parent_mutation_id: null,
+            action_id: fajrFardId,
+            log_date: '2026-11-20',
+            base_row_version: null,
+            availability_override: null,
+            status: 'DONE',
+            percent_value: null,
+            qadaa_resolved_at: null,
+            client_target_version_id: null,
+            note: 'تأثر خاص بالدعاء',
+            note_updated_at: '2026-11-20T05:00:00.000Z',
+            client_updated_at: '2026-11-20T05:00:00.000Z',
+          },
+        ],
+      }),
     );
 
     const auditRes = await auditLogsGet(
-      makeGetRequest('/api/audit-logs?limit=20', { cookie: cookiePair }),
+      makeAuthedGetRequest('/api/audit-logs?limit=20', cookiePair),
     );
     expect(auditRes.status).toBe(200);
     const auditText = await auditRes.text();
     expect(auditText).not.toContain('شعور خاص بالخشوع');
     expect(auditText).not.toContain('super-secret-jwt');
     expect(auditText).not.toContain('تأثر خاص بالدعاء');
-    expect(auditText).not.toContain('test-passcode-min-12');
+    expect(auditText).not.toContain('my-super-secret-pw');
 
     const exportRes = await exportGet(
-      makeGetRequest('/api/export', { cookie: cookiePair }),
+      makeAuthedGetRequest('/api/export', cookiePair),
     );
     expect(exportRes.status).toBe(200);
     const exportText = await exportRes.text();
-    expect(exportText).not.toContain('test-passcode-min-12');
-    expect(exportText).not.toContain('test-cron-secret-min-32-chars-0001');
+    expect(exportText).not.toContain('my-super-secret-pw');
+    expect(exportText).not.toContain(process.env.CRON_SECRET!);
     expect(exportText).not.toContain('test-private-topic-0001');
   });
 });

@@ -52,6 +52,15 @@ function makeSettings(): AppSettings {
   };
 }
 
+const TEST_USER_A = {
+  id: '11111111-1111-4111-8111-111111111111',
+  username: 'user_a',
+};
+const TEST_USER_B = {
+  id: '22222222-2222-4222-8222-222222222222',
+  username: 'user_b',
+};
+
 let dbSeq = 0;
 
 function nextDbName(): string {
@@ -96,6 +105,7 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
       nowFn: () => now,
       isOnlineFn: () => true,
     });
+    await activeEngine.setCurrentUser(TEST_USER_A);
 
     const tapRes = await activeEngine.enqueueCellTap(
       {
@@ -194,6 +204,7 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
       nowFn: () => now,
       isOnlineFn: () => true,
     });
+    await activeEngine.setCurrentUser(TEST_USER_A);
 
     await activeEngine.enqueueCellTap(
       { action: fajrAction, logDate: '2026-11-21', status: 'DONE' },
@@ -289,6 +300,7 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
       nowFn: () => now,
       isOnlineFn: () => true,
     });
+    await activeEngine.setCurrentUser(TEST_USER_A);
 
     // Tap 1 (attempt_count === 0)
     const tap1 = await activeEngine.enqueueCellTap(
@@ -405,6 +417,7 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
       nowFn: () => now,
       isOnlineFn: () => online,
     });
+    await activeEngine.setCurrentUser(TEST_USER_A);
 
     const m1 = await activeEngine.enqueueCellTap(
       { action: fajrAction, logDate: '2026-11-21', status: 'DONE' },
@@ -515,6 +528,7 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
       nowFn: () => now,
       isOnlineFn: () => true,
     });
+    await activeEngine.setCurrentUser(TEST_USER_A);
 
     // Enqueue poison item & flush -> moves to attention_needed
     const poison = await activeEngine.enqueueCellTap(
@@ -598,6 +612,7 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
       nowFn: () => now,
       isOnlineFn: () => true,
     });
+    await activeEngine.setCurrentUser(TEST_USER_A);
 
     // Cell A (fajrAction on 2026-11-21) is dirty in outbox with DONE
     await activeEngine.enqueueCellTap(
@@ -607,6 +622,7 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
 
     const bootstrapPayload: BootstrapPayload = {
       server_now: new Date(now).toISOString(),
+      user: TEST_USER_A,
       ntfy_configured: false,
       settings: makeSettings(),
       periods: starter.periods,
@@ -772,6 +788,7 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
 
     const initialBootstrap: BootstrapPayload = {
       server_now: '2026-11-29T06:44:34.000Z',
+      user: TEST_USER_A,
       ntfy_configured: false,
       settings: makeSettings(),
       periods: pack.periods,
@@ -805,5 +822,57 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
     expect(afterPush.lastBootstrapAt).toBe('2026-11-29T06:44:34.000Z');
 
     engine.dispose();
+  });
+
+  it('enforces expected_user_id on POST /api/sync, handles 409 USER_MISMATCH, and wipes cleanly on account switch', async () => {
+    const sentBodies: Array<{ expected_user_id?: string }> = [];
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      sentBodies.push(JSON.parse(String(init?.body)) as { expected_user_id?: string });
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 'USER_MISMATCH',
+            message: 'Active session belongs to a different account.',
+          },
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    activeEngine = new OutboxEngine({
+      dbName: activeDbName,
+      fetchFn: fetchMock,
+      isOnlineFn: () => true,
+    });
+
+    // Refuses enqueue when no user is authenticated locally
+    await expect(
+      activeEngine.enqueueCellTap({
+        action: fajrAction,
+        logDate: '2026-11-30',
+        status: 'DONE',
+      }),
+    ).rejects.toThrow(/authenticated user/i);
+
+    await activeEngine.setCurrentUser(TEST_USER_A);
+    await activeEngine.enqueueCellTap(
+      { action: fajrAction, logDate: '2026-11-30', status: 'DONE' },
+      { holdMs: 0 },
+    );
+
+    const mismatchRes = await activeEngine.flushOutbox();
+    expect(mismatchRes.ok).toBe(false);
+    expect(mismatchRes.reason).toBe('user_mismatch');
+    expect(sentBodies[0]?.expected_user_id).toBe(TEST_USER_A.id);
+
+    // Account switch wipes all prior user logs/outbox and sets nextUser cleanly
+    await activeEngine.wipeForAccountSwitch({
+      nextUser: TEST_USER_B,
+      reason: 'user_switched',
+    });
+    const switchedState = await activeEngine.readHydrationState();
+    expect(switchedState.currentUser).toEqual(TEST_USER_B);
+    expect(switchedState.logs).toHaveLength(0);
+    expect(switchedState.outbox).toHaveLength(0);
   });
 });

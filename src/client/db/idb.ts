@@ -40,6 +40,7 @@ export type OutboxState = 'held' | 'pending' | 'in_flight' | 'attention_needed';
 
 export interface OutboxItem {
   mutation_id: string;
+  user_id?: string | null;
   cell_key: string;
   batch_id: string | null;
   state: OutboxState;
@@ -68,6 +69,9 @@ export interface OutboxItem {
 
 export type MetaKey =
   | 'device_id'
+  | 'current_user_id'
+  | 'current_username'
+  | 'pending_logout'
   | 'last_synced_at'
   | 'last_bootstrap_at'
   | 'schema_version'
@@ -76,6 +80,9 @@ export type MetaKey =
 
 export interface MetaValueMap {
   device_id: string;
+  current_user_id: string | null;
+  current_username: string | null;
+  pending_logout: boolean;
   last_synced_at: string | null;
   last_bootstrap_at: string | null;
   schema_version: number;

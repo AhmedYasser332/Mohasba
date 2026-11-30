@@ -3,6 +3,7 @@ import {
   resolveActiveTargetVersion,
   type Action,
   type AppSettings,
+  type AuthUser,
   type AvailabilityOverride,
   type CellStatus,
   type DailyLog,
@@ -18,6 +19,7 @@ import {
   openClientDb,
   runReadOnlyTx,
   runReadWriteTx,
+  wipeAllLocalData,
   type LocalDailyLog,
   type MetaRecord,
   type OutboxItem,
@@ -84,7 +86,12 @@ export interface UndoResult {
 
 export interface FlushResult {
   ok: boolean;
-  reason?: 'offline' | 'locked' | 'auth_required' | 'network_error';
+  reason?:
+    | 'offline'
+    | 'locked'
+    | 'auth_required'
+    | 'user_mismatch'
+    | 'network_error';
   flushedCount: number;
   appliedCount: number;
   attentionCount: number;
@@ -93,13 +100,14 @@ export interface FlushResult {
 
 export interface DrainBeforeCrudResult {
   ok: boolean;
-  reason?: 'offline' | 'auth_required' | 'network_error';
+  reason?: 'offline' | 'auth_required' | 'user_mismatch' | 'network_error';
   remainingActiveCount: number;
   remainingAttentionCount: number;
 }
 
 export interface BootstrapPayload {
   server_now: string;
+  user: AuthUser;
   ntfy_configured: boolean;
   ntfy_source?: NtfySource;
   ntfy_topic_hint?: string | null;
@@ -132,14 +140,31 @@ export interface OfflineEmergencyExport {
   };
 }
 
-export type SyncBroadcastMessage = {
-  type: 'idb_updated';
-  reason: 'enqueue' | 'undo' | 'sync_ack' | 'bootstrap' | 'logs_range' | 'attention' | 'wipe';
-  ts: number;
-};
+export type SyncBroadcastMessage =
+  | {
+      type: 'idb_updated';
+      reason:
+        | 'enqueue'
+        | 'undo'
+        | 'sync_ack'
+        | 'bootstrap'
+        | 'logs_range'
+        | 'attention'
+        | 'wipe';
+      ts: number;
+      senderId?: string;
+    }
+  | {
+      type: 'auth_changed';
+      reason: 'login' | 'logout' | 'user_switched';
+      userId: string | null;
+      ts: number;
+      senderId?: string;
+    };
 
 export interface OutboxEngineOptions {
   dbName?: string;
+  senderId?: string;
   fetchFn?: typeof fetch;
   nowFn?: () => number;
   isOnlineFn?: () => boolean;
@@ -282,6 +307,7 @@ async function getOrCreateDeviceIdInTx(metaStore: {
 
 export class OutboxEngine {
   readonly dbName: string;
+  readonly senderId: string;
   private readonly fetchFn: typeof fetch;
   private readonly nowFn: () => number;
   private readonly isOnlineFn: () => boolean;
@@ -292,6 +318,7 @@ export class OutboxEngine {
 
   constructor(options: OutboxEngineOptions = {}) {
     this.dbName = options.dbName ?? DEFAULT_DB_NAME;
+    this.senderId = options.senderId ?? generateUuid();
     this.fetchFn =
       options.fetchFn ?? ((...args) => globalThis.fetch(...args));
     this.nowFn = options.nowFn ?? (() => Date.now());
@@ -316,11 +343,35 @@ export class OutboxEngine {
     return this.lastCreatedAt;
   }
 
-  private emitBroadcast(reason: SyncBroadcastMessage['reason']): void {
+  private emitBroadcast(
+    reason: Extract<SyncBroadcastMessage, { type: 'idb_updated' }>['reason'],
+  ): void {
     const msg: SyncBroadcastMessage = {
       type: 'idb_updated',
       reason,
       ts: this.nowFn(),
+      senderId: this.senderId,
+    };
+    this.onBroadcast?.(msg);
+    if (this.channel) {
+      try {
+        this.channel.postMessage(msg);
+      } catch {
+        // Channel may be closed during teardown
+      }
+    }
+  }
+
+  private emitAuthBroadcast(
+    reason: 'login' | 'logout' | 'user_switched',
+    userId: string | null,
+  ): void {
+    const msg: SyncBroadcastMessage = {
+      type: 'auth_changed',
+      reason,
+      userId,
+      ts: this.nowFn(),
+      senderId: this.senderId,
     };
     this.onBroadcast?.(msg);
     if (this.channel) {
@@ -385,6 +436,91 @@ export class OutboxEngine {
     );
   }
 
+  async setCurrentUser(
+    user: AuthUser,
+    options?: { broadcast?: boolean },
+  ): Promise<void> {
+    await runReadWriteTx(
+      ['meta'],
+      async (tx) => {
+        const metaStore = tx.objectStore('meta');
+        await metaStore.put({ key: 'current_user_id', value: user.id });
+        await metaStore.put({ key: 'current_username', value: user.username });
+        await metaStore.put({ key: 'pending_logout', value: false });
+        await metaStore.put({ key: 'last_auth_error', value: null });
+      },
+      this.dbName,
+    );
+    if (options?.broadcast) {
+      this.emitAuthBroadcast('login', user.id);
+    }
+  }
+
+  async markAuthRequired(code: string = 'AUTH_REQUIRED'): Promise<void> {
+    await runReadWriteTx(
+      ['meta'],
+      async (tx) => {
+        await tx.objectStore('meta').put({ key: 'last_auth_error', value: code });
+      },
+      this.dbName,
+    );
+  }
+
+  async setPendingLogout(pending: boolean): Promise<void> {
+    await runReadWriteTx(
+      ['meta'],
+      async (tx) => {
+        await tx.objectStore('meta').put({ key: 'pending_logout', value: pending });
+      },
+      this.dbName,
+    );
+  }
+
+  /**
+   * Acquires the cross-tab sync drain lock before wiping all local IDB stores so
+   * an in-flight flush can never race with sign-out or account switching.
+   */
+  async wipeForAccountSwitch(
+    options: {
+      nextUser?: AuthUser | null;
+      pendingLogout?: boolean;
+      reason?: 'login' | 'logout' | 'user_switched';
+    } = {},
+  ): Promise<void> {
+    await this.withDrainLock(false, async () => {
+      await wipeAllLocalData(this.dbName);
+      if (options.nextUser || options.pendingLogout) {
+        await runReadWriteTx(
+          ['meta'],
+          async (tx) => {
+            const metaStore = tx.objectStore('meta');
+            if (options.nextUser) {
+              await metaStore.put({
+                key: 'current_user_id',
+                value: options.nextUser.id,
+              });
+              await metaStore.put({
+                key: 'current_username',
+                value: options.nextUser.username,
+              });
+              await metaStore.put({ key: 'pending_logout', value: false });
+            }
+            if (options.pendingLogout) {
+              await metaStore.put({ key: 'pending_logout', value: true });
+            }
+          },
+          this.dbName,
+        );
+      }
+    });
+
+    if (options.reason) {
+      this.emitAuthBroadcast(options.reason, options.nextUser?.id ?? null);
+    } else {
+      this.emitBroadcast('wipe');
+    }
+  }
+
   /**
    * Atomically writes 1 or more cell mutations to `logs` + `outbox` in ONE readwrite transaction (<50ms).
    * - Coalesces ONLY when an existing outbox item for `cell_key` has `attempt_count === 0`.
@@ -419,6 +555,17 @@ export class OutboxEngine {
         const outboxStore = tx.objectStore('outbox');
 
         const deviceId = await getOrCreateDeviceIdInTx(metaStore);
+        const currentUserRec = await metaStore.get('current_user_id');
+        const currentUserId =
+          typeof currentUserRec?.value === 'string' &&
+          currentUserRec.value.length > 0
+            ? currentUserRec.value
+            : null;
+        if (!currentUserId) {
+          throw new Error(
+            'Cannot enqueue mutations without an authenticated user in local storage.',
+          );
+        }
 
         const writtenItems: OutboxItem[] = [];
         const writtenLogs: LocalDailyLog[] = [];
@@ -473,6 +620,7 @@ export class OutboxEngine {
           if (existingMutable) {
             outboxItem = {
               ...existingMutable,
+              user_id: currentUserId,
               batch_id: batchId,
               state: nextState,
               hold_until: holdUntil,
@@ -494,6 +642,7 @@ export class OutboxEngine {
               cellOutbox.length > 0 ? cellOutbox[cellOutbox.length - 1]! : null;
             outboxItem = {
               mutation_id: generateUuid(),
+              user_id: currentUserId,
               cell_key: cellKey,
               batch_id: batchId,
               state: nextState,
@@ -701,6 +850,8 @@ export class OutboxEngine {
 
   private async markNextBatchInFlight(): Promise<{
     deviceId: string;
+    userId: string | null;
+    userMismatch: boolean;
     batch: OutboxItem[];
   }> {
     const nowMs = this.nowFn();
@@ -711,6 +862,11 @@ export class OutboxEngine {
         const outboxStore = tx.objectStore('outbox');
 
         const deviceId = await getOrCreateDeviceIdInTx(metaStore);
+        const userRec = await metaStore.get('current_user_id');
+        const currentUserId =
+          typeof userRec?.value === 'string' && userRec.value.length > 0
+            ? userRec.value
+            : null;
 
         const pending = await outboxStore.index('by_state').getAll('pending');
         pending.sort((a, b) => {
@@ -718,11 +874,33 @@ export class OutboxEngine {
           return a.mutation_id.localeCompare(b.mutation_id);
         });
 
+        if (pending.length === 0) {
+          return {
+            deviceId,
+            userId: currentUserId,
+            userMismatch: false,
+            batch: [],
+          };
+        }
+
         const batch = pending.slice(0, MAX_SYNC_BATCH_SIZE);
+        if (
+          !currentUserId ||
+          batch.some((item) => item.user_id !== currentUserId)
+        ) {
+          return {
+            deviceId,
+            userId: currentUserId,
+            userMismatch: true,
+            batch: [],
+          };
+        }
+
         const updatedBatch: OutboxItem[] = [];
         for (const item of batch) {
           const frozen: OutboxItem = {
             ...item,
+            user_id: currentUserId,
             state: 'in_flight',
             attempt_count: item.attempt_count + 1,
             updated_at: nowMs,
@@ -731,13 +909,19 @@ export class OutboxEngine {
           updatedBatch.push(frozen);
         }
 
-        return { deviceId, batch: updatedBatch };
+        return {
+          deviceId,
+          userId: currentUserId,
+          userMismatch: false,
+          batch: updatedBatch,
+        };
       },
       this.dbName,
     );
   }
 
   private async revertInFlightToPending(
+    batchUserId: string,
     mutationIds: readonly string[],
     options: { authError?: string | null; incrementFailure?: boolean } = {},
   ): Promise<void> {
@@ -747,6 +931,11 @@ export class OutboxEngine {
       async (tx) => {
         const outboxStore = tx.objectStore('outbox');
         const metaStore = tx.objectStore('meta');
+
+        const activeUserRec = await metaStore.get('current_user_id');
+        if (activeUserRec?.value !== batchUserId) {
+          return;
+        }
 
         for (const id of mutationIds) {
           const item = await outboxStore.get(id);
@@ -780,14 +969,21 @@ export class OutboxEngine {
   }
 
   private async markBatchAttentionNeeded(
+    batchUserId: string,
     mutationIds: readonly string[],
     httpStatus: number,
     errorMessage: string,
   ): Promise<void> {
     const nowMs = this.nowFn();
     await runReadWriteTx(
-      ['outbox'],
+      ['outbox', 'meta'],
       async (tx) => {
+        const metaStore = tx.objectStore('meta');
+        const activeUserRec = await metaStore.get('current_user_id');
+        if (activeUserRec?.value !== batchUserId) {
+          return;
+        }
+
         const outboxStore = tx.objectStore('outbox');
         for (const id of mutationIds) {
           const item = await outboxStore.get(id);
@@ -807,9 +1003,11 @@ export class OutboxEngine {
   }
 
   private async applySyncAckResults(
+    batchUserId: string,
     serverNow: string,
     results: readonly SyncResultItem[],
   ): Promise<{
+    abortedUserMismatch: boolean;
     appliedCount: number;
     attentionCount: number;
     raceConflictCount: number;
@@ -821,6 +1019,16 @@ export class OutboxEngine {
         const outboxStore = tx.objectStore('outbox');
         const logsStore = tx.objectStore('logs');
         const metaStore = tx.objectStore('meta');
+
+        const activeUserRec = await metaStore.get('current_user_id');
+        if (activeUserRec?.value !== batchUserId) {
+          return {
+            abortedUserMismatch: true,
+            appliedCount: 0,
+            attentionCount: 0,
+            raceConflictCount: 0,
+          };
+        }
 
         let appliedCount = 0;
         let attentionCount = 0;
@@ -901,12 +1109,19 @@ export class OutboxEngine {
         await metaStore.put({ key: 'last_auth_error', value: null });
         await metaStore.put({ key: 'last_synced_at', value: serverNow });
 
-        return { appliedCount, attentionCount, raceConflictCount };
+        return {
+          abortedUserMismatch: false,
+          appliedCount,
+          attentionCount,
+          raceConflictCount,
+        };
       },
       this.dbName,
     );
 
-    this.emitBroadcast('sync_ack');
+    if (!counts.abortedUserMismatch) {
+      this.emitBroadcast('sync_ack');
+    }
     return counts;
   }
 
@@ -942,9 +1157,10 @@ export class OutboxEngine {
       let passes = 0;
 
       const abortWithNetworkError = async (
+        batchUserId: string,
         mutationIds: readonly string[],
       ): Promise<FlushResult> => {
-        await this.revertInFlightToPending(mutationIds, {
+        await this.revertInFlightToPending(batchUserId, mutationIds, {
           incrementFailure: true,
         });
         const remaining = await this.getActiveOutboxCount();
@@ -973,8 +1189,24 @@ export class OutboxEngine {
           };
         }
 
-        const { deviceId, batch } = await this.markNextBatchInFlight();
-        if (batch.length === 0) {
+        const {
+          deviceId,
+          userId: batchUserId,
+          userMismatch,
+          batch,
+        } = await this.markNextBatchInFlight();
+        if (userMismatch) {
+          const remaining = await this.getActiveOutboxCount();
+          return {
+            ok: false,
+            reason: 'user_mismatch' as const,
+            flushedCount,
+            appliedCount,
+            attentionCount,
+            remainingActiveCount: remaining,
+          };
+        }
+        if (batch.length === 0 || !batchUserId) {
           break;
         }
 
@@ -989,6 +1221,7 @@ export class OutboxEngine {
             credentials: 'same-origin',
             body: JSON.stringify({
               device_id: deviceId,
+              expected_user_id: batchUserId,
               mutations: batch.map(toSyncMutation),
             }),
             signal:
@@ -1010,7 +1243,7 @@ export class OutboxEngine {
                 ? `${err.name}: ${err.message}`
                 : 'Network error / timeout',
           });
-          return abortWithNetworkError(mutationIds);
+          return abortWithNetworkError(batchUserId, mutationIds);
         }
 
         const netMs =
@@ -1033,8 +1266,8 @@ export class OutboxEngine {
             reqId,
             detail: 'Auth required',
           });
-          await this.revertInFlightToPending(mutationIds, {
-            authError: 'UNLOCK_REQUIRED',
+          await this.revertInFlightToPending(batchUserId, mutationIds, {
+            authError: 'AUTH_REQUIRED',
           });
           const remaining = await this.getActiveOutboxCount();
           return {
@@ -1045,6 +1278,41 @@ export class OutboxEngine {
             attentionCount,
             remainingActiveCount: remaining,
           };
+        }
+
+        if (response.status === 409) {
+          let errCode = '';
+          try {
+            const parsedErr = (await response.json()) as {
+              error?: { code?: string };
+            };
+            errCode = parsedErr.error?.code ?? '';
+          } catch {
+            // ignore
+          }
+          if (errCode === 'USER_MISMATCH') {
+            recordDebugEvent({
+              level: 'warn',
+              kind: 'sync',
+              name: 'POST /api/sync',
+              status: 409,
+              netMs,
+              ...timing,
+              reqId,
+              detail: 'USER_MISMATCH: active session belongs to a different account',
+            });
+            await this.revertInFlightToPending(batchUserId, mutationIds);
+            const remaining = await this.getActiveOutboxCount();
+            return {
+              ok: false,
+              reason: 'user_mismatch' as const,
+              flushedCount,
+              appliedCount,
+              attentionCount,
+              remainingActiveCount: remaining,
+            };
+          }
+          return abortWithNetworkError(batchUserId, mutationIds);
         }
 
         if (response.status === 400 || response.status === 422) {
@@ -1060,6 +1328,7 @@ export class OutboxEngine {
             detail: errText.slice(0, 200),
           });
           await this.markBatchAttentionNeeded(
+            batchUserId,
             mutationIds,
             response.status,
             errText.slice(0, 300),
@@ -1081,7 +1350,7 @@ export class OutboxEngine {
             reqId,
             detail: `HTTP ${response.status}`,
           });
-          return abortWithNetworkError(mutationIds);
+          return abortWithNetworkError(batchUserId, mutationIds);
         }
 
         let data: { server_now: string; results: SyncResultItem[] };
@@ -1114,13 +1383,25 @@ export class OutboxEngine {
             detail:
               err instanceof Error ? err.message : 'Invalid sync JSON response',
           });
-          return abortWithNetworkError(mutationIds);
+          return abortWithNetworkError(batchUserId, mutationIds);
         }
 
         const ackSummary = await this.applySyncAckResults(
+          batchUserId,
           data.server_now,
           data.results,
         );
+        if (ackSummary.abortedUserMismatch) {
+          const remaining = await this.getActiveOutboxCount();
+          return {
+            ok: false,
+            reason: 'user_mismatch' as const,
+            flushedCount,
+            appliedCount,
+            attentionCount,
+            remainingActiveCount: remaining,
+          };
+        }
         recordDebugEvent({
           level:
             ackSummary.attentionCount > 0
@@ -1213,9 +1494,11 @@ export class OutboxEngine {
       reason:
         flushRes.reason === 'auth_required'
           ? 'auth_required'
-          : flushRes.reason === 'offline'
-            ? 'offline'
-            : 'network_error',
+          : flushRes.reason === 'user_mismatch'
+            ? 'user_mismatch'
+            : flushRes.reason === 'offline'
+              ? 'offline'
+              : 'network_error',
       remainingActiveCount: counts.activeCount,
       remainingAttentionCount: counts.attentionCount,
     };
@@ -1235,115 +1518,172 @@ export class OutboxEngine {
     const isDelta = options.isDelta ?? false;
     const nowIso = new Date(this.nowFn()).toISOString();
 
-    const summary = await runReadWriteTx(
-      ['snapshot', 'logs', 'outbox', 'meta'],
-      async (tx) => {
-        const snapshotStore = tx.objectStore('snapshot');
-        const logsStore = tx.objectStore('logs');
-        const outboxStore = tx.objectStore('outbox');
-        const metaStore = tx.objectStore('meta');
+    const lockResult = await this.withDrainLock(false, async () =>
+      runReadWriteTx(
+        ['snapshot', 'logs', 'outbox', 'meta'],
+        async (tx) => {
+          const snapshotStore = tx.objectStore('snapshot');
+          const logsStore = tx.objectStore('logs');
+          const outboxStore = tx.objectStore('outbox');
+          const metaStore = tx.objectStore('meta');
 
-        await Promise.all([
-          snapshotStore.put({
-            key: 'settings',
-            value: payload.settings,
-            updated_at: nowIso,
-          }),
-          snapshotStore.put({
-            key: 'periods',
-            value: payload.periods,
-            updated_at: nowIso,
-          }),
-          snapshotStore.put({
-            key: 'actions',
-            value: payload.actions,
-            updated_at: nowIso,
-          }),
-          snapshotStore.put({
-            key: 'target_versions',
-            value: payload.target_versions,
-            updated_at: nowIso,
-          }),
-        ]);
-
-        const validActionIds = new Set(payload.actions.map((a) => a.id));
-        const outboxItems = await outboxStore.getAll();
-        const dirtyCellKeys = new Set<string>();
-
-        // Prune attention_needed outbox items whose parent action was permanently deleted
-        for (const item of outboxItems) {
+          const [pendingLogoutRec, userIdRec] = await Promise.all([
+            metaStore.get('pending_logout'),
+            metaStore.get('current_user_id'),
+          ]);
+          const existingUserId =
+            typeof userIdRec?.value === 'string' && userIdRec.value.length > 0
+              ? userIdRec.value
+              : null;
           if (
-            item.state === 'attention_needed' &&
-            !validActionIds.has(item.action_id)
+            pendingLogoutRec?.value === true ||
+            (existingUserId !== null && existingUserId !== payload.user.id)
           ) {
-            await outboxStore.delete(item.mutation_id);
-            continue;
+            return { skippedDirtyCells: [] as string[], mergedLogCount: 0, aborted: true };
           }
-          dirtyCellKeys.add(item.cell_key);
-        }
 
-        const qadaaEligibleActionIds = new Set(
-          payload.actions
-            .filter((a) => a.is_qadaa_eligible)
-            .map((a) => a.id),
-        );
-        const serverLogKeys = new Set(
-          payload.daily_logs.map((l) => makeCellKey(l.action_id, l.log_date)),
-        );
+          await Promise.all([
+            snapshotStore.put({
+              key: 'settings',
+              value: payload.settings,
+              updated_at: nowIso,
+            }),
+            snapshotStore.put({
+              key: 'periods',
+              value: payload.periods,
+              updated_at: nowIso,
+            }),
+            snapshotStore.put({
+              key: 'actions',
+              value: payload.actions,
+              updated_at: nowIso,
+            }),
+            snapshotStore.put({
+              key: 'target_versions',
+              value: payload.target_versions,
+              updated_at: nowIso,
+            }),
+          ]);
 
-        // Prune cached local logs belonging to permanently deleted actions, and on full bootstrap
-        // reconcile stale >90d open Qadaa rows that were resolved or dismissed on another device.
-        const existingLocalLogs = await logsStore.getAll();
-        for (const localLog of existingLocalLogs) {
-          if (dirtyCellKeys.has(localLog.cell_key)) continue;
-          const isOrphanedAction = !validActionIds.has(localLog.action_id);
-          const isStaleOpenQadaa =
-            !isDelta &&
-            localLog.status === 'MISSED' &&
-            !localLog.qadaa_dismissed_at &&
-            qadaaEligibleActionIds.has(localLog.action_id) &&
-            !serverLogKeys.has(localLog.cell_key);
-          if (isOrphanedAction || isStaleOpenQadaa) {
-            await logsStore.delete(localLog.cell_key);
+          const validActionIds = new Set(payload.actions.map((a) => a.id));
+          const outboxItems = await outboxStore.getAll();
+          const dirtyCellKeys = new Set<string>();
+
+          // Prune attention_needed outbox items whose parent action was permanently deleted
+          for (const item of outboxItems) {
+            if (
+              item.state === 'attention_needed' &&
+              !validActionIds.has(item.action_id)
+            ) {
+              await outboxStore.delete(item.mutation_id);
+              continue;
+            }
+            dirtyCellKeys.add(item.cell_key);
           }
-        }
 
-        const skippedDirtyCells: string[] = [];
-        let mergedLogCount = 0;
-
-        for (const serverLog of payload.daily_logs) {
-          const cellKey = makeCellKey(serverLog.action_id, serverLog.log_date);
-          if (dirtyCellKeys.has(cellKey)) {
-            skippedDirtyCells.push(cellKey);
-            continue;
-          }
-          await logsStore.put(
-            toLocalDailyLog(serverLog, serverLog.row_version),
+          const qadaaEligibleActionIds = new Set(
+            payload.actions
+              .filter((a) => a.is_qadaa_eligible)
+              .map((a) => a.id),
           );
-          mergedLogCount += 1;
-        }
+          const serverLogKeys = new Set(
+            payload.daily_logs.map((l) => makeCellKey(l.action_id, l.log_date)),
+          );
 
-        await metaStore.put({ key: 'last_synced_at', value: payload.server_now });
-        await metaStore.put({
-          key: 'last_bootstrap_at',
-          value: payload.server_now,
-        });
-        await metaStore.put({ key: 'last_auth_error', value: null });
+          // Prune cached local logs belonging to permanently deleted actions, and on full bootstrap
+          // reconcile stale >90d open Qadaa rows that were resolved or dismissed on another device.
+          const existingLocalLogs = await logsStore.getAll();
+          for (const localLog of existingLocalLogs) {
+            if (dirtyCellKeys.has(localLog.cell_key)) continue;
+            const isOrphanedAction = !validActionIds.has(localLog.action_id);
+            const isStaleOpenQadaa =
+              !isDelta &&
+              localLog.status === 'MISSED' &&
+              !localLog.qadaa_dismissed_at &&
+              qadaaEligibleActionIds.has(localLog.action_id) &&
+              !serverLogKeys.has(localLog.cell_key);
+            if (isOrphanedAction || isStaleOpenQadaa) {
+              await logsStore.delete(localLog.cell_key);
+            }
+          }
 
-        return { skippedDirtyCells, mergedLogCount };
-      },
-      this.dbName,
+          const skippedDirtyCells: string[] = [];
+          let mergedLogCount = 0;
+
+          for (const serverLog of payload.daily_logs) {
+            const cellKey = makeCellKey(serverLog.action_id, serverLog.log_date);
+            if (dirtyCellKeys.has(cellKey)) {
+              skippedDirtyCells.push(cellKey);
+              continue;
+            }
+            await logsStore.put(
+              toLocalDailyLog(serverLog, serverLog.row_version),
+            );
+            mergedLogCount += 1;
+          }
+
+          await metaStore.put({
+            key: 'current_user_id',
+            value: payload.user.id,
+          });
+          await metaStore.put({
+            key: 'current_username',
+            value: payload.user.username,
+          });
+          await metaStore.put({ key: 'pending_logout', value: false });
+          await metaStore.put({ key: 'last_synced_at', value: payload.server_now });
+          await metaStore.put({
+            key: 'last_bootstrap_at',
+            value: payload.server_now,
+          });
+          await metaStore.put({ key: 'last_auth_error', value: null });
+
+          return { skippedDirtyCells, mergedLogCount, aborted: false };
+        },
+        this.dbName,
+      ),
     );
 
-    this.emitBroadcast('bootstrap');
-    return summary;
+    const summary = lockResult.acquired
+      ? lockResult.value
+      : { skippedDirtyCells: [] as string[], mergedLogCount: 0, aborted: true };
+
+    if (!summary.aborted) {
+      this.emitBroadcast('bootstrap');
+    }
+    return {
+      skippedDirtyCells: summary.skippedDirtyCells,
+      mergedLogCount: summary.mergedLogCount,
+    };
   }
 
   /**
    * Lazy-loads >90d historical logs from `GET /api/logs?from=&to=` and caches into IDB
-   * while still protecting dirty `outbox` cells.
+   * while still protecting dirty `outbox` cells and preventing cross-user writes.
    */
   async fetchAndCacheLogsRange(from: string, to: string): Promise<DailyLog[]> {
+    const preState = await runReadOnlyTx(
+      ['meta'],
+      async (tx) => {
+        const metaStore = tx.objectStore('meta');
+        const [uRec, logoutRec] = await Promise.all([
+          metaStore.get('current_user_id'),
+          metaStore.get('pending_logout'),
+        ]);
+        return {
+          userId:
+            typeof uRec?.value === 'string' && uRec.value.length > 0
+              ? uRec.value
+              : null,
+          pendingLogout: logoutRec?.value === true,
+        };
+      },
+      this.dbName,
+    );
+    if (!preState.userId || preState.pendingLogout) {
+      return [];
+    }
+
     const params = new URLSearchParams({ from, to });
     const response = await this.fetchFn(`/api/logs?${params.toString()}`, {
       method: 'GET',
@@ -1361,9 +1701,22 @@ export class OutboxEngine {
       daily_logs: DailyLog[];
     };
 
-    await runReadWriteTx(
-      ['logs', 'outbox'],
+    const wrote = await runReadWriteTx(
+      ['logs', 'outbox', 'meta'],
       async (tx) => {
+        const metaStore = tx.objectStore('meta');
+        const [uRec, logoutRec] = await Promise.all([
+          metaStore.get('current_user_id'),
+          metaStore.get('pending_logout'),
+        ]);
+        const currentId =
+          typeof uRec?.value === 'string' && uRec.value.length > 0
+            ? uRec.value
+            : null;
+        if (logoutRec?.value === true || currentId !== preState.userId) {
+          return false;
+        }
+
         const logsStore = tx.objectStore('logs');
         const outboxStore = tx.objectStore('outbox');
         const outboxItems = await outboxStore.getAll();
@@ -1376,10 +1729,14 @@ export class OutboxEngine {
           }
           await logsStore.put(toLocalDailyLog(row, row.row_version));
         }
+        return true;
       },
       this.dbName,
     );
 
+    if (!wrote) {
+      return [];
+    }
     this.emitBroadcast('logs_range');
     return data.daily_logs;
   }
@@ -1537,6 +1894,8 @@ export class OutboxEngine {
   }
 
   async readHydrationState(): Promise<{
+    currentUser: AuthUser | null;
+    pendingLogout: boolean;
     settings: AppSettings | null;
     periods: Period[];
     actions: Action[];
@@ -1567,6 +1926,9 @@ export class OutboxEngine {
           bootstrapRec,
           failRec,
           authRec,
+          userIdRec,
+          usernameRec,
+          pendingLogoutRec,
         ] = await Promise.all([
           snapshotStore.get('settings'),
           snapshotStore.get('periods'),
@@ -1578,9 +1940,26 @@ export class OutboxEngine {
           metaStore.get('last_bootstrap_at'),
           metaStore.get('consecutive_failures'),
           metaStore.get('last_auth_error'),
+          metaStore.get('current_user_id'),
+          metaStore.get('current_username'),
+          metaStore.get('pending_logout'),
         ]);
 
+        const currentUserId =
+          typeof userIdRec?.value === 'string' && userIdRec.value.length > 0
+            ? userIdRec.value
+            : null;
+        const currentUsername =
+          typeof usernameRec?.value === 'string' && usernameRec.value.length > 0
+            ? usernameRec.value
+            : null;
+
         return {
+          currentUser:
+            currentUserId && currentUsername
+              ? { id: currentUserId, username: currentUsername }
+              : null,
+          pendingLogout: pendingLogoutRec?.value === true,
           settings: (settingsRec?.value as AppSettings | undefined) ?? null,
           periods: (periodsRec?.value as Period[] | undefined) ?? [],
           actions: (actionsRec?.value as Action[] | undefined) ?? [],

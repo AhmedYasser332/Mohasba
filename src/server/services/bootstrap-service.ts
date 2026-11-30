@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { AuthUser } from '@/domain/auth-rules';
 import {
   addDaysIso,
   parseIsoDateParts,
@@ -20,8 +21,8 @@ import {
   type Period,
   type TargetVersion,
 } from '@/domain/types';
+import { deriveUserScopedUuid, scopeBundleForUser } from '@/domain/uuid-scope';
 import type { z } from 'zod';
-import type { RuntimeConfig } from '../config';
 import {
   buildNtfyStatusMeta,
   fetchAppSettings,
@@ -39,6 +40,7 @@ import { updateSettings, type SettingsPatchSchema } from './crud-service';
 
 export interface BootstrapResponse {
   server_now: string;
+  user: AuthUser;
   ntfy_configured: boolean;
   ntfy_source: NtfySource;
   ntfy_topic_hint: string | null;
@@ -51,11 +53,12 @@ export interface BootstrapResponse {
 }
 
 export async function getBootstrap(params: {
-  config: RuntimeConfig;
   supabase: SupabaseClient;
+  user: AuthUser;
   since?: string | null;
 }): Promise<BootstrapResponse> {
-  const { config, supabase, since } = params;
+  const { supabase, user, since } = params;
+  const userId = user.id;
 
   let sinceMs: number | null = null;
   if (since !== undefined && since !== null && since.trim() !== '') {
@@ -73,20 +76,23 @@ export async function getBootstrap(params: {
   const serverNow = new Date().toISOString();
 
   const [settingsResult, periodsRes, actionsRes, targetsRes] = await Promise.all([
-    fetchAppSettingsWithNtfySecrets(supabase),
+    fetchAppSettingsWithNtfySecrets(supabase, userId),
     supabase
       .from('periods')
       .select('*')
+      .eq('user_id', userId)
       .order('sort_order', { ascending: true })
       .order('id', { ascending: true }),
     supabase
       .from('actions')
       .select('*')
+      .eq('user_id', userId)
       .order('sort_order', { ascending: true })
       .order('id', { ascending: true }),
     supabase
       .from('target_versions')
       .select('*')
+      .eq('user_id', userId)
       .order('effective_from', { ascending: true })
       .order('id', { ascending: true }),
   ]);
@@ -117,19 +123,19 @@ export async function getBootstrap(params: {
   let daily_logs: DailyLog[];
 
   if (sinceMs !== null) {
-    // Delta mode: apply 5-minute safety overlap to eliminate clock-skew / in-flight transaction misses.
     const overlapIso = new Date(sinceMs - 5 * 60 * 1000).toISOString();
-    daily_logs = await fetchAllDailyLogsKeyset(supabase, (q) =>
+    daily_logs = await fetchAllDailyLogsKeyset(supabase, userId, (q) =>
       q.gte('updated_at', overlapIso),
     );
   } else {
-    // Full mode: complete 90-day window + ALL open Qadaa rows (including >90d), deduplicated.
     const todayIslamic = resolveIslamicDate(Date.now(), settings);
     const cutoff90d = addDaysIso(todayIslamic, -90);
 
     const [recentLogs, openQadaaLogs] = await Promise.all([
-      fetchAllDailyLogsKeyset(supabase, (q) => q.gte('log_date', cutoff90d)),
-      fetchAllDailyLogsKeyset(supabase, (q) =>
+      fetchAllDailyLogsKeyset(supabase, userId, (q) =>
+        q.gte('log_date', cutoff90d),
+      ),
+      fetchAllDailyLogsKeyset(supabase, userId, (q) =>
         q
           .eq('status', 'MISSED')
           .is('qadaa_dismissed_at', null)
@@ -156,11 +162,11 @@ export async function getBootstrap(params: {
   const ntfyMeta = buildNtfyStatusMeta({
     ntfyTopicUrlDb,
     ntfyAccessTokenDb,
-    envTopicUrl: config.ntfyTopicUrl,
   });
 
   return {
     server_now: serverNow,
+    user: { id: user.id, username: user.username },
     ...ntfyMeta,
     settings,
     periods,
@@ -170,22 +176,11 @@ export async function getBootstrap(params: {
   };
 }
 
-async function deriveDeterministicCustomUuid(seed: string): Promise<string> {
-  const bytes = new TextEncoder().encode(seed);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
-  const h = new Uint8Array(hashBuffer).slice(0, 16);
-  // Stamp RFC-4122 v4 version (4) and variant (10xx) bits
-  h[6] = ((h[6] ?? 0) & 0x0f) | 0x40;
-  h[8] = ((h[8] ?? 0) & 0x3f) | 0x80;
-  const hex = Array.from(h, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-
 export type BootstrapInitMode = 'starter_pack' | 'blank' | 'template';
 
 export async function initStarterPack(params: {
   supabase: SupabaseClient;
-  config?: RuntimeConfig;
+  userId: string;
   mode: BootstrapInitMode;
   level?: TemplateLevelId;
   excludedPeriodIds?: readonly string[];
@@ -205,7 +200,7 @@ export async function initStarterPack(params: {
 }> {
   const {
     supabase,
-    config,
+    userId,
     mode,
     level,
     excludedPeriodIds,
@@ -216,7 +211,7 @@ export async function initStarterPack(params: {
     requestId,
     activeFromIso,
   } = params;
-  let settings = await fetchAppSettings(supabase);
+  let settings = await fetchAppSettings(supabase, userId);
 
   if (settings.onboarding_completed) {
     return {
@@ -300,11 +295,10 @@ export async function initStarterPack(params: {
           `custom_actions[${idx}].period_id (${item.period_id}) is not an active period in template "${resolvedLevel}".`,
         );
       }
-      const id =
-        item.id ??
-        (await deriveDeterministicCustomUuid(
-          `mohasba:custom:${resolvedLevel}:${item.period_id}:${idx}:${item.title.trim()}`,
-        ));
+      const id = deriveUserScopedUuid(
+        userId,
+        `custom:${item.id ?? `${resolvedLevel}:${item.period_id}:${idx}:${item.title.trim()}`}`,
+      );
       resolvedCustomActions.push({
         id,
         period_id: item.period_id,
@@ -312,7 +306,7 @@ export async function initStarterPack(params: {
       });
     }
 
-    preparedBundle = customizeTemplateBundle({
+    const rawCustomized = customizeTemplateBundle({
       level: resolvedLevel,
       activeFromIso: effectiveActiveFrom,
       excludedPeriodIds,
@@ -321,22 +315,27 @@ export async function initStarterPack(params: {
       ntfyAllPeriodsEnabled,
     });
 
-    if (preparedBundle.periods.length === 0 || preparedBundle.actions.length === 0) {
+    if (rawCustomized.periods.length === 0 || rawCustomized.actions.length === 0) {
       throw new ServiceError(
         400,
         'VALIDATION_ERROR',
         'Template selection must retain at least 1 period and 1 action. Use mode "blank" to start empty.',
       );
     }
+
+    preparedBundle = scopeBundleForUser(rawCustomized, userId);
   } else if (mode === 'starter_pack') {
-    preparedBundle = buildStarterPack(effectiveActiveFrom);
+    preparedBundle = scopeBundleForUser(
+      buildStarterPack(effectiveActiveFrom),
+      userId,
+    );
   }
 
   // Apply and validate any optional Step 2 settings patch BEFORE seeding schema rows
   if (settingsPatch && Object.keys(settingsPatch).length > 0) {
     const updatedSettingsRes = await updateSettings({
       supabase,
-      config,
+      userId,
       patch: settingsPatch,
       requestId,
     });
@@ -353,7 +352,10 @@ export async function initStarterPack(params: {
     if (preparedBundle.periods.length > 0) {
       const { error: pErr } = await supabase
         .from('periods')
-        .upsert(preparedBundle.periods, { onConflict: 'id', ignoreDuplicates: true });
+        .upsert(
+          preparedBundle.periods.map((p) => ({ ...p, user_id: userId })),
+          { onConflict: 'id', ignoreDuplicates: true },
+        );
       if (pErr) {
         throw new Error(`Template periods seed failed: ${pErr.message}`);
       }
@@ -362,7 +364,10 @@ export async function initStarterPack(params: {
     if (preparedBundle.actions.length > 0) {
       const { error: aErr } = await supabase
         .from('actions')
-        .upsert(preparedBundle.actions, { onConflict: 'id', ignoreDuplicates: true });
+        .upsert(
+          preparedBundle.actions.map((a) => ({ ...a, user_id: userId })),
+          { onConflict: 'id', ignoreDuplicates: true },
+        );
       if (aErr) {
         throw new Error(`Template actions seed failed: ${aErr.message}`);
       }
@@ -371,10 +376,13 @@ export async function initStarterPack(params: {
     if (preparedBundle.targetVersions.length > 0) {
       const { error: tErr } = await supabase
         .from('target_versions')
-        .upsert(preparedBundle.targetVersions, {
-          onConflict: 'id',
-          ignoreDuplicates: true,
-        });
+        .upsert(
+          preparedBundle.targetVersions.map((tv) => ({ ...tv, user_id: userId })),
+          {
+            onConflict: 'id',
+            ignoreDuplicates: true,
+          },
+        );
       if (tErr) {
         throw new Error(
           `Template target_versions seed failed: ${tErr.message}`,
@@ -389,7 +397,7 @@ export async function initStarterPack(params: {
       onboarding_completed: true,
       updated_at: new Date().toISOString(),
     })
-    .eq('id', 1)
+    .eq('user_id', userId)
     .select('*')
     .single();
 
@@ -400,12 +408,13 @@ export async function initStarterPack(params: {
   }
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'onboarding_initialized',
     request_id: requestId,
     entity_type: 'app_settings',
-    entity_id: '1',
+    entity_id: userId,
     summary:
       mode === 'template'
         ? `Initialized onboarding with template ${level ?? 'level_1'} (${seededPeriodsCount} periods, ${seededActionsCount} actions).`
@@ -446,6 +455,7 @@ export interface MergeTemplateResult {
  */
 export async function mergeTemplateIntoWorkspace(params: {
   supabase: SupabaseClient;
+  userId: string;
   level: TemplateLevelId;
   excludedPeriodIds?: readonly string[];
   excludedActionIds?: readonly string[];
@@ -454,6 +464,7 @@ export async function mergeTemplateIntoWorkspace(params: {
 }): Promise<MergeTemplateResult> {
   const {
     supabase,
+    userId,
     level,
     excludedPeriodIds,
     excludedActionIds,
@@ -461,7 +472,7 @@ export async function mergeTemplateIntoWorkspace(params: {
     requestId,
   } = params;
 
-  const settings = await fetchAppSettings(supabase);
+  const settings = await fetchAppSettings(supabase, userId);
   if (!settings.onboarding_completed) {
     throw new ServiceError(
       409,
@@ -489,14 +500,16 @@ export async function mergeTemplateIntoWorkspace(params: {
     supabase
       .from('periods')
       .select('*')
+      .eq('user_id', userId)
       .order('sort_order', { ascending: true })
       .order('id', { ascending: true }),
     supabase
       .from('actions')
       .select('*')
+      .eq('user_id', userId)
       .order('sort_order', { ascending: true })
       .order('id', { ascending: true }),
-    supabase.from('target_versions').select('id'),
+    supabase.from('target_versions').select('id').eq('user_id', userId),
   ]);
 
   if (periodsRes.error) {
@@ -529,7 +542,7 @@ export async function mergeTemplateIntoWorkspace(params: {
     existingTargetVersionIds,
     excludedPeriodIds,
     excludedActionIds,
-    generateId: () => crypto.randomUUID(),
+    userId,
   });
 
   const insertedPeriodIds: string[] = [];
@@ -537,15 +550,25 @@ export async function mergeTemplateIntoWorkspace(params: {
 
   const rollbackPartialMerge = async (): Promise<void> => {
     if (insertedActionIds.length > 0) {
-      await supabase.from('actions').delete().in('id', insertedActionIds);
+      await supabase
+        .from('actions')
+        .delete()
+        .eq('user_id', userId)
+        .in('id', insertedActionIds);
     }
     if (insertedPeriodIds.length > 0) {
-      await supabase.from('periods').delete().in('id', insertedPeriodIds);
+      await supabase
+        .from('periods')
+        .delete()
+        .eq('user_id', userId)
+        .in('id', insertedPeriodIds);
     }
   };
 
   if (plan.newPeriods.length > 0) {
-    const { error: pErr } = await supabase.from('periods').insert(plan.newPeriods);
+    const { error: pErr } = await supabase
+      .from('periods')
+      .insert(plan.newPeriods.map((p) => ({ ...p, user_id: userId })));
     if (pErr) {
       throw new Error(`Template merge periods insert failed: ${pErr.message}`);
     }
@@ -553,7 +576,9 @@ export async function mergeTemplateIntoWorkspace(params: {
   }
 
   if (plan.newActions.length > 0) {
-    const { error: aErr } = await supabase.from('actions').insert(plan.newActions);
+    const { error: aErr } = await supabase
+      .from('actions')
+      .insert(plan.newActions.map((a) => ({ ...a, user_id: userId })));
     if (aErr) {
       await rollbackPartialMerge();
       throw new Error(`Template merge actions insert failed: ${aErr.message}`);
@@ -564,7 +589,7 @@ export async function mergeTemplateIntoWorkspace(params: {
   if (plan.newTargetVersions.length > 0) {
     const { error: tErr } = await supabase
       .from('target_versions')
-      .insert(plan.newTargetVersions);
+      .insert(plan.newTargetVersions.map((tv) => ({ ...tv, user_id: userId })));
     if (tErr) {
       await rollbackPartialMerge();
       throw new Error(
@@ -574,12 +599,13 @@ export async function mergeTemplateIntoWorkspace(params: {
   }
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'CRUD',
     event_name: 'template_merged',
     request_id: requestId,
     entity_type: 'app_settings',
-    entity_id: '1',
+    entity_id: userId,
     summary: `Merged template ${level}: +${plan.newPeriods.length} periods, +${plan.newActions.length} actions (skipped ${plan.skippedExistingActionsCount} existing).`,
     context: {
       level,
@@ -614,26 +640,29 @@ export interface ResetWorkspaceResult {
  */
 export async function resetWorkspaceForOnboarding(params: {
   supabase: SupabaseClient;
+  userId: string;
   requestId: string;
 }): Promise<ResetWorkspaceResult> {
-  const { supabase, requestId } = params;
+  const { supabase, userId, requestId } = params;
 
   const { data: deletedCounts, error: rpcErr } = await supabase.rpc(
     'reset_workspace_atomic',
+    { p_user_id: userId },
   );
   if (rpcErr) {
     throw new Error(`Workspace reset failed: ${rpcErr.message}`);
   }
 
-  const settings = await fetchAppSettings(supabase);
+  const settings = await fetchAppSettings(supabase, userId);
 
   await writeAuditLog(supabase, {
+    user_id: userId,
     level: 'INFO',
     category: 'SYSTEM',
     event_name: 'workspace_reset',
     request_id: requestId,
     entity_type: 'app_settings',
-    entity_id: '1',
+    entity_id: userId,
     summary:
       'Reset workspace schedule and logs to return to 3-level onboarding wizard (preferences preserved).',
     context: {
