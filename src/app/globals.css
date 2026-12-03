@@ -1217,6 +1217,17 @@ button.window-countdown.is-live-countdown:focus-visible {
   gap: 4px;
 }
 
+@media (max-width: 420px) {
+  .action-row-main {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .action-info {
+    flex: 1 1 170px;
+  }
+}
+
 .action-title-line {
   display: flex;
   align-items: center;
@@ -1259,15 +1270,21 @@ button.window-countdown.is-live-countdown:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 40px;
-  height: 28px;
-  padding-inline: 6px;
-  border-radius: var(--r-cell);
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 8px;
+  border-radius: var(--r-control);
   border: 1px solid var(--percent-border);
   background: var(--percent-fill);
   color: var(--percent-ink);
-  font-size: 0.75rem;
+  font-size: 0.78rem;
   font-weight: 700;
+  cursor: pointer;
+  transition: background-color var(--t-fast), border-color var(--t-fast);
+}
+
+.tap-pct-badge:hover {
+  border-color: var(--percent-ink);
 }
 
 .target-tag {

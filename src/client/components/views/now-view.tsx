@@ -72,8 +72,6 @@ interface EntityMenuState {
   items: EntityContextMenuItem[];
 }
 
-const QUICK_PERCENT_STEPS = [25, 50, 75, 100, 0] as const;
-
 export function NowView({
   selectedDate,
   onSelectDate,
@@ -791,39 +789,6 @@ export function NowView({
     );
   };
 
-  const handleQuickPercent = async (action: Action, pct: number) => {
-    const info = resolveCellDisplay({
-      action,
-      logDate: selectedDate,
-      logsByKey,
-      periodsById,
-      periods,
-      targetVersions,
-      targetVersionsById,
-      settings,
-      nowMs,
-      windowCache,
-    });
-
-    if (info.state === 'QADAA_DONE' || info.state === 'DISABLED') {
-      onOpenCellEditor({ action, logDate: selectedDate });
-      return;
-    }
-
-    const isDefaultOff = action.default_disabled_days.includes(
-      getIsoDayOfWeek(selectedDate),
-    );
-    await logCellTap({
-      action,
-      logDate: selectedDate,
-      availability_override: isDefaultOff ? 'ENABLED' : null,
-      status: pct === 100 ? 'DONE' : pct === 0 ? 'MISSED' : 'PERCENT',
-      percent_value: pct > 0 && pct < 100 ? pct : null,
-      clientTargetVersionId: info.targetVersion?.id ?? null,
-    });
-    onActionFeedback(`تم تسجيل ${pct}% للعمل ${action.title}`);
-  };
-
   const handleBulkMosque = async (periodId: string) => {
     const key = `mosque:${periodId}`;
     if (bulkBusyKey !== null) return;
@@ -1040,12 +1005,15 @@ export function NowView({
 
           <div className="action-controls">
             {info.state === 'PERCENT' && (
-              <span
+              <button
+                type="button"
                 className="tap-pct-badge nums"
-                aria-label={`نسبة الإنجاز ${info.percentValue ?? 0}%`}
+                aria-label={`تعديل نسبة الإنجاز (${info.percentValue ?? 0}%) للعمل ${action.title}`}
+                title="تعديل النسبة المئوية"
+                onClick={() => onOpenCellEditor({ action, logDate: selectedDate })}
               >
                 {info.percentValue ?? 0}%
-              </span>
+              </button>
             )}
 
             <button
@@ -1081,51 +1049,22 @@ export function NowView({
             <button
               type="button"
               className="tap-btn tap-btn-more"
-              aria-label={`خيارات إضافية للعمل ${action.title}`}
+              aria-label={
+                action.supports_percentage
+                  ? `تحديد نسبة مئوية أو خيارات إضافية للعمل ${action.title}`
+                  : `خيارات إضافية للعمل ${action.title}`
+              }
+              title={
+                action.supports_percentage
+                  ? 'تحديد نسبة مئوية، ملاحظة، أو تعطيل'
+                  : 'ملاحظة أو تعطيل اليوم'
+              }
               onClick={() => onOpenCellEditor({ action, logDate: selectedDate })}
             >
               <IconMoreDots />
             </button>
           </div>
         </div>
-
-        {action.supports_percentage && !isDisabled && (
-          <div className="pct-bar" role="group" aria-label="تحديد النسبة المئوية">
-            {QUICK_PERCENT_STEPS.map((val) => {
-              const isSelected =
-                (val === 100 && info.state === 'DONE') ||
-                (val === 0 && info.state === 'MISSED') ||
-                (info.state === 'PERCENT' && info.percentValue === val);
-              const selectedClass = isSelected
-                ? val === 100
-                  ? 'selected-done'
-                  : val === 0
-                    ? 'selected-missed'
-                    : 'selected-pct'
-                : '';
-
-              return (
-                <button
-                  key={val}
-                  type="button"
-                  className={`pct-chip nums ${selectedClass}`}
-                  aria-pressed={isSelected}
-                  onClick={() => {
-                    void handleQuickPercent(action, val);
-                  }}
-                >
-                  {val}%
-                  {val > 0 && val < 100 && isSelected && (
-                    <span
-                      className="pct-chip-fill"
-                      style={{ width: `${val}%` }}
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
     );
   };

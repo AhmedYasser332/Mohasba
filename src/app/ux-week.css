@@ -418,6 +418,14 @@
   overflow: visible;
 }
 
+.overview-split .target-tag {
+  font-size: 0.67rem;
+  padding-block: 0;
+  padding-inline: 5px;
+  line-height: 1.38;
+  flex-shrink: 0;
+}
+
 .overview-split .period-select-btn {
   line-height: 1.55;
   padding-block: 3px;

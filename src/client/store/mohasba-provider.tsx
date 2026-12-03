@@ -69,8 +69,9 @@ import { formatArabicDateFull } from '../components/cell-display';
 
 const DEFAULT_PROVIDER_HOLD_MS = 0;
 const UNDO_MEMORY_WINDOW_MS = 30_000;
-const MAX_DELTA_BOOTSTRAP_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_DELTA_BOOTSTRAP_AGE_MS = 6 * 60 * 60 * 1000;
 const VISIBILITY_PULL_THROTTLE_MS = 30_000;
+const WAKE_BOOTSTRAP_RETRY_MS = 1_500;
 
 interface UndoMemorySnapshot {
   action: Action;
@@ -163,6 +164,7 @@ export interface MohasbaContextValue {
     inputs: readonly CellMutationInput[],
     holdMs?: number,
     showUndoToast?: boolean,
+    options?: { recordProviderUndo?: boolean },
   ) => Promise<EnqueueResult>;
   logBulkMosqueDone: (periodId: string, logDate: string) => Promise<EnqueueResult>;
   logBulkPeriodDone: (periodId: string, logDate: string) => Promise<EnqueueResult>;
@@ -333,6 +335,9 @@ export function MohasbaProvider({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bootstrapRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const mountedRef = useRef(true);
   const sessionEpochRef = useRef(0);
   const bootstrapAbortRef = useRef<AbortController | null>(null);
@@ -343,6 +348,20 @@ export function MohasbaProvider({
   const reflushRequestedRef = useRef(false);
   const lastBootstrapPullAtRef = useRef<number>(0);
   const lastUndoTargetRef = useRef<LastUndoMemoryEntry | null>(null);
+  const flushOutboxRef = useRef<() => Promise<FlushResult>>(async () => ({
+    ok: false,
+    flushedCount: 0,
+    appliedCount: 0,
+    attentionCount: 0,
+    remainingActiveCount: 0,
+  }));
+  const refreshBootstrapRef = useRef<
+    (options?: {
+      full?: boolean;
+      flushAfter?: boolean;
+      _isWakeRetry?: boolean;
+    }) => Promise<boolean>
+  >(async () => false);
 
   useEffect(() => {
     authStatusRef.current = authStatus;
@@ -493,7 +512,13 @@ export function MohasbaProvider({
   }, [activeUndoToast]);
 
   const refreshBootstrap = useCallback(
-    async (options: { full?: boolean } = {}): Promise<boolean> => {
+    async (
+      options: {
+        full?: boolean;
+        flushAfter?: boolean;
+        _isWakeRetry?: boolean;
+      } = {},
+    ): Promise<boolean> => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return false;
       }
@@ -503,6 +528,10 @@ export function MohasbaProvider({
         inFlightBootstrapIsFullRef.current
       ) {
         return inFlightBootstrapRef.current;
+      }
+      if (bootstrapRetryTimerRef.current) {
+        clearTimeout(bootstrapRetryTimerRef.current);
+        bootstrapRetryTimerRef.current = null;
       }
       const epoch = sessionEpochRef.current;
       bootstrapAbortRef.current?.abort();
@@ -527,6 +556,7 @@ export function MohasbaProvider({
             state.settings !== null &&
             state.lastBootstrapAt !== null &&
             isBootstrapWatermarkFresh;
+          inFlightBootstrapIsFullRef.current = !useDelta;
           const url = useDelta
             ? `/api/bootstrap?since=${encodeURIComponent(state.lastBootstrapAt!)}`
             : '/api/bootstrap';
@@ -535,6 +565,7 @@ export function MohasbaProvider({
           const response = await fetch(url, {
             method: 'GET',
             credentials: 'same-origin',
+            cache: 'no-store',
             signal: controller.signal,
           });
           const netMs = performance.now() - netStart;
@@ -628,6 +659,7 @@ export function MohasbaProvider({
               const fullRes = await fetch('/api/bootstrap', {
                 method: 'GET',
                 credentials: 'same-origin',
+                cache: 'no-store',
                 signal: controller.signal,
               });
               if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
@@ -684,6 +716,9 @@ export function MohasbaProvider({
           }
           lastBootstrapPullAtRef.current = Date.now();
           await syncStateFromIdb();
+          if (options.flushAfter) {
+            void flushOutboxRef.current();
+          }
           return true;
         } catch (err) {
           if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -693,6 +728,30 @@ export function MohasbaProvider({
               name: 'GET /api/bootstrap',
               detail: err instanceof Error ? err.message : 'Network error',
             });
+            if (
+              !options._isWakeRetry &&
+              mountedRef.current &&
+              epoch === sessionEpochRef.current &&
+              (typeof navigator === 'undefined' || navigator.onLine !== false)
+            ) {
+              if (bootstrapRetryTimerRef.current) {
+                clearTimeout(bootstrapRetryTimerRef.current);
+              }
+              bootstrapRetryTimerRef.current = setTimeout(() => {
+                bootstrapRetryTimerRef.current = null;
+                if (
+                  mountedRef.current &&
+                  epoch === sessionEpochRef.current &&
+                  (typeof navigator === 'undefined' || navigator.onLine !== false)
+                ) {
+                  void refreshBootstrapRef.current({
+                    full: options.full,
+                    flushAfter: true,
+                    _isWakeRetry: true,
+                  });
+                }
+              }, WAKE_BOOTSTRAP_RETRY_MS);
+            }
           }
           return false;
         }
@@ -710,6 +769,14 @@ export function MohasbaProvider({
     },
     [engine, syncStateFromIdb],
   );
+
+  useEffect(() => {
+    refreshBootstrapRef.current = refreshBootstrap;
+  }, [refreshBootstrap]);
+
+  useEffect(() => {
+    flushOutboxRef.current = flushOutbox;
+  }, [flushOutbox]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -765,7 +832,7 @@ export function MohasbaProvider({
 
       await engine.promoteExpiredHolds();
 
-      const ok = await refreshBootstrap();
+      const ok = await refreshBootstrap({ full: true });
       if (ok) {
         const flushRes = await flushOutbox();
         if (flushRes.reason === 'user_mismatch') {
@@ -841,7 +908,11 @@ export function MohasbaProvider({
             Date.now() - lastBootstrapPullAtRef.current >=
               VISIBILITY_PULL_THROTTLE_MS
           ) {
-            await refreshBootstrap();
+            const needsFullPull =
+              lastBootstrapPullAtRef.current === 0 ||
+              Date.now() - lastBootstrapPullAtRef.current >=
+                MAX_DELTA_BOOTSTRAP_AGE_MS;
+            await refreshBootstrap(needsFullPull ? { full: true } : {});
           }
         })();
       }
@@ -897,6 +968,9 @@ export function MohasbaProvider({
     return () => {
       mountedRef.current = false;
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (bootstrapRetryTimerRef.current) {
+        clearTimeout(bootstrapRetryTimerRef.current);
+      }
       clearInterval(clockInterval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
@@ -920,7 +994,9 @@ export function MohasbaProvider({
       inputs: readonly CellMutationInput[],
       holdMs: number = DEFAULT_PROVIDER_HOLD_MS,
       showUndoToast: boolean = false,
+      options: { recordProviderUndo?: boolean } = {},
     ): Promise<EnqueueResult> => {
+      const recordProviderUndo = options.recordProviderUndo !== false;
       const res = await engine.enqueueCellMutations(inputs, {
         targetVersions,
         holdMs,
@@ -928,76 +1004,83 @@ export function MohasbaProvider({
       const freshState = await syncStateFromIdb();
 
       if (res.items.length > 0) {
-        const nextLogsMap = new Map<string, LocalDailyLog>();
-        for (const freshLog of freshState.logs) {
-          nextLogsMap.set(
-            makeCellKey(freshLog.action_id, freshLog.log_date),
-            freshLog,
-          );
-        }
-        const prevLogsMap = new Map(nextLogsMap);
-        for (const item of res.items) {
-          if (item.undo_prior_snapshot) {
-            prevLogsMap.set(item.cell_key, item.undo_prior_snapshot);
-          } else {
-            prevLogsMap.delete(item.cell_key);
+        if (!recordProviderUndo) {
+          lastUndoTargetRef.current = null;
+          if (mountedRef.current) {
+            setActiveUndoToast(null);
           }
-        }
-        const anchorDate = inputs[0]?.logDate;
-        const effectiveSettings = freshState.settings ?? settings;
-        const weekDates =
-          effectiveSettings && anchorDate
-            ? getWeekDates(anchorDate, effectiveSettings.week_start_day)
-            : [];
-        const milestone = detectNewlyCompletedMilestone({
-          mutatedCells: inputs.map((inp) => ({
-            actionId: inp.action.id,
-            logDate: inp.logDate,
-          })),
-          weekDates,
-          actions: freshState.actions.length > 0 ? freshState.actions : actions,
-          periods: freshState.periods.length > 0 ? freshState.periods : periods,
-          prevLogsByKey: prevLogsMap,
-          nextLogsByKey: nextLogsMap,
-        });
-        if (milestone) {
-          emitCompletionCelebration(
-            milestone,
-            milestone.logDate ? formatArabicDateFull(milestone.logDate) : undefined,
-          );
-        }
-
-        const first = res.items[0]!;
-        const now = Date.now();
-        const inputByCellKey = new Map(
-          inputs.map((inp) => [makeCellKey(inp.action.id, inp.logDate), inp]),
-        );
-        const priorSnapshots: UndoMemorySnapshot[] = [];
-        for (const item of res.items) {
-          const matchedInput = inputByCellKey.get(item.cell_key);
-          if (!matchedInput) continue;
-          priorSnapshots.push({
-            action: matchedInput.action,
-            logDate: item.log_date,
-            priorLog: item.undo_prior_snapshot,
+        } else {
+          const nextLogsMap = new Map<string, LocalDailyLog>();
+          for (const freshLog of freshState.logs) {
+            nextLogsMap.set(
+              makeCellKey(freshLog.action_id, freshLog.log_date),
+              freshLog,
+            );
+          }
+          const prevLogsMap = new Map(nextLogsMap);
+          for (const item of res.items) {
+            if (item.undo_prior_snapshot) {
+              prevLogsMap.set(item.cell_key, item.undo_prior_snapshot);
+            } else {
+              prevLogsMap.delete(item.cell_key);
+            }
+          }
+          const anchorDate = inputs[0]?.logDate;
+          const effectiveSettings = freshState.settings ?? settings;
+          const weekDates =
+            effectiveSettings && anchorDate
+              ? getWeekDates(anchorDate, effectiveSettings.week_start_day)
+              : [];
+          const milestone = detectNewlyCompletedMilestone({
+            mutatedCells: inputs.map((inp) => ({
+              actionId: inp.action.id,
+              logDate: inp.logDate,
+            })),
+            weekDates,
+            actions: freshState.actions.length > 0 ? freshState.actions : actions,
+            periods: freshState.periods.length > 0 ? freshState.periods : periods,
+            prevLogsByKey: prevLogsMap,
+            nextLogsByKey: nextLogsMap,
           });
-        }
-        const effectiveUndoMs = holdMs > 0 ? holdMs : UNDO_MEMORY_WINDOW_MS;
-        const target: ActiveUndoToast = {
-          id: res.batchId ?? first.mutation_id,
-          kind: res.batchId ? 'batch' : 'single',
-          mutationId: res.batchId ? null : first.mutation_id,
-          batchId: res.batchId,
-          cellCount: res.items.length,
-          expiresAt: now + effectiveUndoMs,
-        };
-        lastUndoTargetRef.current = {
-          ...target,
-          createdAt: now,
-          priorSnapshots,
-        };
-        if (showUndoToast && holdMs > 0) {
-          setActiveUndoToast(target);
+          if (milestone) {
+            emitCompletionCelebration(
+              milestone,
+              milestone.logDate ? formatArabicDateFull(milestone.logDate) : undefined,
+            );
+          }
+
+          const first = res.items[0]!;
+          const now = Date.now();
+          const inputByCellKey = new Map(
+            inputs.map((inp) => [makeCellKey(inp.action.id, inp.logDate), inp]),
+          );
+          const priorSnapshots: UndoMemorySnapshot[] = [];
+          for (const item of res.items) {
+            const matchedInput = inputByCellKey.get(item.cell_key);
+            if (!matchedInput) continue;
+            priorSnapshots.push({
+              action: matchedInput.action,
+              logDate: item.log_date,
+              priorLog: item.undo_prior_snapshot,
+            });
+          }
+          const effectiveUndoMs = holdMs > 0 ? holdMs : UNDO_MEMORY_WINDOW_MS;
+          const target: ActiveUndoToast = {
+            id: res.batchId ?? first.mutation_id,
+            kind: res.batchId ? 'batch' : 'single',
+            mutationId: res.batchId ? null : first.mutation_id,
+            batchId: res.batchId,
+            cellCount: res.items.length,
+            expiresAt: now + effectiveUndoMs,
+          };
+          lastUndoTargetRef.current = {
+            ...target,
+            createdAt: now,
+            priorSnapshots,
+          };
+          if (showUndoToast && holdMs > 0) {
+            setActiveUndoToast(target);
+          }
         }
         if (holdMs <= 0) {
           void flushOutbox().then((flushRes) => {
@@ -1027,7 +1110,9 @@ export function MohasbaProvider({
       inputs: readonly CellMutationInput[],
       holdMs: number = DEFAULT_PROVIDER_HOLD_MS,
       showUndoToast: boolean = false,
-    ): Promise<EnqueueResult> => enqueueAndSchedule(inputs, holdMs, showUndoToast),
+      options?: { recordProviderUndo?: boolean },
+    ): Promise<EnqueueResult> =>
+      enqueueAndSchedule(inputs, holdMs, showUndoToast, options),
     [enqueueAndSchedule],
   );
 

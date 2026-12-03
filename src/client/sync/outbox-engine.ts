@@ -1,6 +1,8 @@
 import {
+  addDaysIso,
   canonicalizeLogMutation,
   resolveActiveTargetVersion,
+  resolveIslamicDate,
   type Action,
   type AppSettings,
   type AuthUser,
@@ -1590,20 +1592,43 @@ export class OutboxEngine {
             payload.daily_logs.map((l) => makeCellKey(l.action_id, l.log_date)),
           );
 
-          // Prune cached local logs belonging to permanently deleted actions, and on full bootstrap
-          // reconcile stale >90d open Qadaa rows that were resolved or dismissed on another device.
+          const serverNowMs = Date.parse(payload.server_now);
+          const todayIslamic = resolveIslamicDate(
+            Number.isFinite(serverNowMs) ? serverNowMs : this.nowFn(),
+            payload.settings,
+          );
+          const cutoff90d = addDaysIso(todayIslamic, -90);
+
+          // Prune cached local logs belonging to permanently deleted actions, stale >90d open Qadaa rows
+          // resolved on another device, and on full bootstrap any clean row inside the 90d server window
+          // that no longer exists on the server (skipping rows confirmed newer than `payload.server_now`).
           const existingLocalLogs = await logsStore.getAll();
+          const existingByKey = new Map<string, LocalDailyLog>();
           for (const localLog of existingLocalLogs) {
             if (dirtyCellKeys.has(localLog.cell_key)) continue;
+            const localUpdatedMs = Date.parse(localLog.updated_at ?? '');
+            const isConfirmedNewerThanBootstrap =
+              localLog.server_row_version !== null &&
+              Number.isFinite(serverNowMs) &&
+              Number.isFinite(localUpdatedMs) &&
+              localUpdatedMs > serverNowMs;
             const isOrphanedAction = !validActionIds.has(localLog.action_id);
+            const isMissingInFullWindow =
+              !isDelta &&
+              !isConfirmedNewerThanBootstrap &&
+              localLog.log_date >= cutoff90d &&
+              !serverLogKeys.has(localLog.cell_key);
             const isStaleOpenQadaa =
               !isDelta &&
+              !isConfirmedNewerThanBootstrap &&
               localLog.status === 'MISSED' &&
               !localLog.qadaa_dismissed_at &&
               qadaaEligibleActionIds.has(localLog.action_id) &&
               !serverLogKeys.has(localLog.cell_key);
-            if (isOrphanedAction || isStaleOpenQadaa) {
+            if (isOrphanedAction || isMissingInFullWindow || isStaleOpenQadaa) {
               await logsStore.delete(localLog.cell_key);
+            } else {
+              existingByKey.set(localLog.cell_key, localLog);
             }
           }
 
@@ -1614,6 +1639,14 @@ export class OutboxEngine {
             const cellKey = makeCellKey(serverLog.action_id, serverLog.log_date);
             if (dirtyCellKeys.has(cellKey)) {
               skippedDirtyCells.push(cellKey);
+              continue;
+            }
+            const existingLocal = existingByKey.get(cellKey);
+            if (
+              existingLocal &&
+              existingLocal.server_row_version !== null &&
+              existingLocal.server_row_version > serverLog.row_version
+            ) {
               continue;
             }
             await logsStore.put(
@@ -1688,6 +1721,7 @@ export class OutboxEngine {
     const response = await this.fetchFn(`/api/logs?${params.toString()}`, {
       method: 'GET',
       credentials: 'same-origin',
+      cache: 'no-store',
     });
 
     if (!response.ok) {

@@ -166,6 +166,20 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
     await page.keyboard.press('Control+KeyZ');
     await expect(quranNowDoneBtn).not.toHaveClass(/active-done/);
 
+    // Now: No inline .pct-bar clutter on percentage-enabled rows; percentage is accessible via ⋮ -> CellEditorDialog & clickable .tap-pct-badge
+    await expect(quranNowRow.locator('.pct-bar')).toHaveCount(0);
+    await quranNowRow.locator('.tap-btn-more').click();
+    const nowEditorDialog = page.locator('dialog.app-dialog[open]');
+    await expect(nowEditorDialog).toBeVisible();
+    await nowEditorDialog.getByRole('button', { name: '50%' }).click();
+    await expect(nowEditorDialog).toBeHidden();
+    const pctBadgeBtn = quranNowRow.locator('button.tap-pct-badge');
+    await expect(pctBadgeBtn).toHaveText('50%');
+    await pctBadgeBtn.click();
+    await expect(nowEditorDialog).toBeVisible();
+    await nowEditorDialog.getByRole('button', { name: 'مسح الحالة (فارغ)' }).click();
+    await expect(nowEditorDialog).toBeHidden();
+
     // =========================================================================
     // (b) Now: Concurrent overlapping TIME_BOUND periods, ended period hidden,
     //     RTL ArrowLeft/ArrowRight period switching, Ctrl+ArrowLeft/ArrowRight day switching

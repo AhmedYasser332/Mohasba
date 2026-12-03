@@ -263,7 +263,16 @@ function doesUndoEntryMatchLiveLogs(
 ): boolean {
   for (const input of entry.appliedInputs) {
     const liveLog = logsByKey.get(makeCellKey(input.action.id, input.logDate));
-    if (!liveLog) return false;
+    if (!liveLog) {
+      const isEmptyTarget =
+        (input.status ?? null) === null &&
+        (input.availability_override ?? null) === null &&
+        (input.note ?? null) === null;
+      if (isEmptyTarget) {
+        continue;
+      }
+      return false;
+    }
     if (
       (liveLog.status ?? null) !== (input.status ?? null) ||
       (liveLog.percent_value ?? null) !== (input.percent_value ?? null) ||
@@ -613,6 +622,14 @@ export function WeekView({
   const lastWrittenTsvRef = useRef<string | null>(null);
   const undoStackRef = useRef<SessionUndoEntry[]>([]);
   const redoStackRef = useRef<SessionUndoEntry[]>([]);
+  const undoRedoQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingUndoRedoOpsRef = useRef(0);
+  const logsByKeyRef = useRef(logsByKey);
+  const outboxRef = useRef(outbox);
+  useEffect(() => {
+    logsByKeyRef.current = logsByKey;
+    outboxRef.current = outbox;
+  }, [logsByKey, outbox]);
   const extraCoordsRef = useRef<GridCoord[]>([]);
   const pendingJumpTodayFocusRef = useRef(false);
   const { cellButtonRefs, getCellButtonRef } = useCellButtonRefs();
@@ -1475,6 +1492,7 @@ export function WeekView({
         status: existing?.status ?? null,
         percent_value: existing?.percent_value ?? null,
         qadaa_resolved_at: existing?.qadaa_resolved_at ?? null,
+        qadaa_dismissed_at: existing?.qadaa_dismissed_at ?? null,
         clientTargetVersionId: existing?.target_version_id ?? null,
         note: existing?.note ?? null,
         note_updated_at: existing?.note_updated_at ?? null,
@@ -1533,8 +1551,54 @@ export function WeekView({
     [],
   );
 
+  const applyInputsToLogsRef = useCallback(
+    (inputs: readonly CellMutationInput[]) => {
+      const nextMap = new Map(logsByKeyRef.current);
+      for (const inp of inputs) {
+        const key = makeCellKey(inp.action.id, inp.logDate);
+        const prev = nextMap.get(key);
+        if (
+          (inp.status ?? null) === null &&
+          (inp.availability_override ?? null) === null &&
+          (inp.note ?? null) === null
+        ) {
+          nextMap.delete(key);
+        } else {
+          nextMap.set(key, {
+            cell_key: key,
+            action_id: inp.action.id,
+            log_date: inp.logDate,
+            availability_override: inp.availability_override ?? null,
+            status: inp.status ?? null,
+            percent_value: inp.percent_value ?? null,
+            qadaa_resolved_at: inp.qadaa_resolved_at ?? null,
+            qadaa_dismissed_at: inp.qadaa_dismissed_at ?? null,
+            target_version_id: inp.clientTargetVersionId ?? prev?.target_version_id ?? null,
+            note: inp.note ?? null,
+            note_updated_at: inp.note_updated_at ?? null,
+            row_version: prev?.row_version ?? 1,
+            server_row_version: prev?.server_row_version ?? null,
+            last_mutation_id: prev?.last_mutation_id ?? null,
+            last_device_id: prev?.last_device_id ?? null,
+            client_updated_at: prev?.client_updated_at ?? new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+      logsByKeyRef.current = nextMap;
+    },
+    [],
+  );
+
   const handleSessionUndo = useCallback(async (): Promise<boolean> => {
-    const entry = undoStackRef.current.pop();
+    let entry: SessionUndoEntry | undefined;
+    while (undoStackRef.current.length > 0) {
+      const candidate = undoStackRef.current.pop()!;
+      if (doesUndoEntryMatchLiveLogs(candidate, logsByKeyRef.current)) {
+        entry = candidate;
+        break;
+      }
+    }
     if (!entry) return false;
 
     redoStackRef.current = [
@@ -1542,10 +1606,11 @@ export function WeekView({
       entry,
     ];
 
+    const currentOutbox = outboxRef.current;
     const priorByKey = new Map(
       entry.priorInputs.map((p) => [makeCellKey(p.action.id, p.logDate), p]),
     );
-    const doesHeldMatchPrior = (items: typeof outbox): boolean => {
+    const doesHeldMatchPrior = (items: typeof currentOutbox): boolean => {
       if (items.length === 0 || items.length !== entry.priorInputs.length) {
         return false;
       }
@@ -1568,35 +1633,46 @@ export function WeekView({
 
     const heldBatchItems =
       entry.batchId !== null
-        ? outbox.filter(
+        ? currentOutbox.filter(
             (o) => o.batch_id === entry.batchId && o.state === 'held',
           )
         : [];
     const heldMutItems =
       entry.mutationId !== null
-        ? outbox.filter(
+        ? currentOutbox.filter(
             (o) => o.mutation_id === entry.mutationId && o.state === 'held',
           )
         : [];
 
+    let undoneCellKeys = new Set<string>();
     if (entry.batchId && doesHeldMatchPrior(heldBatchItems)) {
-      await undoBatch(entry.batchId);
+      const res = await undoBatch(entry.batchId);
+      undoneCellKeys = new Set(res.cellKeys);
       dismissUndoToast();
     } else if (entry.mutationId && doesHeldMatchPrior(heldMutItems)) {
-      await undoMutation(entry.mutationId);
-      dismissUndoToast();
-    } else if (entry.priorInputs.length > 0) {
-      await logCellBatch(entry.priorInputs, 0, false);
+      const res = await undoMutation(entry.mutationId);
+      undoneCellKeys = new Set(res.cellKeys);
       dismissUndoToast();
     }
 
+    const remainingPriorInputs = entry.priorInputs.filter(
+      (inp) => !undoneCellKeys.has(makeCellKey(inp.action.id, inp.logDate)),
+    );
+    if (remainingPriorInputs.length > 0) {
+      await logCellBatch(remainingPriorInputs, 0, false, {
+        recordProviderUndo: false,
+      });
+      dismissUndoToast();
+    }
+
+    applyInputsToLogsRef(entry.priorInputs);
     onActionFeedback('تم التراجع عن آخر تعديل');
     return true;
   }, [
+    applyInputsToLogsRef,
     dismissUndoToast,
     logCellBatch,
     onActionFeedback,
-    outbox,
     undoBatch,
     undoMutation,
   ]);
@@ -1606,7 +1682,10 @@ export function WeekView({
     if (!entry) return false;
 
     if (entry.appliedInputs.length > 0) {
-      const res = await logCellBatch(entry.appliedInputs, 0, false);
+      const res = await logCellBatch(entry.appliedInputs, 0, false, {
+        recordProviderUndo: false,
+      });
+      applyInputsToLogsRef(entry.appliedInputs);
       undoStackRef.current = [
         ...undoStackRef.current.slice(-(MAX_SESSION_UNDO_ENTRIES - 1)),
         {
@@ -1625,7 +1704,25 @@ export function WeekView({
 
     onActionFeedback('تمت إعادة التعديل');
     return true;
-  }, [logCellBatch, onActionFeedback]);
+  }, [applyInputsToLogsRef, logCellBatch, onActionFeedback]);
+
+  const enqueueSessionHistoryOp = useCallback(
+    (op: () => Promise<boolean>) => {
+      pendingUndoRedoOpsRef.current += 1;
+      undoRedoQueueRef.current = undoRedoQueueRef.current
+        .then(async () => {
+          await op();
+        })
+        .catch(() => {})
+        .finally(() => {
+          pendingUndoRedoOpsRef.current = Math.max(
+            0,
+            pendingUndoRedoOpsRef.current - 1,
+          );
+        });
+    },
+    [],
+  );
 
   const focusGridCell = useCallback(
     (row: number, col: number) => {
@@ -1742,37 +1839,19 @@ export function WeekView({
     }
 
     let nextTarget: ClipboardCellSnapshot;
-    if (action.supports_percentage) {
-      switch (display.state) {
-        case 'DONE':
-          nextTarget = { kind: 'PERCENT', percentValue: 50 };
-          break;
-        case 'PERCENT':
-          nextTarget = { kind: 'MISSED', percentValue: null };
-          break;
-        case 'MISSED':
-          nextTarget = { kind: 'EMPTY', percentValue: null };
-          break;
-        case 'PENDING':
-        case 'UNLOGGED_EXPIRED':
-        default:
-          nextTarget = { kind: 'DONE', percentValue: null };
-          break;
-      }
-    } else {
-      switch (display.state) {
-        case 'DONE':
-          nextTarget = { kind: 'MISSED', percentValue: null };
-          break;
-        case 'MISSED':
-          nextTarget = { kind: 'EMPTY', percentValue: null };
-          break;
-        case 'PENDING':
-        case 'UNLOGGED_EXPIRED':
-        default:
-          nextTarget = { kind: 'DONE', percentValue: null };
-          break;
-      }
+    switch (display.state) {
+      case 'DONE':
+      case 'PERCENT':
+        nextTarget = { kind: 'MISSED', percentValue: null };
+        break;
+      case 'MISSED':
+        nextTarget = { kind: 'EMPTY', percentValue: null };
+        break;
+      case 'PENDING':
+      case 'UNLOGGED_EXPIRED':
+      default:
+        nextTarget = { kind: 'DONE', percentValue: null };
+        break;
     }
 
     const prior = capturePriorSnapshot(action, logDate);
@@ -2812,18 +2891,24 @@ export function WeekView({
     // Global session Undo (capture phase — takes precedence over app-shell silent undo)
     if (matchesShortcutEvent(e, effectiveShortcuts.undo)) {
       if (undoStackRef.current.length > 0) {
-        const topEntry = undoStackRef.current[undoStackRef.current.length - 1]!;
         const lastUndoCreatedAt = getLastUndoCreatedAt();
-        if ((lastUndoCreatedAt ?? 0) > topEntry.createdAt) {
-          return;
+        if (pendingUndoRedoOpsRef.current === 0) {
+          while (undoStackRef.current.length > 0) {
+            const topEntry = undoStackRef.current[undoStackRef.current.length - 1]!;
+            if ((lastUndoCreatedAt ?? 0) > topEntry.createdAt) {
+              return;
+            }
+            if (doesUndoEntryMatchLiveLogs(topEntry, logsByKeyRef.current)) {
+              break;
+            }
+            undoStackRef.current = undoStackRef.current.slice(0, -1);
+          }
         }
-        if (!doesUndoEntryMatchLiveLogs(topEntry, logsByKey)) {
-          undoStackRef.current = undoStackRef.current.slice(0, -1);
-          return;
+        if (undoStackRef.current.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          enqueueSessionHistoryOp(handleSessionUndo);
         }
-        e.preventDefault();
-        e.stopPropagation();
-        void handleSessionUndo();
       }
       return;
     }
@@ -2839,7 +2924,7 @@ export function WeekView({
       if (redoStackRef.current.length > 0) {
         e.preventDefault();
         e.stopPropagation();
-        void handleSessionRedo();
+        enqueueSessionHistoryOp(handleSessionRedo);
       }
       return;
     }
@@ -3158,6 +3243,7 @@ export function WeekView({
     let nextCol = col;
     let isNav = false;
     let isEdgeJump = false;
+    let isCrossSideJump = false;
 
     const curSide = visibleGridRows[row]?.side ?? 'TIME_BOUND';
     const sideMinRow =
@@ -3215,10 +3301,35 @@ export function WeekView({
       }
     } else if (!event.altKey) {
       if (event.key === 'ArrowLeft') {
-        nextCol = Math.min(weekDates.length - 1, col + 1);
+        if (
+          oneGlanceMode &&
+          !event.shiftKey &&
+          curSide === 'TIME_BOUND' &&
+          col === weekDates.length - 1 &&
+          visibleGridRows.length > rightRowCount
+        ) {
+          nextRow = Math.min(rightRowCount + row, visibleGridRows.length - 1);
+          nextCol = 0;
+          isCrossSideJump = true;
+        } else {
+          nextCol = Math.min(weekDates.length - 1, col + 1);
+        }
         isNav = true;
       } else if (event.key === 'ArrowRight') {
-        nextCol = Math.max(0, col - 1);
+        if (
+          oneGlanceMode &&
+          !event.shiftKey &&
+          curSide === 'DAILY_GROUP' &&
+          col === 0 &&
+          rightRowCount > 0
+        ) {
+          const relativeRow = row - rightRowCount;
+          nextRow = Math.min(Math.max(0, relativeRow), rightRowCount - 1);
+          nextCol = weekDates.length - 1;
+          isCrossSideJump = true;
+        } else {
+          nextCol = Math.max(0, col - 1);
+        }
         isNav = true;
       } else if (event.key === 'ArrowUp') {
         nextRow = Math.max(0, row - 1);
@@ -3237,7 +3348,53 @@ export function WeekView({
 
     if (isNav) {
       event.preventDefault();
-      if (!isEdgeJump) {
+      if (isCrossSideJump) {
+        const destMin = curSide === 'TIME_BOUND' ? rightRowCount : 0;
+        const destMax =
+          curSide === 'TIME_BOUND'
+            ? visibleGridRows.length - 1
+            : Math.max(0, rightRowCount - 1);
+        const colStep = curSide === 'TIME_BOUND' ? 1 : -1;
+        const candidateCols: number[] = [];
+        for (
+          let c = nextCol;
+          c >= 0 && c < weekDates.length;
+          c += colStep
+        ) {
+          candidateCols.push(c);
+        }
+        let resolved = false;
+        for (const candCol of candidateCols) {
+          const directBtn = cellButtonRefs.current.get(
+            `${nextRow}:${candCol}`,
+          );
+          if (directBtn && !directBtn.disabled) {
+            nextCol = candCol;
+            resolved = true;
+            break;
+          }
+          for (let offset = 1; offset <= destMax - destMin; offset += 1) {
+            for (const candRow of [nextRow + offset, nextRow - offset]) {
+              if (candRow >= destMin && candRow <= destMax) {
+                const btn = cellButtonRefs.current.get(
+                  `${candRow}:${candCol}`,
+                );
+                if (btn && !btn.disabled) {
+                  nextRow = candRow;
+                  nextCol = candCol;
+                  resolved = true;
+                  break;
+                }
+              }
+            }
+            if (resolved) break;
+          }
+          if (resolved) break;
+        }
+        if (!resolved) {
+          return;
+        }
+      } else if (!isEdgeJump) {
         // Skip post-archived cells cleanly if stepping vertically/horizontally
         const stepRow = Math.sign(nextRow - row);
         const stepCol = Math.sign(nextCol - col);
@@ -4564,6 +4721,11 @@ export function WeekView({
                 <React.Fragment key={group.id}>
                   {groupActions.map((action, idx) => {
                     const isLastInGroup = idx === groupActions.length - 1;
+                    const tv = resolveActiveTargetVersion(
+                      targetVersions,
+                      action.id,
+                      effectiveBulkDate,
+                    );
                     const rowIndex = rowIndexByActionId.get(action.id) ?? 0;
                     const isRowSelected = isRowFullySelected(rowIndex);
                     const isRowCrosshair =
@@ -4796,6 +4958,11 @@ export function WeekView({
                               <span className="cell-title-text">
                                 {action.title}
                               </span>
+                              {tv && (
+                                <span className="target-tag nums">
+                                  {tv.target_label}
+                                </span>
+                              )}
                             </button>
                           )}
                         </td>

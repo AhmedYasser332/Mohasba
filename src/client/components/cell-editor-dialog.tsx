@@ -43,6 +43,7 @@ interface CellEditorContentProps {
   target: CellEditorTarget;
   existingLog: LocalDailyLog | undefined;
   historicalTarget: TargetVersion | null;
+  initialFocusRef: React.MutableRefObject<HTMLElement | null>;
   requestCloseRef: React.MutableRefObject<() => void>;
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -52,6 +53,7 @@ function CellEditorContent({
   target,
   existingLog,
   historicalTarget,
+  initialFocusRef,
   requestCloseRef,
   onClose,
   onSaved,
@@ -95,6 +97,84 @@ function CellEditorContent({
   const [confirmDisableOpen, setConfirmDisableOpen] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const stateChoices = useMemo<EditorChoice[]>(
+    () =>
+      target.action.is_qadaa_eligible
+        ? ['DONE', 'MISSED', 'QADAA_DONE', 'DISABLED', 'EMPTY']
+        : ['DONE', 'MISSED', 'DISABLED', 'EMPTY'],
+    [target.action.is_qadaa_eligible],
+  );
+  const stateButtonsRef = useRef<Array<HTMLButtonElement | null>>([]);
+  const pctButtonsRef = useRef<Array<HTMLButtonElement | null>>([]);
+  const pctSliderRef = useRef<HTMLInputElement | null>(null);
+  const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [activeStateTabChoice, setActiveStateTabChoice] = useState<EditorChoice>(
+    () =>
+      initialState.choice === 'EMPTY' || initialState.choice === 'PERCENT'
+        ? 'DONE'
+        : initialState.choice,
+  );
+
+  const selectChoiceWithTab = (next: EditorChoice) => {
+    handleSelectChoice(next);
+    if (next !== 'PERCENT') {
+      setActiveStateTabChoice(next);
+    }
+  };
+
+  const activePctTabIndex = useMemo(() => {
+    if (choice === 'DONE') return PERCENT_STEPS.length;
+    if (choice === 'PERCENT') {
+      const idx = (PERCENT_STEPS as readonly number[]).indexOf(percentVal);
+      return idx >= 0 ? idx : 0;
+    }
+    return 0;
+  }, [choice, percentVal]);
+
+  const assignStateButtonRef = useCallback(
+    (index: number, buttonChoice: EditorChoice) =>
+      (el: HTMLButtonElement | null) => {
+        stateButtonsRef.current[index] = el;
+        if (initialState.choice === 'PERCENT' && target.action.supports_percentage) {
+          return;
+        }
+        const initialFocusChoice =
+          initialState.choice === 'EMPTY' || initialState.choice === 'PERCENT'
+            ? 'DONE'
+            : initialState.choice;
+        if (buttonChoice === initialFocusChoice) {
+          initialFocusRef.current = el;
+        }
+      },
+    [initialFocusRef, initialState.choice, target.action.supports_percentage],
+  );
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      if (initialState.choice === 'PERCENT' && target.action.supports_percentage) {
+        const stepIdx = (PERCENT_STEPS as readonly number[]).indexOf(
+          initialState.percentVal,
+        );
+        if (stepIdx >= 0 && pctButtonsRef.current[stepIdx]) {
+          pctButtonsRef.current[stepIdx]?.focus();
+        } else if (pctSliderRef.current) {
+          pctSliderRef.current.focus();
+        } else {
+          stateButtonsRef.current[0]?.focus();
+        }
+        return;
+      }
+      const targetChoice =
+        choice === 'EMPTY' || choice === 'PERCENT' ? 'DONE' : choice;
+      const idx = Math.max(0, stateChoices.indexOf(targetChoice));
+      stateButtonsRef.current[idx]?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+    // Focus active option cleanly when opening a cell target
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target.action.id, target.logDate]);
 
   const hasExistingLoggedStatus = existingLog?.status != null;
 
@@ -229,6 +309,113 @@ function CellEditorContent({
     void commitSave({ choice: nextChoice, percentVal: nextPercentVal });
   };
 
+  const handleStateButtonKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    idx: number,
+  ) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      const focusedChoice = stateChoices[idx];
+      if (focusedChoice) {
+        handleSelectChoice(focusedChoice);
+        void commitSave({ choice: focusedChoice });
+      } else {
+        void commitSave();
+      }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+
+    const count = stateChoices.length;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowLeft') {
+      nextIdx = Math.min(count - 1, idx + 1);
+    } else if (e.key === 'ArrowRight') {
+      nextIdx = Math.max(0, idx - 1);
+    } else if (e.key === 'ArrowDown') {
+      nextIdx = idx + 2 < count ? idx + 2 : idx;
+    } else if (e.key === 'ArrowUp') {
+      nextIdx = idx - 2 >= 0 ? idx - 2 : idx;
+    }
+
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const nextChoice = stateChoices[nextIdx];
+      if (nextChoice) {
+        selectChoiceWithTab(nextChoice);
+        stateButtonsRef.current[nextIdx]?.focus();
+      }
+    }
+  };
+
+  const pctChipValues = useMemo<readonly number[]>(
+    () => [...PERCENT_STEPS, 100],
+    [],
+  );
+
+  const handlePctChipKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    idx: number,
+  ) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      const focusedVal = pctChipValues[idx];
+      if (focusedVal !== undefined) {
+        if (focusedVal >= 100) {
+          handleSelectChoice('DONE');
+          void commitSave({ choice: 'DONE' });
+        } else {
+          setPercentVal(focusedVal);
+          handleSelectChoice('PERCENT');
+          void commitSave({ choice: 'PERCENT', percentVal: focusedVal });
+        }
+      } else {
+        void commitSave();
+      }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+
+    const count = pctChipValues.length;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowLeft') {
+      nextIdx = Math.min(count - 1, idx + 1);
+    } else if (e.key === 'ArrowRight') {
+      nextIdx = Math.max(0, idx - 1);
+    } else if (e.key === 'ArrowDown') {
+      nextIdx = idx + 5 < count ? idx + 5 : idx;
+    } else if (e.key === 'ArrowUp') {
+      nextIdx = idx - 5 >= 0 ? idx - 5 : idx;
+    }
+
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const val = pctChipValues[nextIdx];
+      if (val !== undefined) {
+        if (val >= 100) {
+          handleSelectChoice('DONE');
+        } else {
+          setPercentVal(val);
+          handleSelectChoice('PERCENT');
+        }
+        pctButtonsRef.current[nextIdx]?.focus();
+      }
+    }
+  };
+
+  const handleFieldEnter = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      void commitSave();
+    }
+  };
+
   return (
     <>
       <div className="dialog-head">
@@ -255,22 +442,28 @@ function CellEditorContent({
 
         <div className="state-grid" role="group" aria-label="حالة الخلية">
           <button
+            ref={assignStateButtonRef(0, 'DONE')}
             type="button"
+            tabIndex={activeStateTabChoice === 'DONE' ? 0 : -1}
             className={`btn ${choice === 'DONE' ? 'btn-live' : ''}`}
             aria-pressed={choice === 'DONE'}
             disabled={saving}
             onClick={() => handleQuickCommitChip('DONE')}
+            onKeyDown={(e) => handleStateButtonKeyDown(e, 0)}
           >
             <IconCheck size="sm" />
             <span>{AR_STRINGS.statuses.DONE}</span>
           </button>
 
           <button
+            ref={assignStateButtonRef(1, 'MISSED')}
             type="button"
+            tabIndex={activeStateTabChoice === 'MISSED' ? 0 : -1}
             className={`btn ${choice === 'MISSED' ? 'btn-danger' : ''}`}
             aria-pressed={choice === 'MISSED'}
             disabled={saving}
             onClick={() => handleQuickCommitChip('MISSED')}
+            onKeyDown={(e) => handleStateButtonKeyDown(e, 1)}
           >
             <IconCross size="sm" />
             <span>{AR_STRINGS.statuses.MISSED}</span>
@@ -278,11 +471,14 @@ function CellEditorContent({
 
           {target.action.is_qadaa_eligible && (
             <button
+              ref={assignStateButtonRef(2, 'QADAA_DONE')}
               type="button"
+              tabIndex={activeStateTabChoice === 'QADAA_DONE' ? 0 : -1}
               className={`btn ${choice === 'QADAA_DONE' ? 'btn-live' : ''}`}
               aria-pressed={choice === 'QADAA_DONE'}
               disabled={saving}
               onClick={() => handleQuickCommitChip('QADAA_DONE')}
+              onKeyDown={(e) => handleStateButtonKeyDown(e, 2)}
             >
               <IconQadaa size="sm" />
               <span>{AR_STRINGS.statuses.QADAA_DONE}</span>
@@ -290,22 +486,44 @@ function CellEditorContent({
           )}
 
           <button
+            ref={assignStateButtonRef(
+              target.action.is_qadaa_eligible ? 3 : 2,
+              'DISABLED',
+            )}
             type="button"
+            tabIndex={activeStateTabChoice === 'DISABLED' ? 0 : -1}
             className={`btn ${choice === 'DISABLED' ? 'btn-primary' : ''}`}
             aria-pressed={choice === 'DISABLED'}
             disabled={saving}
             onClick={() => handleQuickCommitChip('DISABLED')}
+            onKeyDown={(e) =>
+              handleStateButtonKeyDown(
+                e,
+                target.action.is_qadaa_eligible ? 3 : 2,
+              )
+            }
           >
             <IconDash size="sm" />
             <span>معذور / تعطيل اليوم</span>
           </button>
 
           <button
+            ref={assignStateButtonRef(
+              target.action.is_qadaa_eligible ? 4 : 3,
+              'EMPTY',
+            )}
             type="button"
+            tabIndex={activeStateTabChoice === 'EMPTY' ? 0 : -1}
             className={`btn ${choice === 'EMPTY' ? 'btn-primary' : ''}`}
             aria-pressed={choice === 'EMPTY'}
             disabled={saving}
             onClick={() => handleQuickCommitChip('EMPTY')}
+            onKeyDown={(e) =>
+              handleStateButtonKeyDown(
+                e,
+                target.action.is_qadaa_eligible ? 4 : 3,
+              )
+            }
           >
             <span>
               {isDefaultOff
@@ -326,6 +544,7 @@ function CellEditorContent({
                 setDismissQadaa(e.target.checked);
                 setConfirmDiscardOpen(false);
               }}
+              onKeyDown={handleFieldEnter}
             />
             <span className="pref-toggle-text">
               <span className="pref-heading">تجاوز القضاء هذه المرة (فائت بدون قضاء)</span>
@@ -352,6 +571,18 @@ function CellEditorContent({
             </div>
 
             <input
+              ref={(el) => {
+                pctSliderRef.current = el;
+                if (
+                  initialState.choice === 'PERCENT' &&
+                  target.action.supports_percentage &&
+                  (PERCENT_STEPS as readonly number[]).indexOf(
+                    initialState.percentVal,
+                  ) < 0
+                ) {
+                  initialFocusRef.current = el;
+                }
+              }}
               type="range"
               min={0}
               max={100}
@@ -377,32 +608,54 @@ function CellEditorContent({
                   handleSelectChoice('PERCENT');
                 }
               }}
+              onKeyDown={handleFieldEnter}
               style={{ accentColor: 'var(--accent-live)' }}
             />
 
             <div className="pct-steps-grid">
-              {PERCENT_STEPS.map((step) => {
+              {PERCENT_STEPS.map((step, stepIdx) => {
                 const isSelected =
                   choice === 'PERCENT' && percentVal === step;
                 return (
                   <button
                     key={step}
+                    ref={(el) => {
+                      pctButtonsRef.current[stepIdx] = el;
+                      if (
+                        initialState.choice === 'PERCENT' &&
+                        target.action.supports_percentage &&
+                        initialState.percentVal === step
+                      ) {
+                        initialFocusRef.current = el;
+                      }
+                    }}
                     type="button"
+                    tabIndex={activePctTabIndex === stepIdx ? 0 : -1}
                     className={`pct-chip nums ${isSelected ? 'selected-pct' : ''}`}
                     aria-pressed={isSelected}
                     disabled={saving}
                     onClick={() => handleQuickCommitChip('PERCENT', step)}
+                    onKeyDown={(e) => handlePctChipKeyDown(e, stepIdx)}
                   >
                     {step}%
                   </button>
                 );
               })}
               <button
+                ref={(el) => {
+                  pctButtonsRef.current[PERCENT_STEPS.length] = el;
+                }}
                 type="button"
+                tabIndex={
+                  activePctTabIndex === PERCENT_STEPS.length ? 0 : -1
+                }
                 className={`pct-chip nums ${choice === 'DONE' ? 'selected-done' : ''}`}
                 aria-pressed={choice === 'DONE'}
                 disabled={saving}
                 onClick={() => handleQuickCommitChip('DONE')}
+                onKeyDown={(e) =>
+                  handlePctChipKeyDown(e, PERCENT_STEPS.length)
+                }
               >
                 100%
               </button>
@@ -444,12 +697,27 @@ function CellEditorContent({
         <label className="flex flex-col gap-1">
           <span>ملاحظة اختيارية</span>
           <textarea
+            ref={noteTextareaRef}
             className="field-textarea"
             maxLength={2000}
             value={note}
             onChange={(e) => {
               setNote(e.target.value);
               setConfirmDiscardOpen(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (
+                e.key === 'Enter' &&
+                !e.shiftKey &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !e.altKey
+              ) {
+                e.preventDefault();
+                e.stopPropagation();
+                void commitSave();
+              }
             }}
             placeholder={AR_STRINGS.street.notePlaceholder}
           />
@@ -529,6 +797,7 @@ export function CellEditorDialog({
 }: CellEditorDialogProps) {
   const { logsByKey, targetVersions } = useMohasba();
   const requestCloseRef = useRef<() => void>(onClose);
+  const initialFocusRef = useRef<HTMLElement | null>(null);
 
   const existingLog: LocalDailyLog | undefined = useMemo(() => {
     if (!target) return undefined;
@@ -561,6 +830,7 @@ export function CellEditorDialog({
   return (
     <AppDialog
       open={Boolean(target)}
+      initialFocusRef={initialFocusRef}
       onRequestClose={() => requestCloseRef.current()}
       onNativeClose={onClose}
       className="app-dialog"
@@ -572,6 +842,7 @@ export function CellEditorDialog({
           target={target}
           existingLog={existingLog}
           historicalTarget={historicalTarget}
+          initialFocusRef={initialFocusRef}
           requestCloseRef={requestCloseRef}
           onClose={onClose}
           onSaved={onSaved}

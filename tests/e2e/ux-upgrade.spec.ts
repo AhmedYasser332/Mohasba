@@ -470,7 +470,8 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
     await cycleCell(page, fajrCell);
     await expect(fajrCell).not.toHaveClass(/st-done|st-missed/);
 
-    // 6b. Percentage cell (ورد قراءة القرآن) 4 double-clicks: EMPTY -> DONE -> 50% -> MISSED -> EMPTY
+    // 6b. Percentage cell (ورد قراءة القرآن) 3-step double-clicks: EMPTY -> DONE -> MISSED -> EMPTY,
+    // while Enter opens CellEditorDialog for percentage details (Arrows / Tab to note / Enter to save)
     const quranCell = page.getByTestId(
       `week-cell-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}-${todayIslamic}`,
     );
@@ -480,24 +481,62 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
 
     await cycleCell(page, quranCell);
     await expect(page.locator('dialog.app-dialog[open]')).toHaveCount(0);
-    await expect(quranCell).toHaveClass(/st-percent/);
-    await expect(quranCell).toContainText('50%');
-
-    await cycleCell(page, quranCell);
-    await expect(page.locator('dialog.app-dialog[open]')).toHaveCount(0);
     await expect(quranCell).toHaveClass(/st-missed/);
 
     await cycleCell(page, quranCell);
     await expect(page.locator('dialog.app-dialog[open]')).toHaveCount(0);
     await expect(quranCell).not.toHaveClass(/st-done|st-missed|st-percent/);
 
+    // Enter on cell opens CellEditorDialog -> Arrow keys move between choices -> Tab lands on Notes (non-pct) -> Enter saves
+    const dhuhaKeyboardCell = page.getByTestId(
+      `week-cell-${STARTER_PACK_ACTION_IDS.DHUHA_PRAYER}-${todayIslamic}`,
+    );
+    await dhuhaKeyboardCell.focus();
+    await page.keyboard.press('Enter');
+    const editorDialog = page.locator('dialog.app-dialog[open]');
+    await expect(editorDialog).toBeVisible();
+    await expect(editorDialog.getByRole('button', { name: 'تم', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(editorDialog.getByRole('button', { name: 'فات', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(editorDialog.getByRole('button', { name: 'تم', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(editorDialog.locator('textarea')).toBeFocused();
+    await editorDialog.locator('textarea').fill('اختبار اختصارات المحرر');
+    await page.keyboard.press('Enter');
+    await expect(editorDialog).toBeHidden();
+    await expect(dhuhaKeyboardCell).toHaveClass(/st-done/);
+    await expect(dhuhaKeyboardCell.locator('.m-cell-note-dot')).toBeVisible();
+    // Opening a PERCENT cell focuses its matching 50% chip (never DONE!)
+    await quranCell.focus();
+    await page.keyboard.press('Enter');
+    await expect(editorDialog).toBeVisible();
+    await editorDialog.getByRole('button', { name: '50%' }).click();
+    await expect(editorDialog).toBeHidden();
+    await expect(quranCell).toContainText('50%');
+    await quranCell.focus();
+    await page.keyboard.press('Enter');
+    await expect(editorDialog).toBeVisible();
+    await expect(editorDialog.getByRole('button', { name: '50%' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(editorDialog).toBeHidden();
+    await expect(quranCell).toContainText('50%');
+    // Clean up quranCell & dhuhaKeyboardCell before subsequent steps
+    await quranCell.click({ button: 'right' });
+    await expect(editorDialog).toBeVisible();
+    await editorDialog.getByRole('button', { name: 'مسح الحالة (فارغ)' }).click();
+    await expect(editorDialog).toBeHidden();
+    await dhuhaKeyboardCell.click({ button: 'right' });
+    await expect(editorDialog).toBeVisible();
+    await editorDialog.locator('textarea').fill('');
+    await editorDialog.getByRole('button', { name: 'مسح الحالة (فارغ)' }).click();
+    await expect(editorDialog).toBeHidden();
+
     // 6c. Right-click cell -> instant chip commit (تم commits & closes immediately + 5s Undo toast), then re-open -> Opus A6 unsaved-note guard on إلغاء -> حفظ وإغلاق saves note -> verify .m-cell-note-dot renders
     const dhuhaCell = page.getByTestId(
       `week-cell-${STARTER_PACK_ACTION_IDS.DHUHA_PRAYER}-${todayIslamic}`,
     );
     await dhuhaCell.click({ button: 'right' });
-
-    const editorDialog = page.locator('dialog.app-dialog[open]');
     await expect(editorDialog).toBeVisible();
     await editorDialog.getByRole('button', { name: 'تم', exact: true }).click();
     await expect(editorDialog).toBeHidden();
@@ -1169,6 +1208,66 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
     await expect(habitNoSnoozeCell).toHaveClass(/st-done/);
     await expect(habitLowerGazeCell).toHaveClass(/st-done/);
 
+    // 6m-2. Multi-step Undo/Redo after sync flush MUST NOT reverse itself via AppShell undoLastAction
+    const c1 = page.getByTestId(
+      `week-cell-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}-${weekDates[0]!}`,
+    );
+    const c2 = page.getByTestId(
+      `week-cell-${STARTER_PACK_ACTION_IDS.DHUHA_PRAYER}-${weekDates[0]!}`,
+    );
+    const c3 = page.getByTestId(
+      `week-cell-${STARTER_PACK_ACTION_IDS.HABIT_NO_SNOOZE}-${weekDates[0]!}`,
+    );
+    await cycleCell(page, c1);
+    await cycleCell(page, c2);
+    await cycleCell(page, c3);
+    await expect(c1).toHaveClass(/st-done/);
+    await expect(c2).toHaveClass(/st-done/);
+    await expect(c3).toHaveClass(/st-done/);
+    await expect(page.getByTestId('sync-badge-btn')).toHaveAttribute(
+      'data-sync',
+      'synced',
+      { timeout: 10_000 },
+    );
+
+    await page.keyboard.press('Control+KeyZ');
+    await expect(c3).not.toHaveClass(/st-done/);
+    await page.keyboard.press('Control+KeyZ');
+    await expect(c2).not.toHaveClass(/st-done/);
+    await page.keyboard.press('Control+KeyZ');
+    await expect(c1).not.toHaveClass(/st-done/);
+    await expect(c3).not.toHaveClass(/st-done/);
+
+    await page.keyboard.press('Control+KeyY');
+    await expect(c1).toHaveClass(/st-done/);
+    await page.keyboard.press('Control+KeyY');
+    await expect(c2).toHaveClass(/st-done/);
+    await page.keyboard.press('Control+KeyY');
+    await expect(c3).toHaveClass(/st-done/);
+
+    // 6m-3. One-Glance target badges & seamless ArrowLeft / ArrowRight across split tables
+    const rightLeftmostCell = page.getByTestId(
+      `week-cell-${STARTER_PACK_ACTION_IDS.FAJR_FARD}-${weekDates[weekDates.length - 1]!}`,
+    );
+    const leftRightmostCell = page.getByTestId(
+      `week-cell-${STARTER_PACK_ACTION_IDS.HABIT_LOWER_GAZE}-${weekDates[0]!}`,
+    );
+    await expect(
+      page.locator('.overview-split .target-tag').first(),
+    ).toBeVisible();
+    await rightLeftmostCell.focus();
+    await page.keyboard.press('ArrowLeft');
+    const focusedAfterCrossLeft = await page.evaluate(() =>
+      document.activeElement?.closest('[data-period-side]')?.getAttribute('data-period-side'),
+    );
+    expect(focusedAfterCrossLeft).toBe('DAILY_GROUP');
+    await leftRightmostCell.focus();
+    await page.keyboard.press('ArrowRight');
+    const focusedAfterCrossRight = await page.evaluate(() =>
+      document.activeElement?.closest('[data-period-side]')?.getAttribute('data-period-side'),
+    );
+    expect(focusedAfterCrossRight).toBe('TIME_BOUND');
+
     // 6n. Ctrl+D Fill Down from ADHKAR_MORNING (DONE) into ADHKAR_EVENING
     const adhkarEveningCell = page.getByTestId(
       `week-cell-${STARTER_PACK_ACTION_IDS.ADHKAR_EVENING}-${todayIslamic}`,
@@ -1300,9 +1399,11 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
     await expect(contextMenu).toHaveCount(0);
     await expect(page.locator('.m-cell.is-grid-selected')).toHaveCount(0);
 
-    // Put Quran cell into 50% and Fajr Fard into DONE for a rich One-Glance screenshot, then wait for sync
-    await cycleCell(page, quranCell);
-    await cycleCell(page, quranCell);
+    // Put Quran cell into 50% via CellEditorDialog for a rich One-Glance screenshot
+    await quranCell.click({ button: 'right' });
+    await expect(editorDialog).toBeVisible();
+    await editorDialog.getByRole('button', { name: '50%' }).click();
+    await expect(editorDialog).toBeHidden();
     await expect(quranCell).toContainText('50%');
 
     await page.screenshot({

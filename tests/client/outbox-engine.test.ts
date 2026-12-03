@@ -875,4 +875,194 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
     expect(switchedState.logs).toHaveLength(0);
     expect(switchedState.outbox).toHaveLength(0);
   });
+
+  it('prunes clean stale logs inside the active 90d window on full bootstrap while keeping dirty and >90d logs', async () => {
+    const now = Date.UTC(2026, 11, 3, 9, 0, 0); // 2026-12-03
+    activeEngine = new OutboxEngine({
+      dbName: activeDbName,
+      nowFn: () => now,
+      isOnlineFn: () => true,
+    });
+    await activeEngine.setCurrentUser(TEST_USER_A);
+
+    const emptyFullBootstrap: BootstrapPayload = {
+      server_now: new Date(now).toISOString(),
+      user: TEST_USER_A,
+      ntfy_configured: false,
+      settings: makeSettings(),
+      periods: starter.periods,
+      actions: starter.actions,
+      target_versions: starter.targetVersions,
+      daily_logs: [
+        {
+          action_id: fajrAction.id,
+          log_date: '2026-12-01',
+          availability_override: null,
+          status: 'DONE',
+          percent_value: null,
+          qadaa_resolved_at: null,
+          target_version_id: null,
+          note: null,
+          note_updated_at: null,
+          row_version: 1,
+          last_mutation_id: null,
+          last_device_id: null,
+          client_updated_at: new Date(now).toISOString(),
+        },
+        {
+          action_id: adhkarAction.id,
+          log_date: '2026-12-02',
+          availability_override: null,
+          status: 'DONE',
+          percent_value: null,
+          qadaa_resolved_at: null,
+          target_version_id: null,
+          note: null,
+          note_updated_at: null,
+          row_version: 1,
+          last_mutation_id: null,
+          last_device_id: null,
+          client_updated_at: new Date(now).toISOString(),
+        },
+      ],
+    };
+
+    await activeEngine.mergeBootstrapIntoIdb(emptyFullBootstrap, { isDelta: false });
+
+    // Historical >90d log (should stay preserved on subsequent full bootstraps)
+    const oldDate = '2026-01-15';
+    await activeEngine.enqueueCellTap(
+      { action: fajrAction, logDate: oldDate, status: 'DONE' },
+      { holdMs: 0 },
+    );
+    // Clear outbox for the historical row by simulating a full bootstrap after enqueue? No: use fetchAndCacheLogsRange or direct IDB check.
+    const dirtyKey = makeCellKey(adhkarAction.id, '2026-12-02');
+    await activeEngine.enqueueCellTap(
+      { action: adhkarAction, logDate: '2026-12-02', status: 'MISSED' },
+      { holdMs: 5000 },
+    );
+
+    // Next full bootstrap drops fajrAction@2026-12-01 from server -> clean row in 90d window MUST be pruned, while dirty adhkarAction stays & historical stays
+    await activeEngine.mergeBootstrapIntoIdb(
+      {
+        ...emptyFullBootstrap,
+        daily_logs: [],
+      },
+      { isDelta: false },
+    );
+
+    const state = await activeEngine.readHydrationState();
+    const keys = new Set(state.logs.map((l) => l.cell_key));
+    expect(keys.has(makeCellKey(fajrAction.id, '2026-12-01'))).toBe(false);
+    expect(keys.has(dirtyKey)).toBe(true);
+    expect(keys.has(makeCellKey(fajrAction.id, oldDate))).toBe(true);
+  });
+
+  it('preserves freshly synced rows newer than an in-flight full bootstrap server_now', async () => {
+    const t0 = Date.UTC(2026, 11, 3, 9, 0, 0);
+    const t1 = Date.UTC(2026, 11, 3, 9, 0, 5);
+
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      return new Response(
+        JSON.stringify({
+          server_now: new Date(t1).toISOString(),
+          results: [
+            {
+              mutation_id: 'sync-mut-1',
+              outcome: 'applied',
+              resolved_row: {
+                action_id: fajrAction.id,
+                log_date: '2026-12-03',
+                availability_override: null,
+                status: 'DONE',
+                percent_value: null,
+                qadaa_resolved_at: null,
+                qadaa_dismissed_at: null,
+                target_version_id: null,
+                note: null,
+                note_updated_at: null,
+                row_version: 2,
+                last_mutation_id: 'sync-mut-1',
+                last_device_id: 'dev-1',
+                client_updated_at: new Date(t1).toISOString(),
+                updated_at: new Date(t1).toISOString(),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    activeEngine = new OutboxEngine({
+      dbName: activeDbName,
+      fetchFn: fetchMock,
+      nowFn: () => t1,
+      isOnlineFn: () => true,
+    });
+    await activeEngine.setCurrentUser(TEST_USER_A);
+
+    // Seed initial clean row at row_version 1, then simulate concurrent POST /api/sync completing at t1 (row_version 2)
+    await activeEngine.enqueueCellTap(
+      { action: fajrAction, logDate: '2026-12-03', status: 'DONE' },
+      { holdMs: 0 },
+    );
+    const queued = (await activeEngine.readHydrationState()).outbox[0]!;
+    // Mock response matching the generated mutation_id
+    fetchMock.mockImplementationOnce(async () =>
+      new Response(
+        JSON.stringify({
+          server_now: new Date(t1).toISOString(),
+          results: [
+            {
+              mutation_id: queued.mutation_id,
+              outcome: 'applied',
+              resolved_row: {
+                action_id: fajrAction.id,
+                log_date: '2026-12-03',
+                availability_override: null,
+                status: 'DONE',
+                percent_value: null,
+                qadaa_resolved_at: null,
+                qadaa_dismissed_at: null,
+                target_version_id: null,
+                note: 'fresh sync',
+                note_updated_at: new Date(t1).toISOString(),
+                row_version: 2,
+                last_mutation_id: queued.mutation_id,
+                last_device_id: queued.device_id,
+                client_updated_at: new Date(t1).toISOString(),
+                updated_at: new Date(t1).toISOString(),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await activeEngine.flushOutbox({ releaseAllHolds: true });
+
+    // Stale full bootstrap captured at t0 (< t1) returns without fajrAction or with older row_version 1
+    await activeEngine.mergeBootstrapIntoIdb(
+      {
+        server_now: new Date(t0).toISOString(),
+        user: TEST_USER_A,
+        ntfy_configured: false,
+        settings: makeSettings(),
+        periods: starter.periods,
+        actions: starter.actions,
+        target_versions: starter.targetVersions,
+        daily_logs: [],
+      },
+      { isDelta: false },
+    );
+
+    const stateAfterMissing = await activeEngine.readHydrationState();
+    const preserved = stateAfterMissing.logs.find(
+      (l) => l.cell_key === makeCellKey(fajrAction.id, '2026-12-03'),
+    );
+    expect(preserved?.status).toBe('DONE');
+    expect(preserved?.note).toBe('fresh sync');
+    expect(preserved?.server_row_version).toBe(2);
+  });
 });
