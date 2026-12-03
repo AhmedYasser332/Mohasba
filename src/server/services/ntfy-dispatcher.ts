@@ -5,7 +5,9 @@ import {
 } from '@/domain/daily-wrapup';
 import { AR_STRINGS } from '@/domain/i18n/ar';
 import {
+  getActionBoundPeriodIds,
   isActionActiveOnDate,
+  isPeriodActiveOnDate,
   resolveCellAvailability,
 } from '@/domain/lifecycle';
 import {
@@ -371,10 +373,50 @@ async function processUserCronTick(params: {
         continue;
       }
 
+      const periodsById = new Map(periods.map((p) => [p.id, p]));
+      const windowsForDate = new Map(
+        windows3Day
+          .filter((win) => win.islamicDate === w.islamicDate)
+          .map((win) => [win.periodId, win]),
+      );
+      const sortedActiveTimePeriodIds = periods
+        .filter(
+          (p) =>
+            p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, w.islamicDate),
+        )
+        .sort((a, b) => a.sort_order - b.sort_order)
+        .map((p) => p.id);
+
       const hasUnloggedItem = actions.some((action) => {
-        const belongsToPeriod =
-          action.period_id === w.periodId ||
-          action.bound_time_period_id === w.periodId;
+        const parentPeriod = periodsById.get(action.period_id);
+        if (!parentPeriod || !isPeriodActiveOnDate(parentPeriod, w.islamicDate)) {
+          return false;
+        }
+        let belongsToPeriod = action.period_id === w.periodId;
+        if (!belongsToPeriod) {
+          const boundIds = getActionBoundPeriodIds(action).filter((id) =>
+            sortedActiveTimePeriodIds.includes(id),
+          );
+          if (boundIds.includes(w.periodId)) {
+            if (settings.ntfy_multi_bound_last_only && boundIds.length >= 2) {
+              const orderedBounds = sortedActiveTimePeriodIds.filter((id) =>
+                boundIds.includes(id),
+              );
+              let lastBoundId = orderedBounds[orderedBounds.length - 1];
+              let latestEnd = -Infinity;
+              for (const bid of orderedBounds) {
+                const win = windowsForDate.get(bid);
+                if (win && win.endInstant >= latestEnd) {
+                  latestEnd = win.endInstant;
+                  lastBoundId = bid;
+                }
+              }
+              belongsToPeriod = lastBoundId === w.periodId;
+            } else {
+              belongsToPeriod = true;
+            }
+          }
+        }
         if (!belongsToPeriod) return false;
         if (!isActionActiveOnDate(action, w.islamicDate)) return false;
         const log = logsByKey.get(makeCellKey(action.id, w.islamicDate));

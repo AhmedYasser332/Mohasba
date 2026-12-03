@@ -7,6 +7,7 @@ import {
   makeCellKey,
   resolveActiveTargetVersion,
   resolveCellAvailability,
+  resolveDisabledDaysForDate,
   type Action,
   type AvailabilityOverride,
   type CellStatus,
@@ -63,7 +64,7 @@ function CellEditorContent({
 
   const isDefaultOff = useMemo(() => {
     const dow = getIsoDayOfWeek(target.logDate);
-    return target.action.default_disabled_days.includes(dow);
+    return resolveDisabledDaysForDate(target.action, target.logDate).includes(dow);
   }, [target]);
 
   const initialChoice = useMemo<EditorChoice>(() => {

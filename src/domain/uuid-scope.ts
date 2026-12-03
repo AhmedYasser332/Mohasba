@@ -1,3 +1,4 @@
+import { getActionBoundPeriodIds } from './lifecycle';
 import type { Action, Period, TargetVersion } from './types';
 
 const SHA256_K = new Uint32Array([
@@ -197,17 +198,18 @@ export function scopeBundleForUser<T extends ScopableEntityBundle>(
       periodIdMap.get(action.period_id) ??
       periodIdOverrides?.get(action.period_id) ??
       action.period_id;
-    const mappedBoundId = action.bound_time_period_id
-      ? (periodIdMap.get(action.bound_time_period_id) ??
-        periodIdOverrides?.get(action.bound_time_period_id) ??
-        action.bound_time_period_id)
-      : null;
+    const mappedBoundIds = getActionBoundPeriodIds(action).map(
+      (bid) =>
+        periodIdMap.get(bid) ?? periodIdOverrides?.get(bid) ?? bid,
+    );
+    const mappedBoundId = mappedBoundIds[0] ?? null;
 
     return {
       ...action,
       id: mappedId,
       period_id: mappedPeriodId,
       bound_time_period_id: mappedBoundId,
+      bound_time_period_ids: mappedBoundIds,
     };
   });
 

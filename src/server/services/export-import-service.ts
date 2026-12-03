@@ -125,6 +125,10 @@ const ImportSettingsSchema = z
     backup_reminder_enabled: z.boolean().optional(),
     onboarding_completed: z.boolean().optional(),
     show_catchup_banner: z.boolean().optional(),
+    show_normal_day_badge: z.boolean().optional(),
+    exclude_multi_bound_from_bulk_done: z.boolean().optional(),
+    ntfy_multi_bound_last_only: z.boolean().optional(),
+    tutorial_completed_at: z.string().datetime({ offset: true }).nullable().optional(),
     default_home_view: DefaultHomeViewSchema.optional(),
     default_week_mode: DefaultWeekModeSchema.optional(),
     enter_key_mode: EnterKeyModeSchema.optional(),
@@ -220,9 +224,16 @@ export async function processImportChunk(params: {
       new Set([
         ...incomingPeriods.map((p) => p.id),
         ...incomingActions.map((a) => a.period_id),
-        ...incomingActions
-          .map((a) => a.bound_time_period_id)
-          .filter((id): id is string => id !== null),
+        ...incomingActions.flatMap((a) => {
+          const ids =
+            Array.isArray(a.bound_time_period_ids) &&
+            a.bound_time_period_ids.length > 0
+              ? a.bound_time_period_ids
+              : a.bound_time_period_id
+                ? [a.bound_time_period_id]
+                : [];
+          return ids;
+        }),
       ]),
     );
     const rawActionIds = Array.from(
@@ -329,14 +340,24 @@ export async function processImportChunk(params: {
     id: mapId(p.id),
   }));
 
-  const effectiveActions: Action[] = incomingActions.map((a) => ({
-    ...a,
-    id: mapId(a.id),
-    period_id: mapId(a.period_id),
-    bound_time_period_id: a.bound_time_period_id
-      ? mapId(a.bound_time_period_id)
-      : null,
-  }));
+  const effectiveActions: Action[] = incomingActions.map((a) => {
+    const rawBoundIds =
+      Array.isArray(a.bound_time_period_ids) &&
+      a.bound_time_period_ids.length > 0
+        ? a.bound_time_period_ids
+        : a.bound_time_period_id
+          ? [a.bound_time_period_id]
+          : [];
+    const mappedBoundIds = Array.from(new Set(rawBoundIds.map((id) => mapId(id))));
+    return {
+      ...a,
+      id: mapId(a.id),
+      period_id: mapId(a.period_id),
+      bound_time_period_id: mappedBoundIds[0] ?? null,
+      bound_time_period_ids: mappedBoundIds,
+      disabled_days_schedule: a.disabled_days_schedule ?? [],
+    };
+  });
 
   const effectiveTargets: TargetVersion[] = incomingTargets.map((tv) => ({
     ...tv,
@@ -355,9 +376,7 @@ export async function processImportChunk(params: {
     const missingPeriodRefs = Array.from(
       new Set([
         ...effectiveActions.map((a) => a.period_id),
-        ...effectiveActions
-          .map((a) => a.bound_time_period_id)
-          .filter((id): id is string => id !== null),
+        ...effectiveActions.flatMap((a) => a.bound_time_period_ids ?? []),
       ]),
     ).filter((id) => !incomingPeriodIdSet.has(id));
 

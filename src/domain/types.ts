@@ -156,6 +156,10 @@ export const AppSettingsSchema = z.object({
   onboarding_completed: z.boolean(),
   last_pruned_date: IsoDateSchema.nullable(),
   show_catchup_banner: z.boolean().default(true),
+  show_normal_day_badge: z.boolean().default(true),
+  exclude_multi_bound_from_bulk_done: z.boolean().default(false),
+  ntfy_multi_bound_last_only: z.boolean().default(false),
+  tutorial_completed_at: z.string().nullable().default(null),
   default_home_view: DefaultHomeViewSchema.default('now'),
   default_week_mode: DefaultWeekModeSchema.default('standard'),
   enter_key_mode: EnterKeyModeSchema.default('editor'),
@@ -246,11 +250,20 @@ export type AnalyticsRole = z.infer<typeof AnalyticsRoleSchema>;
 
 export const WeekdaySchema = z.number().int().min(0).max(6);
 
+export const DisabledDaysScheduleEntrySchema = z.object({
+  effective_from: IsoDateSchema,
+  disabled_days: z.array(WeekdaySchema),
+});
+export type DisabledDaysScheduleEntry = z.infer<
+  typeof DisabledDaysScheduleEntrySchema
+>;
+
 export const ActionSchema = z
   .object({
     id: z.string().uuid(),
     period_id: z.string().uuid(),
     bound_time_period_id: z.string().uuid().nullable(),
+    bound_time_period_ids: z.array(z.string().uuid()).optional(),
     title: z.string().trim().min(1).max(120),
     sort_order: z.number().int(),
     is_mosque_action: z.boolean(),
@@ -259,6 +272,7 @@ export const ActionSchema = z
     include_in_normal_day_preset: z.boolean(),
     analytics_role: AnalyticsRoleSchema,
     default_disabled_days: z.array(WeekdaySchema),
+    disabled_days_schedule: z.array(DisabledDaysScheduleEntrySchema).optional(),
     active_from: IsoDateSchema,
     archived_at: IsoDateSchema.nullable(),
     created_at: z.string().optional(),

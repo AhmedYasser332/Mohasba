@@ -914,6 +914,53 @@ export function NtfySection() {
             </div>
 
             <div className="settings-row">
+              <div className="settings-row-info">
+                <label
+                  htmlFor="ntfy-multi-bound-last-only-input"
+                  className="settings-row-title"
+                >
+                  قصر تنبيه ntfy للأعمال متعددة الفترات على آخر فترة فقط
+                </label>
+                <span className="settings-row-desc">
+                  عند التفعيل، لا يُرسل تنبيه للعمل المرتبط بعدة فترات إلا قبل انتهاء آخر فترة مرتبطة به؛ الافتراضي التنبيه في كل فترة (يُحفظ فورياً).
+                </span>
+              </div>
+              <div className="settings-row-control">
+                <label className="settings-switch-wrap">
+                  <input
+                    id="ntfy-multi-bound-last-only-input"
+                    type="checkbox"
+                    className="settings-switch"
+                    data-testid="pref-ntfy-multi-bound-last-only"
+                    checked={settings.ntfy_multi_bound_last_only ?? false}
+                    disabled={!isOnline}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setFeedback({
+                        text: next
+                          ? 'تم قصر تنبيه ntfy للأعمال متعددة الفترات على آخر فترة فقط.'
+                          : 'تم تفعيل تنبيه ntfy للأعمال متعددة الفترات في كل فترة مرتبطة.',
+                        isError: false,
+                      });
+                      void updateSettings({ ntfy_multi_bound_last_only: next }).then(
+                        (res) => {
+                          if (!res.ok) {
+                            setFeedback({
+                              text:
+                                res.errorMessage ??
+                                'تعذر حفظ تفضيل تنبيه الأعمال متعددة الفترات.',
+                              isError: true,
+                            });
+                          }
+                        },
+                      );
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="settings-row">
               <div className="notice-bar w-full">
                 <span>
                   نص الإشعار: اقترب انتهاء وقت [الفترة]: تذكير بالمحاسبة (تجاهله إن كنت قد سجلت دون إنترنت)

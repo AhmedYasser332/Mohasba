@@ -11,9 +11,14 @@ import React, {
 import {
   AR_STRINGS,
   countOpenQadaaForAction,
+  getActionBoundPeriodIds,
+  makeCellKey,
+  normalizeDisabledDaysList,
   resolveActiveTargetVersion,
+  suggestEvolutionEffectiveDate,
   type Action,
   type AnalyticsRole,
+  type DisabledDaysScheduleEntry,
   type Period,
   type PeriodSide,
 } from '@/domain';
@@ -21,6 +26,7 @@ import { useMohasba } from '../store/mohasba-provider';
 import { AppDialog } from './app-dialog';
 import {
   IconArchive,
+  IconCheck,
   IconCross,
   IconExpiredAlert,
   IconRefresh,
@@ -38,7 +44,7 @@ import {
 import { TargetEvolutionDialog } from './settings/target-evolution-dialog';
 import { Tooltip } from './tooltip';
 
-const WEEKDAY_OPTIONS: ReadonlyArray<{ day: number; label: string }> = [
+export const WEEKDAY_OPTIONS: ReadonlyArray<{ day: number; label: string }> = [
   { day: 6, label: 'السبت' },
   { day: 0, label: 'الأحد' },
   { day: 1, label: 'الاثنين' },
@@ -47,6 +53,175 @@ const WEEKDAY_OPTIONS: ReadonlyArray<{ day: number; label: string }> = [
   { day: 4, label: 'الخميس' },
   { day: 5, label: 'الجمعة' },
 ];
+
+const WEEKDAY_LABEL_BY_DAY = new Map<number, string>(
+  WEEKDAY_OPTIONS.map((opt) => [opt.day, opt.label]),
+);
+
+export function areNumberArraysEqual(
+  a: readonly number[],
+  b: readonly number[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function areStringSetsEqual(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  const sa = Array.from(new Set(a)).sort();
+  const sb = Array.from(new Set(b)).sort();
+  if (sa.length !== sb.length) return false;
+  for (let i = 0; i < sa.length; i += 1) {
+    if (sa[i] !== sb[i]) return false;
+  }
+  return true;
+}
+
+export function formatDisabledDaysScheduleSummary(
+  schedule: readonly DisabledDaysScheduleEntry[],
+): string {
+  return [...schedule]
+    .sort((a, b) => a.effective_from.localeCompare(b.effective_from))
+    .map((entry) => {
+      const dateLabel =
+        entry.effective_from === '1970-01-01'
+          ? 'من البداية'
+          : `من ${entry.effective_from}`;
+      const dayLabels =
+        entry.disabled_days.length === 0
+          ? 'بدون تعطيل'
+          : entry.disabled_days
+              .map((d) => WEEKDAY_LABEL_BY_DAY.get(d) ?? String(d))
+              .join('، ');
+      return `${dateLabel}: ${dayLabels}`;
+    })
+    .join(' · ');
+}
+
+export function MultiPeriodBindingField({
+  timeBoundPeriods,
+  selectedPeriodIds,
+  onToggle,
+  onClear,
+  disabled = false,
+}: {
+  timeBoundPeriods: readonly Period[];
+  selectedPeriodIds: readonly string[];
+  onToggle: (periodId: string) => void;
+  onClear: () => void;
+  disabled?: boolean;
+}) {
+  const selectedSet = new Set(selectedPeriodIds);
+  return (
+    <div className="field-label multi-period-field">
+      <div className="multi-period-header">
+        <span>ربط بفترات صلاة (اختياري)</span>
+        {selectedPeriodIds.length > 0 && (
+          <button
+            type="button"
+            className="btn multi-period-clear-btn"
+            data-testid="bound-periods-clear-btn"
+            disabled={disabled}
+            onClick={onClear}
+          >
+            بدون ربط
+          </button>
+        )}
+      </div>
+      <div
+        className="multi-period-chips"
+        role="group"
+        aria-label="ربط بفترات صلاة (اختياري)"
+      >
+        {timeBoundPeriods.map((tp) => {
+          const active = selectedSet.has(tp.id);
+          return (
+            <button
+              key={tp.id}
+              type="button"
+              className={`btn multi-period-chip ${active ? 'btn-primary is-selected' : ''}`}
+              aria-pressed={active}
+              data-testid={`bound-period-chip-${tp.id}`}
+              disabled={disabled}
+              onClick={() => onToggle(tp.id)}
+            >
+              {active && <IconCheck size="sm" />}
+              <span>{tp.title}</span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="field-help">
+        عند اختيار فترة أو أكثر، ينتقل العمل تلقائياً عبر الفترات المحددة خلال اليوم في شاشة «الآن».
+      </p>
+    </div>
+  );
+}
+
+export function DisabledDaysSchedulePanel({
+  showEffectivePanel,
+  effectiveFrom,
+  onEffectiveFromChange,
+  applyFromStart,
+  onApplyFromStartChange,
+  schedule,
+  disabled = false,
+}: {
+  showEffectivePanel: boolean;
+  effectiveFrom: string;
+  onEffectiveFromChange: (date: string) => void;
+  applyFromStart: boolean;
+  onApplyFromStartChange: (checked: boolean) => void;
+  schedule?: readonly DisabledDaysScheduleEntry[];
+  disabled?: boolean;
+}) {
+  return (
+    <>
+      {showEffectivePanel && (
+        <div className="disabled-days-panel">
+          <div className="disabled-days-panel-row">
+            <label className="field-label">
+              <span>يسري تعديل التعطيل من تاريخ</span>
+              <input
+                type="date"
+                className="field-input nums"
+                data-testid="disabled-days-effective-from-input"
+                required={!applyFromStart}
+                disabled={disabled || applyFromStart}
+                value={effectiveFrom}
+                onChange={(e) => onEffectiveFromChange(e.target.value)}
+              />
+            </label>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                data-testid="disabled-days-from-start-checkbox"
+                disabled={disabled}
+                checked={applyFromStart}
+                onChange={(e) => onApplyFromStartChange(e.target.checked)}
+              />
+              <span>تطبيق من بداية الاستخدام (أثر رجعي)</span>
+            </label>
+          </div>
+        </div>
+      )}
+      {schedule && schedule.length > 0 && (
+        <div
+          className="disabled-days-schedule-summary nums"
+          data-testid="disabled-days-schedule-summary"
+        >
+          <strong>جدول التعطيل:</strong>
+          <span>{formatDisabledDaysScheduleSummary(schedule)}</span>
+        </div>
+      )}
+    </>
+  );
+}
 
 export interface QuickActionEditDialogProps {
   action: Action | null;
@@ -76,8 +251,10 @@ export interface EntityContextMenuProps {
 interface ActionEditFormState {
   title: string;
   period_id: string;
-  bound_time_period_id: string;
+  bound_time_period_ids: string[];
   default_disabled_days: number[];
+  disabled_days_effective_from: string;
+  apply_disabled_days_from_start: boolean;
   include_in_normal_day_preset: boolean;
   is_mosque_action: boolean;
   is_qadaa_eligible: boolean;
@@ -95,6 +272,7 @@ function QuickActionEditContent({
   const {
     periods,
     logs,
+    logsByKey,
     targetVersions,
     isOnline,
     todayIslamicDate,
@@ -111,20 +289,30 @@ function QuickActionEditContent({
   );
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const [form, setForm] = useState<ActionEditFormState>(() => ({
-    title: action.title,
-    period_id: action.period_id,
-    bound_time_period_id: action.bound_time_period_id ?? '',
-    default_disabled_days: [...action.default_disabled_days],
-    include_in_normal_day_preset: action.include_in_normal_day_preset,
-    is_mosque_action: action.is_mosque_action,
-    is_qadaa_eligible: action.is_qadaa_eligible,
-    supports_percentage: action.supports_percentage,
-    analytics_role: action.analytics_role,
-  }));
-
   const effectiveToday =
     todayIslamicDate ?? new Date().toISOString().slice(0, 10);
+
+  const [form, setForm] = useState<ActionEditFormState>(() => {
+    const todayLog = logsByKey.get(makeCellKey(action.id, effectiveToday));
+    return {
+      title: action.title,
+      period_id: action.period_id,
+      bound_time_period_ids: getActionBoundPeriodIds(action),
+      default_disabled_days: normalizeDisabledDaysList(
+        action.default_disabled_days,
+      ),
+      disabled_days_effective_from: suggestEvolutionEffectiveDate(
+        todayLog,
+        effectiveToday,
+      ),
+      apply_disabled_days_from_start: false,
+      include_in_normal_day_preset: action.include_in_normal_day_preset,
+      is_mosque_action: action.is_mosque_action,
+      is_qadaa_eligible: action.is_qadaa_eligible,
+      supports_percentage: action.supports_percentage,
+      analytics_role: action.analytics_role,
+    };
+  });
 
   const sortedPeriods = useMemo(
     () =>
@@ -157,49 +345,85 @@ function QuickActionEditContent({
     return countOpenQadaaForAction(action.id, logs, effectiveToday, action);
   }, [action, effectiveToday, form.is_qadaa_eligible, logs]);
 
+  const [disabledDaysTouched, setDisabledDaysTouched] = useState(false);
+
   const toggleDisabledDay = (day: number) => {
+    setDisabledDaysTouched(true);
     setForm((prev) => {
       const exists = prev.default_disabled_days.includes(day);
+      const next = exists
+        ? prev.default_disabled_days.filter((d) => d !== day)
+        : [...prev.default_disabled_days, day];
       return {
         ...prev,
-        default_disabled_days: exists
-          ? prev.default_disabled_days.filter((d) => d !== day)
-          : [...prev.default_disabled_days, day],
+        default_disabled_days: normalizeDisabledDaysList(next),
       };
     });
   };
+
+  const toggleBoundPeriod = (periodId: string) => {
+    setForm((prev) => {
+      const exists = prev.bound_time_period_ids.includes(periodId);
+      return {
+        ...prev,
+        bound_time_period_ids: exists
+          ? prev.bound_time_period_ids.filter((id) => id !== periodId)
+          : [...prev.bound_time_period_ids, periodId],
+      };
+    });
+  };
+
+  const normalizedFormDisabledDays = useMemo(
+    () => normalizeDisabledDaysList(form.default_disabled_days),
+    [form.default_disabled_days],
+  );
+  const baselineDisabledDays = useMemo(
+    () => normalizeDisabledDaysList(action.default_disabled_days),
+    [action.default_disabled_days],
+  );
+  const disabledDaysChanged =
+    disabledDaysTouched ||
+    !areNumberArraysEqual(normalizedFormDisabledDays, baselineDisabledDays);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOnline || busy || !form.title.trim() || !form.period_id) return;
 
-    setBusy(true);
     setError(null);
-    try {
-      const boundId =
-        selectedPeriod?.side === 'DAILY_GROUP' && form.bound_time_period_id
-          ? form.bound_time_period_id
-          : null;
+    const boundIds =
+      selectedPeriod?.side === 'DAILY_GROUP'
+        ? form.bound_time_period_ids.filter((id) =>
+            timeBoundPeriods.some((tp) => tp.id === id),
+          )
+        : [];
 
-      const res = await updateAction(action.id, {
-        title: form.title.trim(),
-        period_id: form.period_id,
-        bound_time_period_id: boundId,
-        default_disabled_days: form.default_disabled_days,
-        include_in_normal_day_preset: form.include_in_normal_day_preset,
-        is_mosque_action: form.is_mosque_action,
-        is_qadaa_eligible: form.is_qadaa_eligible,
-        supports_percentage: form.supports_percentage,
-        analytics_role: form.analytics_role,
-      });
+    const patch: Record<string, unknown> = {
+      title: form.title.trim(),
+      period_id: form.period_id,
+      bound_time_period_ids: boundIds,
+      bound_time_period_id: boundIds[0] ?? null,
+      include_in_normal_day_preset: form.include_in_normal_day_preset,
+      is_mosque_action: form.is_mosque_action,
+      is_qadaa_eligible: form.is_qadaa_eligible,
+      supports_percentage: form.supports_percentage,
+      analytics_role: form.analytics_role,
+    };
 
-      if (res.ok) {
-        onClose();
+    if (disabledDaysChanged) {
+      patch.default_disabled_days = normalizedFormDisabledDays;
+      if (form.apply_disabled_days_from_start) {
+        patch.apply_disabled_days_from_start = true;
       } else {
-        setError(res.errorMessage ?? 'تعذر تحديث العمل.');
+        patch.disabled_days_effective_from = form.disabled_days_effective_from;
       }
-    } finally {
-      setBusy(false);
+    }
+
+    const res = await updateAction(action.id, patch);
+
+    if (res.ok) {
+      onClose();
+    } else {
+      setError(res.errorMessage ?? 'تعذر تحديث العمل.');
     }
   };
 
@@ -383,36 +607,19 @@ function QuickActionEditContent({
                   </select>
                 </Tooltip>
               </label>
-
-              {selectedPeriod?.side === 'DAILY_GROUP' && (
-                <label className="field-label">
-                  <span>ربط بفترة صلاة (اختياري)</span>
-                  <Tooltip
-                    content="ربط العمل اليومي بفترة صلاة"
-                    description="يُظهر هذا العمل أيضاً أسفل الفترة المختارة في شاشة «الآن» لتسهيل تذكّره في وقته."
-                  >
-                    <select
-                      className="field-select"
-                      disabled={!isOnline || busy}
-                      value={form.bound_time_period_id}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          bound_time_period_id: e.target.value,
-                        }))
-                      }
-                    >
-                      <option value="">بدون ربط بفترة</option>
-                      {timeBoundPeriods.map((tp) => (
-                        <option key={tp.id} value={tp.id}>
-                          {tp.title}
-                        </option>
-                      ))}
-                    </select>
-                  </Tooltip>
-                </label>
-              )}
             </div>
+
+            {selectedPeriod?.side === 'DAILY_GROUP' && (
+              <MultiPeriodBindingField
+                timeBoundPeriods={timeBoundPeriods}
+                selectedPeriodIds={form.bound_time_period_ids}
+                disabled={!isOnline || busy}
+                onToggle={toggleBoundPeriod}
+                onClear={() =>
+                  setForm((prev) => ({ ...prev, bound_time_period_ids: [] }))
+                }
+              />
+            )}
 
             <div className="field-grid">
               <Tooltip
@@ -536,6 +743,27 @@ function QuickActionEditContent({
                   );
                 })}
               </div>
+              <DisabledDaysSchedulePanel
+                showEffectivePanel={disabledDaysChanged}
+                effectiveFrom={form.disabled_days_effective_from}
+                onEffectiveFromChange={(date) => {
+                  setDisabledDaysTouched(true);
+                  setForm((prev) => ({
+                    ...prev,
+                    disabled_days_effective_from: date,
+                  }));
+                }}
+                applyFromStart={form.apply_disabled_days_from_start}
+                onApplyFromStartChange={(checked) => {
+                  setDisabledDaysTouched(true);
+                  setForm((prev) => ({
+                    ...prev,
+                    apply_disabled_days_from_start: checked,
+                  }));
+                }}
+                schedule={action.disabled_days_schedule}
+                disabled={!isOnline || busy}
+              />
             </div>
 
             <div className="quick-edit-target-row">

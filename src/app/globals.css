@@ -3042,7 +3042,7 @@ table.analytics-table {
   }
 
   .now-mode-switch {
-    flex: 1;
+    flex: 1 0 100%;
     min-width: 0;
   }
 
@@ -3054,6 +3054,30 @@ table.analytics-table {
   .now-return-live-btn {
     min-height: 44px;
     padding-inline: 12px;
+  }
+}
+
+@media (max-width: 480px) {
+  .day-strip-bar {
+    gap: 4px;
+  }
+
+  .day-strip-nav-btn {
+    width: 24px;
+    min-width: 24px;
+  }
+
+  .day-strip {
+    gap: 3px;
+  }
+
+  .day-tile {
+    padding-inline: 1px;
+  }
+
+  .day-tile-name {
+    font-size: 0.625rem;
+    line-height: 1.25;
   }
 }
 
@@ -3267,12 +3291,19 @@ table.analytics-table {
 
 .celebration-overlay {
   position: fixed;
-  inset-block-start: 68px;
+  inset-block-start: auto;
+  inset-block-end: 24px;
   inset-inline: 16px;
   z-index: 95;
   display: flex;
   justify-content: center;
   pointer-events: none;
+}
+
+@media (max-width: 1023px) {
+  .celebration-overlay {
+    inset-block-end: calc(var(--bottom-nav-h, 64px) + 12px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .celebration-seal {
@@ -3472,6 +3503,23 @@ table.analytics-table {
   border-radius: var(--r-control);
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
+}
+
+/* Group-Level «تم الكل» Header Action (DAILY_GROUP & Daily Wrap-Up) */
+.btn-bulk-group-done {
+  min-height: 34px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  font-size: 0.78rem;
+  letter-spacing: 0;
+  max-width: 100%;
+}
+
+@media (pointer: coarse), (max-width: 639px) {
+  .btn-bulk-group-done {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
 }
 
 @import "./ux-week.css";

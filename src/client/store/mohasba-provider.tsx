@@ -11,19 +11,23 @@ import React, {
 } from 'react';
 import {
   addDaysIso,
+  applyDisabledDaysScheduleUpdate,
   detectNewlyCompletedMilestone,
   diffDaysIso,
   get48hCatchUpItems,
+  getActionBoundPeriodIds,
   getOpenQadaaQueue,
   getWeekDates,
   isActionActiveOnDate,
   isPeriodActiveOnDate,
+  normalizeDisabledDaysList,
   planDeferToQadaa,
   planMosqueDone,
   planNormalDay,
   planPeriodDone,
   resolveActiveWindow,
   resolveCellAvailability,
+  resolveIslamicDate,
   scoreLoggedCell,
   type Action,
   type ActiveWindowResolution,
@@ -34,6 +38,7 @@ import {
   type NtfySource,
   type Period,
   type QadaaQueueItem,
+  type ResolvedPeriodWindow,
   type TargetVersion,
   type TemplateLevelId,
   makeCellKey,
@@ -72,6 +77,7 @@ const UNDO_MEMORY_WINDOW_MS = 30_000;
 const MAX_DELTA_BOOTSTRAP_AGE_MS = 6 * 60 * 60 * 1000;
 const VISIBILITY_PULL_THROTTLE_MS = 30_000;
 const WAKE_BOOTSTRAP_RETRY_MS = 1_500;
+const SCHEMA_OPTIMISTIC_TIMEOUT_MS = 4_000;
 
 interface UndoMemorySnapshot {
   action: Action;
@@ -167,7 +173,15 @@ export interface MohasbaContextValue {
     options?: { recordProviderUndo?: boolean },
   ) => Promise<EnqueueResult>;
   logBulkMosqueDone: (periodId: string, logDate: string) => Promise<EnqueueResult>;
-  logBulkPeriodDone: (periodId: string, logDate: string) => Promise<EnqueueResult>;
+  logBulkPeriodDone: (
+    periodId: string,
+    logDate: string,
+    options?: {
+      includeBoundActions?: boolean;
+      effectiveBoundPeriodByActionId?: ReadonlyMap<string, string | null>;
+      windowLookup?: ReadonlyMap<string, ResolvedPeriodWindow>;
+    },
+  ) => Promise<EnqueueResult>;
   logBulkNormalDay: (logDate: string) => Promise<EnqueueResult>;
   logBulkDeferToQadaa: (logDate: string) => Promise<EnqueueResult>;
   undoMutation: (mutationId: string) => Promise<UndoResult>;
@@ -206,7 +220,13 @@ export interface MohasbaContextValue {
   ) => Promise<CrudResponse>;
   mergeTemplate: (payload: MergeTemplatePayload) => Promise<CrudResponse>;
   resetWorkspace: () => Promise<CrudResponse>;
-  updateSettings: (patch: Record<string, unknown>) => Promise<CrudResponse>;
+  schemaPendingCount: number;
+  schemaSyncNotice: { text: string; isError: boolean } | null;
+  dismissSchemaSyncNotice: () => void;
+  updateSettings: (
+    patch: Record<string, unknown>,
+    options?: { optimistic?: boolean },
+  ) => Promise<CrudResponse>;
   testNtfy: () => Promise<CrudResponse>;
   revealNtfyTopicUrl: () => Promise<
     CrudResponse<{ url: string; source: 'db' }>
@@ -215,25 +235,42 @@ export interface MohasbaContextValue {
   updatePeriod: (
     id: string,
     patch: Record<string, unknown>,
-    options?: { skipRefresh?: boolean },
+    options?: { skipRefresh?: boolean; optimistic?: boolean },
   ) => Promise<CrudResponse>;
   deletePeriod: (
     id: string,
     options?: { force?: boolean },
   ) => Promise<CrudResponse>;
   createAction: (input: Record<string, unknown>) => Promise<CrudResponse>;
-  updateAction: (id: string, patch: Record<string, unknown>) => Promise<CrudResponse>;
+  updateAction: (
+    id: string,
+    patch: Record<string, unknown>,
+    options?: { optimistic?: boolean },
+  ) => Promise<CrudResponse>;
+  batchUpdateActions: (
+    updates: ReadonlyArray<{ id: string; patch: Record<string, unknown> }>,
+  ) => Promise<CrudResponse>;
   deleteAction: (
     id: string,
     options?: { force?: boolean },
   ) => Promise<CrudResponse>;
-  createTargetVersion: (input: Record<string, unknown>) => Promise<CrudResponse>;
+  createTargetVersion: (
+    input: Record<string, unknown>,
+    options?: { optimistic?: boolean },
+  ) => Promise<CrudResponse>;
   updateTargetVersion: (
     id: string,
     patch: Record<string, unknown>,
+    options?: { optimistic?: boolean },
   ) => Promise<CrudResponse>;
-  deleteTargetVersion: (id: string) => Promise<CrudResponse>;
-  reorderSchema: (input: Record<string, unknown>) => Promise<CrudResponse>;
+  deleteTargetVersion: (
+    id: string,
+    options?: { optimistic?: boolean },
+  ) => Promise<CrudResponse>;
+  reorderSchema: (
+    input: Record<string, unknown>,
+    options?: { optimistic?: boolean },
+  ) => Promise<CrudResponse>;
   importBackupChunk: (payload: Record<string, unknown>) => Promise<CrudResponse>;
   signOut: () => Promise<{ ok: boolean; errorMessage?: string }>;
   applySwUpdate: () => void;
@@ -333,11 +370,33 @@ export function MohasbaProvider({
     null,
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [schemaPendingCount, setSchemaPendingCount] = useState(0);
+  const [schemaSyncNotice, setSchemaSyncNotice] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
 
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bootstrapRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const schemaNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const schemaQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const schemaPendingCountRef = useRef(0);
+  const schemaNeedsBootstrapSyncRef = useRef(false);
+  const schemaRollbackNeededRef = useRef(false);
+  const schemaPostSyncInFlightRef = useRef(false);
+
+  const resetOptimisticSchemaQueueState = useCallback(() => {
+    schemaPendingCountRef.current = 0;
+    schemaNeedsBootstrapSyncRef.current = false;
+    schemaRollbackNeededRef.current = false;
+    schemaPostSyncInFlightRef.current = false;
+    setSchemaPendingCount(0);
+    setSchemaSyncNotice(null);
+  }, []);
   const mountedRef = useRef(true);
   const sessionEpochRef = useRef(0);
   const bootstrapAbortRef = useRef<AbortController | null>(null);
@@ -367,23 +426,32 @@ export function MohasbaProvider({
     authStatusRef.current = authStatus;
   }, [authStatus]);
 
-  const syncStateFromIdb = useCallback(async () => {
-    const state = await engine.readHydrationState();
-    if (!mountedRef.current) return state;
+  const syncStateFromIdb = useCallback(
+    async (options?: { allowDuringPostSync?: boolean }) => {
+      const state = await engine.readHydrationState();
+      if (!mountedRef.current) return state;
 
-    setCurrentUser(state.currentUser);
-    setSettings(state.settings);
-    setPeriods(state.periods);
-    setActions(state.actions);
-    setTargetVersions(state.targetVersions);
-    setLogs(state.logs);
-    setOutbox(state.outbox);
-    setLastSyncedAt(state.lastSyncedAt);
-    setConsecutiveFailures(state.consecutiveFailures);
-    setHasAuthError(state.hasAuthError);
-    setHydrated(true);
-    return state;
-  }, [engine]);
+      setCurrentUser(state.currentUser);
+      const canHydrateSchema =
+        schemaPendingCountRef.current === 0 &&
+        (!schemaPostSyncInFlightRef.current ||
+          Boolean(options?.allowDuringPostSync));
+      if (canHydrateSchema) {
+        setSettings(state.settings);
+        setPeriods(state.periods);
+        setActions(state.actions);
+        setTargetVersions(state.targetVersions);
+      }
+      setLogs(state.logs);
+      setOutbox(state.outbox);
+      setLastSyncedAt(state.lastSyncedAt);
+      setConsecutiveFailures(state.consecutiveFailures);
+      setHasAuthError(state.hasAuthError);
+      setHydrated(true);
+      return state;
+    },
+    [engine],
+  );
 
   const resetClientSessionState = useCallback(() => {
     if (!mountedRef.current) return;
@@ -396,6 +464,7 @@ export function MohasbaProvider({
     setOutbox([]);
     setLastSyncedAt(null);
     setConsecutiveFailures(0);
+    resetOptimisticSchemaQueueState();
     setHasAuthError(false);
     lastUndoTargetRef.current = null;
     setActiveUndoToast(null);
@@ -403,7 +472,7 @@ export function MohasbaProvider({
     setNtfySource('none');
     setNtfyTopicHint(null);
     setNtfyHasToken(false);
-  }, []);
+  }, [resetOptimisticSchemaQueueState]);
 
   const flushOutbox = useCallback(async (): Promise<FlushResult> => {
     if (flushInFlightRef.current) {
@@ -429,6 +498,9 @@ export function MohasbaProvider({
     };
 
     try {
+      if (schemaPendingCountRef.current > 0) {
+        await schemaQueueRef.current;
+      }
       do {
         reflushRequestedRef.current = false;
         const res = await engine.flushOutbox({
@@ -715,7 +787,7 @@ export function MohasbaProvider({
             setNowMs(Date.now());
           }
           lastBootstrapPullAtRef.current = Date.now();
-          await syncStateFromIdb();
+          await syncStateFromIdb({ allowDuringPostSync: true });
           if (options.flushAfter) {
             void flushOutboxRef.current();
           }
@@ -934,6 +1006,7 @@ export function MohasbaProvider({
         void syncStateFromIdb();
       } else if (ev.data.type === 'auth_changed') {
         sessionEpochRef.current += 1;
+        resetOptimisticSchemaQueueState();
         bootstrapAbortRef.current?.abort();
         if (retryTimerRef.current) {
           clearTimeout(retryTimerRef.current);
@@ -980,7 +1053,14 @@ export function MohasbaProvider({
       bc?.close();
       swHandle?.dispose();
     };
-  }, [engine, flushOutbox, refreshBootstrap, resetClientSessionState, syncStateFromIdb]);
+  }, [
+    engine,
+    flushOutbox,
+    refreshBootstrap,
+    resetClientSessionState,
+    resetOptimisticSchemaQueueState,
+    syncStateFromIdb,
+  ]);
 
   useEffect(() => {
     const engineToDispose = engine;
@@ -1171,17 +1251,36 @@ export function MohasbaProvider({
   );
 
   const logBulkPeriodDone = useCallback(
-    async (periodId: string, logDate: string): Promise<EnqueueResult> => {
+    async (
+      periodId: string,
+      logDate: string,
+      options?: {
+        includeBoundActions?: boolean;
+        effectiveBoundPeriodByActionId?: ReadonlyMap<string, string | null>;
+        windowLookup?: ReadonlyMap<string, ResolvedPeriodWindow>;
+      },
+    ): Promise<EnqueueResult> => {
       const planned = planPeriodDone({
         periodId,
         logDate,
         actions,
         periods,
         logsByKey,
+        includeBoundActions: options?.includeBoundActions ?? false,
+        effectiveBoundPeriodByActionId: options?.effectiveBoundPeriodByActionId,
+        excludeMultiBoundFromBulkDone:
+          settings?.exclude_multi_bound_from_bulk_done ?? false,
+        windowLookup: options?.windowLookup,
       });
       return enqueuePlannedMutations(planned, DEFAULT_PROVIDER_HOLD_MS, false);
     },
-    [actions, enqueuePlannedMutations, logsByKey, periods],
+    [
+      actions,
+      enqueuePlannedMutations,
+      logsByKey,
+      periods,
+      settings?.exclude_multi_bound_from_bulk_done,
+    ],
   );
 
   const logBulkNormalDay = useCallback(
@@ -1381,6 +1480,9 @@ export function MohasbaProvider({
       body?: Record<string, unknown>,
       options: { skipDrain?: boolean; skipRefresh?: boolean } = {},
     ): Promise<CrudResponse<T>> => {
+      if (schemaPendingCountRef.current > 0) {
+        await schemaQueueRef.current;
+      }
       if (!options.skipDrain) {
         const drainResult = await drainBeforeCrud();
         if (!drainResult.ok) {
@@ -1521,6 +1623,7 @@ export function MohasbaProvider({
         }
         const data = (await res.json()) as { ok: true; user: AuthUser };
         sessionEpochRef.current += 1;
+        resetOptimisticSchemaQueueState();
         bootstrapAbortRef.current?.abort();
         if (retryTimerRef.current) {
           clearTimeout(retryTimerRef.current);
@@ -1566,7 +1669,13 @@ export function MohasbaProvider({
         };
       }
     },
-    [engine, flushOutbox, refreshBootstrap, resetClientSessionState],
+    [
+      engine,
+      flushOutbox,
+      refreshBootstrap,
+      resetClientSessionState,
+      resetOptimisticSchemaQueueState,
+    ],
   );
 
   const register = useCallback(
@@ -1597,6 +1706,7 @@ export function MohasbaProvider({
         }
         const data = (await res.json()) as { ok: true; user: AuthUser };
         sessionEpochRef.current += 1;
+        resetOptimisticSchemaQueueState();
         bootstrapAbortRef.current?.abort();
         if (retryTimerRef.current) {
           clearTimeout(retryTimerRef.current);
@@ -1627,7 +1737,12 @@ export function MohasbaProvider({
         };
       }
     },
-    [engine, refreshBootstrap, resetClientSessionState],
+    [
+      engine,
+      refreshBootstrap,
+      resetClientSessionState,
+      resetOptimisticSchemaQueueState,
+    ],
   );
 
   const changePassword = useCallback(
@@ -1740,6 +1855,7 @@ export function MohasbaProvider({
       const data = await res.json();
 
       sessionEpochRef.current += 1;
+      resetOptimisticSchemaQueueState();
       bootstrapAbortRef.current?.abort();
       if (inFlightBootstrapRef.current) {
         await inFlightBootstrapRef.current.catch(() => false);
@@ -1750,6 +1866,7 @@ export function MohasbaProvider({
       await engine.wipeForAccountSwitch({
         nextUser: prevState.currentUser,
       });
+      clearUiLocalStorageKeys();
 
       if (mountedRef.current) {
         setPeriods([]);
@@ -1770,12 +1887,371 @@ export function MohasbaProvider({
         errorMessage: 'Network request failed.',
       };
     }
-  }, [engine, refreshBootstrap]);
+  }, [engine, refreshBootstrap, resetOptimisticSchemaQueueState]);
+
+  const dismissSchemaSyncNotice = useCallback(() => {
+    if (schemaNoticeTimerRef.current) {
+      clearTimeout(schemaNoticeTimerRef.current);
+      schemaNoticeTimerRef.current = null;
+    }
+    setSchemaSyncNotice(null);
+  }, []);
+
+  const showSchemaSyncError = useCallback((message: string) => {
+    if (!mountedRef.current) return;
+    if (schemaNoticeTimerRef.current) {
+      clearTimeout(schemaNoticeTimerRef.current);
+    }
+    setSchemaSyncNotice({ text: message, isError: true });
+    schemaNoticeTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSchemaSyncNotice(null);
+      }
+      schemaNoticeTimerRef.current = null;
+    }, 6500);
+  }, []);
+
+  const applyActionPatchLocally = useCallback(
+    (
+      action: Action,
+      patch: Record<string, unknown>,
+      currentPeriods: readonly Period[],
+      effectiveToday: string,
+    ): Action => {
+      const nextPeriodId =
+        typeof patch.period_id === 'string' ? patch.period_id : action.period_id;
+      const targetPeriod = currentPeriods.find((p) => p.id === nextPeriodId);
+      const isTargetTimeBound = targetPeriod?.side === 'TIME_BOUND';
+
+      const hasBoundPatch =
+        patch.bound_time_period_ids !== undefined ||
+        patch.bound_time_period_id !== undefined;
+      let nextBoundIds = getActionBoundPeriodIds(action);
+      if (hasBoundPatch) {
+        if (Array.isArray(patch.bound_time_period_ids)) {
+          nextBoundIds = Array.from(
+            new Set(
+              patch.bound_time_period_ids.filter(
+                (id): id is string => typeof id === 'string' && id.length > 0,
+              ),
+            ),
+          );
+        } else if (typeof patch.bound_time_period_id === 'string') {
+          nextBoundIds = [patch.bound_time_period_id];
+        } else {
+          nextBoundIds = [];
+        }
+      }
+      if (isTargetTimeBound) {
+        nextBoundIds = [];
+      }
+
+      let nextDisabledDays = action.default_disabled_days;
+      let nextSchedule = action.disabled_days_schedule ?? [];
+      if (Array.isArray(patch.disabled_days_schedule)) {
+        nextSchedule = patch.disabled_days_schedule as NonNullable<
+          Action['disabled_days_schedule']
+        >;
+        const latest = nextSchedule[nextSchedule.length - 1];
+        if (Array.isArray(patch.default_disabled_days)) {
+          nextDisabledDays = normalizeDisabledDaysList(
+            patch.default_disabled_days as number[],
+          );
+        } else if (latest) {
+          nextDisabledDays = normalizeDisabledDaysList(latest.disabled_days);
+        }
+      } else if (Array.isArray(patch.default_disabled_days)) {
+        const effFrom =
+          typeof patch.disabled_days_effective_from === 'string'
+            ? patch.disabled_days_effective_from
+            : undefined;
+        const fromStart =
+          typeof patch.apply_disabled_days_from_start === 'boolean'
+            ? patch.apply_disabled_days_from_start
+            : undefined;
+        const hasExistingSchedule =
+          Array.isArray(action.disabled_days_schedule) &&
+          action.disabled_days_schedule.length > 0;
+        if (
+          effFrom !== undefined ||
+          fromStart !== undefined ||
+          hasExistingSchedule
+        ) {
+          const computed = applyDisabledDaysScheduleUpdate({
+            currentDefaultDisabledDays: action.default_disabled_days,
+            currentSchedule: action.disabled_days_schedule,
+            nextDisabledDays: patch.default_disabled_days as number[],
+            effectiveFrom: effFrom ?? effectiveToday,
+            applyFromStart: Boolean(fromStart),
+          });
+          nextDisabledDays = computed.default_disabled_days;
+          nextSchedule = computed.disabled_days_schedule;
+        } else {
+          nextDisabledDays = normalizeDisabledDaysList(
+            patch.default_disabled_days as number[],
+          );
+        }
+      }
+
+      return {
+        ...action,
+        ...(typeof patch.title === 'string' ? { title: patch.title.trim() } : {}),
+        ...(typeof patch.sort_order === 'number'
+          ? { sort_order: patch.sort_order }
+          : {}),
+        ...(typeof patch.is_mosque_action === 'boolean'
+          ? { is_mosque_action: patch.is_mosque_action }
+          : {}),
+        ...(typeof patch.is_qadaa_eligible === 'boolean'
+          ? { is_qadaa_eligible: patch.is_qadaa_eligible }
+          : {}),
+        ...(typeof patch.supports_percentage === 'boolean'
+          ? { supports_percentage: patch.supports_percentage }
+          : {}),
+        ...(typeof patch.include_in_normal_day_preset === 'boolean'
+          ? { include_in_normal_day_preset: patch.include_in_normal_day_preset }
+          : {}),
+        ...(typeof patch.analytics_role === 'string'
+          ? { analytics_role: patch.analytics_role as Action['analytics_role'] }
+          : {}),
+        ...(patch.archived_at !== undefined
+          ? { archived_at: (patch.archived_at as string | null) ?? null }
+          : {}),
+        period_id: nextPeriodId,
+        bound_time_period_id: nextBoundIds[0] ?? null,
+        bound_time_period_ids: nextBoundIds,
+        default_disabled_days: nextDisabledDays,
+        disabled_days_schedule: nextSchedule,
+      };
+    },
+    [],
+  );
+
+  const enqueueOptimisticSchemaTask = useCallback(
+    (params: {
+      applyOptimistic: () => void;
+      runServer: (signal: AbortSignal) => Promise<CrudResponse>;
+      failureLabel: string;
+      timeoutMs?: number;
+    }): Promise<CrudResponse> => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return Promise.resolve({
+          ok: false,
+          errorCode: 'OFFLINE',
+          errorMessage: 'تعديل الإعدادات يتطلب اتصالاً بالإنترنت.',
+        });
+      }
+
+      const epoch = sessionEpochRef.current;
+      params.applyOptimistic();
+
+      schemaPendingCountRef.current += 1;
+      if (mountedRef.current) {
+        setSchemaPendingCount(schemaPendingCountRef.current);
+      }
+
+      const runQueued = async () => {
+        let shouldRollback = false;
+        let errorMsg = params.failureLabel;
+
+        try {
+          if (epoch !== sessionEpochRef.current) return;
+          const controller = new AbortController();
+          const timeoutBudget = params.timeoutMs ?? SCHEMA_OPTIMISTIC_TIMEOUT_MS;
+          const timer =
+            timeoutBudget > 0
+              ? setTimeout(() => {
+                  controller.abort();
+                }, timeoutBudget)
+              : null;
+
+          let res: CrudResponse;
+          try {
+            res = await params.runServer(controller.signal);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+
+          if (epoch !== sessionEpochRef.current) return;
+          if (!res.ok) {
+            shouldRollback = true;
+            if (res.errorCode === 'TIMEOUT') {
+              errorMsg = `${params.failureLabel} — انتهت مهلة الاتصال، تمت استعادة الحالة الحقيقية من الخادم.`;
+            } else if (res.errorMessage) {
+              errorMsg = `${params.failureLabel}: ${res.errorMessage}`;
+            }
+          } else {
+            schemaNeedsBootstrapSyncRef.current = true;
+          }
+        } catch (err) {
+          if (epoch !== sessionEpochRef.current) return;
+          shouldRollback = true;
+          if (err instanceof Error && err.name === 'AbortError') {
+            errorMsg = `${params.failureLabel} — استغرق الخادم وقتاً طويلاً، تمت استعادة الحالة الحقيقية.`;
+          }
+        } finally {
+          if (epoch !== sessionEpochRef.current) return;
+
+          if (shouldRollback) {
+            schemaRollbackNeededRef.current = true;
+            showSchemaSyncError(errorMsg);
+          }
+
+          schemaPendingCountRef.current = Math.max(
+            0,
+            schemaPendingCountRef.current - 1,
+          );
+          if (mountedRef.current) {
+            setSchemaPendingCount(schemaPendingCountRef.current);
+          }
+
+          if (schemaPendingCountRef.current === 0) {
+            if (schemaRollbackNeededRef.current) {
+              schemaRollbackNeededRef.current = false;
+              schemaNeedsBootstrapSyncRef.current = false;
+              schemaPostSyncInFlightRef.current = true;
+              try {
+                const ok = await refreshBootstrap({ full: true });
+                if (!ok && epoch === sessionEpochRef.current) {
+                  await syncStateFromIdb({ allowDuringPostSync: true });
+                }
+              } finally {
+                if (epoch === sessionEpochRef.current) {
+                  schemaPostSyncInFlightRef.current = false;
+                }
+              }
+            } else if (schemaNeedsBootstrapSyncRef.current) {
+              schemaNeedsBootstrapSyncRef.current = false;
+              schemaPostSyncInFlightRef.current = true;
+              try {
+                await refreshBootstrap({ full: true });
+              } finally {
+                if (epoch === sessionEpochRef.current) {
+                  schemaPostSyncInFlightRef.current = false;
+                }
+              }
+            }
+          }
+        }
+      };
+
+      schemaQueueRef.current = schemaQueueRef.current
+        .then(runQueued)
+        .catch(() => {});
+
+      return Promise.resolve({ ok: true });
+    },
+    [refreshBootstrap, showSchemaSyncError, syncStateFromIdb],
+  );
+
+  const fetchSchemaJson = useCallback(
+    async <T = unknown>(
+      url: string,
+      method: 'POST' | 'PATCH' | 'DELETE',
+      body: Record<string, unknown> | undefined,
+      signal: AbortSignal,
+    ): Promise<CrudResponse<T>> => {
+      const headers: Record<string, string> = {
+        'X-Requested-With': 'fetch',
+      };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+      const netStart = performance.now();
+      try {
+        const res = await fetch(url, {
+          method,
+          headers,
+          credentials: 'same-origin',
+          keepalive: true,
+          signal,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        const netMs = performance.now() - netStart;
+        const timing = parseServerTimingHeader(res.headers.get('server-timing'));
+        const reqId = res.headers.get('x-request-id') ?? undefined;
+
+        if (res.status === 401) {
+          await engine.markAuthRequired('AUTH_REQUIRED');
+          setAuthStatus('locked');
+          const err = await parseApiError(res);
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            errorDetails: err.details,
+          };
+        }
+
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          recordDebugEvent({
+            level: res.status >= 500 ? 'error' : 'warn',
+            kind: 'api',
+            name: `${method} ${url}`,
+            status: res.status,
+            netMs,
+            ...timing,
+            reqId,
+            detail: `${err.code}: ${err.message}`,
+          });
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            errorDetails: err.details,
+          };
+        }
+
+        const data = (await res.json()) as T;
+        recordDebugEvent({
+          level: netMs > 1800 ? 'warn' : 'info',
+          kind: 'api',
+          name: `${method} ${url}`,
+          status: res.status,
+          netMs,
+          ...timing,
+          reqId,
+        });
+        return { ok: true, data };
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return {
+            ok: false,
+            errorCode: 'TIMEOUT',
+            errorMessage: 'Request timed out.',
+          };
+        }
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'Network request failed.',
+        };
+      }
+    },
+    [engine],
+  );
 
   const updateSettings = useCallback(
-    (patch: Record<string, unknown>) =>
-      executeOnlineCrud('/api/settings', 'PATCH', patch),
-    [executeOnlineCrud],
+    (patch: Record<string, unknown>, options?: { optimistic?: boolean }) => {
+      const touchesSecrets =
+        'ntfy_topic_url' in patch || 'ntfy_access_token' in patch;
+      const shouldOptimistic = options?.optimistic ?? !touchesSecrets;
+      if (!shouldOptimistic) {
+        return executeOnlineCrud('/api/settings', 'PATCH', patch);
+      }
+      return enqueueOptimisticSchemaTask({
+        applyOptimistic: () => {
+          setSettings((prev) =>
+            prev ? ({ ...prev, ...(patch as Partial<AppSettings>) } as AppSettings) : prev,
+          );
+        },
+        runServer: (signal) =>
+          fetchSchemaJson('/api/settings', 'PATCH', patch, signal),
+        failureLabel: 'تعذر حفظ التفضيلات',
+      });
+    },
+    [enqueueOptimisticSchemaTask, executeOnlineCrud, fetchSchemaJson],
   );
 
   const testNtfy = useCallback(
@@ -1804,15 +2280,36 @@ export function MohasbaProvider({
     (
       id: string,
       patch: Record<string, unknown>,
-      options?: { skipRefresh?: boolean },
-    ) =>
-      executeOnlineCrud(
-        `/api/periods/${encodeURIComponent(id)}`,
-        'PATCH',
-        patch,
-        options,
-      ),
-    [executeOnlineCrud],
+      options?: { skipRefresh?: boolean; optimistic?: boolean },
+    ) => {
+      const shouldOptimistic = options?.optimistic ?? true;
+      if (!shouldOptimistic) {
+        return executeOnlineCrud(
+          `/api/periods/${encodeURIComponent(id)}`,
+          'PATCH',
+          patch,
+          options,
+        );
+      }
+      return enqueueOptimisticSchemaTask({
+        applyOptimistic: () => {
+          setPeriods((prev) =>
+            prev.map((p) =>
+              p.id === id ? ({ ...p, ...(patch as Partial<Period>) } as Period) : p,
+            ),
+          );
+        },
+        runServer: (signal) =>
+          fetchSchemaJson(
+            `/api/periods/${encodeURIComponent(id)}`,
+            'PATCH',
+            patch,
+            signal,
+          ),
+        failureLabel: 'تعذر حفظ تعديل الفترة',
+      });
+    },
+    [enqueueOptimisticSchemaTask, executeOnlineCrud, fetchSchemaJson],
   );
 
   const deletePeriod = useCallback(
@@ -1832,9 +2329,110 @@ export function MohasbaProvider({
   );
 
   const updateAction = useCallback(
-    (id: string, patch: Record<string, unknown>) =>
-      executeOnlineCrud(`/api/actions/${encodeURIComponent(id)}`, 'PATCH', patch),
-    [executeOnlineCrud],
+    (
+      id: string,
+      patch: Record<string, unknown>,
+      options?: { optimistic?: boolean },
+    ) => {
+      const shouldOptimistic = options?.optimistic ?? true;
+      if (!shouldOptimistic) {
+        return executeOnlineCrud(
+          `/api/actions/${encodeURIComponent(id)}`,
+          'PATCH',
+          patch,
+        );
+      }
+      const effectiveToday = settings
+        ? resolveIslamicDate(Date.now(), settings)
+        : new Date().toISOString().slice(0, 10);
+      return enqueueOptimisticSchemaTask({
+        applyOptimistic: () => {
+          setActions((prev) =>
+            prev.map((a) =>
+              a.id === id
+                ? applyActionPatchLocally(a, patch, periods, effectiveToday)
+                : a,
+            ),
+          );
+        },
+        runServer: (signal) =>
+          fetchSchemaJson(
+            `/api/actions/${encodeURIComponent(id)}`,
+            'PATCH',
+            patch,
+            signal,
+          ),
+        failureLabel: 'تعذر حفظ تعديل العمل',
+      });
+    },
+    [
+      applyActionPatchLocally,
+      enqueueOptimisticSchemaTask,
+      executeOnlineCrud,
+      fetchSchemaJson,
+      periods,
+      settings,
+    ],
+  );
+
+  const batchUpdateActions = useCallback(
+    (
+      updates: ReadonlyArray<{ id: string; patch: Record<string, unknown> }>,
+    ): Promise<CrudResponse> => {
+      if (updates.length === 0) return Promise.resolve({ ok: true });
+      const effectiveToday = settings
+        ? resolveIslamicDate(Date.now(), settings)
+        : new Date().toISOString().slice(0, 10);
+      const updatesById = new Map(updates.map((u) => [u.id, u.patch]));
+      return enqueueOptimisticSchemaTask({
+        applyOptimistic: () => {
+          setActions((prev) =>
+            prev.map((a) => {
+              const p = updatesById.get(a.id);
+              return p
+                ? applyActionPatchLocally(a, p, periods, effectiveToday)
+                : a;
+            }),
+          );
+        },
+        timeoutMs: 0,
+        runServer: async () => {
+          const CHUNK_SIZE = 3;
+          for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+            const chunk = updates.slice(i, i + CHUNK_SIZE);
+            const results = await Promise.all(
+              chunk.map(async (item) => {
+                const itemController = new AbortController();
+                const itemTimer = setTimeout(() => {
+                  itemController.abort();
+                }, SCHEMA_OPTIMISTIC_TIMEOUT_MS);
+                try {
+                  return await fetchSchemaJson(
+                    `/api/actions/${encodeURIComponent(item.id)}`,
+                    'PATCH',
+                    item.patch,
+                    itemController.signal,
+                  );
+                } finally {
+                  clearTimeout(itemTimer);
+                }
+              }),
+            );
+            const firstFailure = results.find((r) => !r.ok);
+            if (firstFailure) return firstFailure;
+          }
+          return { ok: true };
+        },
+        failureLabel: 'تعذر حفظ بعض تعديلات الأعمال',
+      });
+    },
+    [
+      applyActionPatchLocally,
+      enqueueOptimisticSchemaTask,
+      fetchSchemaJson,
+      periods,
+      settings,
+    ],
   );
 
   const deleteAction = useCallback(
@@ -1848,35 +2446,162 @@ export function MohasbaProvider({
   );
 
   const createTargetVersion = useCallback(
-    (input: Record<string, unknown>) =>
-      executeOnlineCrud('/api/target-versions', 'POST', input),
-    [executeOnlineCrud],
+    (input: Record<string, unknown>, options?: { optimistic?: boolean }) => {
+      const shouldOptimistic = options?.optimistic ?? true;
+      if (!shouldOptimistic) {
+        return executeOnlineCrud('/api/target-versions', 'POST', input);
+      }
+      const optimisticId =
+        typeof input.id === 'string' ? input.id : crypto.randomUUID();
+      const payload = { ...input, id: optimisticId };
+      return enqueueOptimisticSchemaTask({
+        applyOptimistic: () => {
+          const nextVer: TargetVersion = {
+            id: optimisticId,
+            action_id: String(input.action_id),
+            effective_from: String(input.effective_from),
+            target_label: String(input.target_label),
+            target_value:
+              typeof input.target_value === 'number' ? input.target_value : null,
+            target_unit:
+              typeof input.target_unit === 'string' ? input.target_unit : null,
+            direction: (input.direction as TargetVersion['direction']) ?? 'level_up',
+          };
+          setTargetVersions((prev) => [
+            ...prev.filter(
+              (v) =>
+                !(
+                  v.action_id === nextVer.action_id &&
+                  v.effective_from === nextVer.effective_from
+                ),
+            ),
+            nextVer,
+          ]);
+        },
+        runServer: (signal) =>
+          fetchSchemaJson('/api/target-versions', 'POST', payload, signal),
+        failureLabel: 'تعذر حفظ نسخة الهدف',
+      });
+    },
+    [enqueueOptimisticSchemaTask, executeOnlineCrud, fetchSchemaJson],
   );
 
   const updateTargetVersion = useCallback(
-    (id: string, patch: Record<string, unknown>) =>
-      executeOnlineCrud(
-        `/api/target-versions/${encodeURIComponent(id)}`,
-        'PATCH',
-        patch,
-      ),
-    [executeOnlineCrud],
+    (
+      id: string,
+      patch: Record<string, unknown>,
+      options?: { optimistic?: boolean },
+    ) => {
+      const shouldOptimistic = options?.optimistic ?? true;
+      if (!shouldOptimistic) {
+        return executeOnlineCrud(
+          `/api/target-versions/${encodeURIComponent(id)}`,
+          'PATCH',
+          patch,
+        );
+      }
+      return enqueueOptimisticSchemaTask({
+        applyOptimistic: () => {
+          setTargetVersions((prev) =>
+            prev.map((v) =>
+              v.id === id
+                ? ({ ...v, ...(patch as Partial<TargetVersion>) } as TargetVersion)
+                : v,
+            ),
+          );
+        },
+        runServer: (signal) =>
+          fetchSchemaJson(
+            `/api/target-versions/${encodeURIComponent(id)}`,
+            'PATCH',
+            patch,
+            signal,
+          ),
+        failureLabel: 'تعذر تحديث نسخة الهدف',
+      });
+    },
+    [enqueueOptimisticSchemaTask, executeOnlineCrud, fetchSchemaJson],
   );
 
   const deleteTargetVersion = useCallback(
-    (id: string) =>
-      executeOnlineCrud(
-        `/api/target-versions/${encodeURIComponent(id)}`,
-        'DELETE',
-        {},
-      ),
-    [executeOnlineCrud],
+    (id: string, options?: { optimistic?: boolean }) => {
+      const shouldOptimistic = options?.optimistic ?? true;
+      if (!shouldOptimistic) {
+        return executeOnlineCrud(
+          `/api/target-versions/${encodeURIComponent(id)}`,
+          'DELETE',
+          {},
+        );
+      }
+      return enqueueOptimisticSchemaTask({
+        applyOptimistic: () => {
+          setTargetVersions((prev) => prev.filter((v) => v.id !== id));
+        },
+        runServer: (signal) =>
+          fetchSchemaJson(
+            `/api/target-versions/${encodeURIComponent(id)}`,
+            'DELETE',
+            {},
+            signal,
+          ),
+        failureLabel: 'تعذر حذف نسخة الهدف',
+      });
+    },
+    [enqueueOptimisticSchemaTask, executeOnlineCrud, fetchSchemaJson],
   );
 
   const reorderSchema = useCallback(
-    (input: Record<string, unknown>) =>
-      executeOnlineCrud('/api/schema/reorder', 'POST', input),
-    [executeOnlineCrud],
+    (input: Record<string, unknown>, options?: { optimistic?: boolean }) => {
+      const shouldOptimistic = options?.optimistic ?? true;
+      if (!shouldOptimistic) {
+        return executeOnlineCrud('/api/schema/reorder', 'POST', input);
+      }
+      const target = input.target;
+      const items = Array.isArray(input.items)
+        ? (input.items as Array<{
+            id: string;
+            sort_order: number;
+            period_id?: string;
+          }>)
+        : [];
+      return enqueueOptimisticSchemaTask({
+        applyOptimistic: () => {
+          const itemMap = new Map(items.map((it) => [it.id, it]));
+          if (target === 'periods') {
+            setPeriods((prev) =>
+              prev.map((p) => {
+                const upd = itemMap.get(p.id);
+                return upd ? { ...p, sort_order: upd.sort_order } : p;
+              }),
+            );
+          } else if (target === 'actions') {
+            const periodSideById = new Map(periods.map((p) => [p.id, p.side]));
+            setActions((prev) =>
+              prev.map((a) => {
+                const upd = itemMap.get(a.id);
+                if (!upd) return a;
+                const nextPeriodId = upd.period_id ?? a.period_id;
+                const movedToTimeBound =
+                  upd.period_id !== undefined &&
+                  periodSideById.get(upd.period_id) === 'TIME_BOUND';
+                return {
+                  ...a,
+                  sort_order: upd.sort_order,
+                  period_id: nextPeriodId,
+                  ...(movedToTimeBound
+                    ? { bound_time_period_id: null, bound_time_period_ids: [] }
+                    : {}),
+                };
+              }),
+            );
+          }
+        },
+        runServer: (signal) =>
+          fetchSchemaJson('/api/schema/reorder', 'POST', input, signal),
+        failureLabel: 'تعذر حفظ الترتيب الجديد',
+      });
+    },
+    [enqueueOptimisticSchemaTask, executeOnlineCrud, fetchSchemaJson, periods],
   );
 
   const importBackupChunk = useCallback(
@@ -1890,6 +2615,7 @@ export function MohasbaProvider({
     errorMessage?: string;
   }> => {
     sessionEpochRef.current += 1;
+    resetOptimisticSchemaQueueState();
     bootstrapAbortRef.current?.abort();
     if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
 
@@ -1923,7 +2649,7 @@ export function MohasbaProvider({
     }
 
     return { ok: true };
-  }, [engine, resetClientSessionState]);
+  }, [engine, resetClientSessionState, resetOptimisticSchemaQueueState]);
 
   const applySwUpdate = useCallback(() => {
     applyWaitingServiceWorker(swRegistration);
@@ -1934,11 +2660,18 @@ export function MohasbaProvider({
       computeSyncBadgeState({
         isOnline,
         outboxItems: outbox,
-        isSyncing,
+        isSyncing: isSyncing || schemaPendingCount > 0,
         consecutiveFailures,
         hasAuthError,
       }),
-    [consecutiveFailures, hasAuthError, isOnline, isSyncing, outbox],
+    [
+      consecutiveFailures,
+      hasAuthError,
+      isOnline,
+      isSyncing,
+      outbox,
+      schemaPendingCount,
+    ],
   );
 
   const activeWindowResolution = useMemo(() => {
@@ -2101,6 +2834,9 @@ export function MohasbaProvider({
       initOnboarding,
       mergeTemplate,
       resetWorkspace,
+      schemaPendingCount,
+      schemaSyncNotice,
+      dismissSchemaSyncNotice,
       updateSettings,
       testNtfy,
       revealNtfyTopicUrl,
@@ -2109,6 +2845,7 @@ export function MohasbaProvider({
       deletePeriod,
       createAction,
       updateAction,
+      batchUpdateActions,
       deleteAction,
       createTargetVersion,
       updateTargetVersion,
@@ -2125,6 +2862,7 @@ export function MohasbaProvider({
       adaptingActionIds,
       applySwUpdate,
       authStatus,
+      batchUpdateActions,
       buildOfflineExport,
       catchUp48hItems,
       changePassword,
@@ -2136,6 +2874,7 @@ export function MohasbaProvider({
       deletePeriod,
       deleteTargetVersion,
       discardAttentionItem,
+      dismissSchemaSyncNotice,
       dismissUndoToast,
       drainBeforeCrud,
       exportAndDiscardAttentionItem,
@@ -2173,6 +2912,8 @@ export function MohasbaProvider({
       resetWorkspace,
       retryAttentionItem,
       revealNtfyTopicUrl,
+      schemaPendingCount,
+      schemaSyncNotice,
       settings,
       signOut,
       swUpdateAvailable,

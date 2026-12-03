@@ -2,10 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   DefaultHomeViewSchema,
   DefaultWeekModeSchema,
+  DisabledDaysScheduleEntrySchema,
   EnterKeyModeSchema,
   KeyboardShortcutsMapSchema,
   type Action,
   type AppSettings,
+  type DisabledDaysScheduleEntry,
   type NtfyStatusMeta,
   type Period,
   type TargetVersion,
@@ -54,6 +56,25 @@ export function normalizeAppSettingsRow(
       row.show_catchup_banner === undefined || row.show_catchup_banner === null
         ? true
         : Boolean(row.show_catchup_banner),
+    show_normal_day_badge:
+      row.show_normal_day_badge === undefined || row.show_normal_day_badge === null
+        ? true
+        : Boolean(row.show_normal_day_badge),
+    exclude_multi_bound_from_bulk_done: Boolean(
+      row.exclude_multi_bound_from_bulk_done,
+    ),
+    ntfy_multi_bound_last_only: Boolean(row.ntfy_multi_bound_last_only),
+    tutorial_completed_at: (() => {
+      if (
+        row.tutorial_completed_at === null ||
+        row.tutorial_completed_at === undefined
+      ) {
+        return null;
+      }
+      const raw = String(row.tutorial_completed_at);
+      const parsedMs = Date.parse(raw);
+      return Number.isFinite(parsedMs) ? new Date(parsedMs).toISOString() : raw;
+    })(),
     default_home_view: parsedHomeView.success ? parsedHomeView.data : 'now',
     default_week_mode: parsedWeekMode.success ? parsedWeekMode.data : 'standard',
     enter_key_mode: parsedEnterKeyMode.success
@@ -140,14 +161,47 @@ export function normalizeActionRow(row: Record<string, unknown>): Action {
   const disabledRaw = Array.isArray(row.default_disabled_days)
     ? row.default_disabled_days.map((d) => Number(d))
     : [];
+  const legacyBoundId =
+    row.bound_time_period_id === null || row.bound_time_period_id === undefined
+      ? null
+      : String(row.bound_time_period_id);
+  const rawBoundIds = Array.isArray(row.bound_time_period_ids)
+    ? row.bound_time_period_ids
+        .map((id) => String(id))
+        .filter((id) => id.length > 0)
+    : [];
+  const boundIds = Array.from(
+    new Set(
+      rawBoundIds.length > 0
+        ? rawBoundIds
+        : legacyBoundId
+          ? [legacyBoundId]
+          : [],
+    ),
+  );
+  const parsedSchedule: DisabledDaysScheduleEntry[] = [];
+  if (Array.isArray(row.disabled_days_schedule)) {
+    for (const item of row.disabled_days_schedule) {
+      const parsed = DisabledDaysScheduleEntrySchema.safeParse(item);
+      if (parsed.success) {
+        parsedSchedule.push({
+          effective_from: parsed.data.effective_from,
+          disabled_days: Array.from(new Set(parsed.data.disabled_days)).sort(
+            (a, b) => a - b,
+          ),
+        });
+      }
+    }
+    parsedSchedule.sort((a, b) =>
+      a.effective_from.localeCompare(b.effective_from),
+    );
+  }
+
   return {
     id: String(row.id),
     period_id: String(row.period_id),
-    bound_time_period_id:
-      row.bound_time_period_id === null ||
-      row.bound_time_period_id === undefined
-        ? null
-        : String(row.bound_time_period_id),
+    bound_time_period_id: boundIds[0] ?? null,
+    bound_time_period_ids: boundIds,
     title: String(row.title),
     sort_order: Number(row.sort_order),
     is_mosque_action: Boolean(row.is_mosque_action),
@@ -156,6 +210,7 @@ export function normalizeActionRow(row: Record<string, unknown>): Action {
     include_in_normal_day_preset: Boolean(row.include_in_normal_day_preset),
     analytics_role: row.analytics_role as Action['analytics_role'],
     default_disabled_days: disabledRaw,
+    disabled_days_schedule: parsedSchedule,
     active_from: String(row.active_from),
     archived_at:
       row.archived_at === null || row.archived_at === undefined

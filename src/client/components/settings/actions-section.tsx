@@ -1,18 +1,25 @@
 'use client';
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AR_STRINGS,
   countOpenQadaaForAction,
+  getActionBoundPeriodIds,
+  isValidCalendarIsoDate,
+  makeCellKey,
+  normalizeDisabledDaysList,
   resolveActiveTargetVersion,
+  suggestEvolutionEffectiveDate,
   type Action,
   type AnalyticsRole,
+  type Period,
 } from '@/domain';
 import {
   PointerDragGhost,
   usePointerDnd,
   type PointerDndReorderPayload,
 } from '../../hooks/use-pointer-dnd';
+import type { LocalDailyLog } from '../../db/idb';
 import { useMohasba } from '../../store/mohasba-provider';
 import {
   usePersistedBoolean,
@@ -22,15 +29,25 @@ import { AppDialog } from '../app-dialog';
 import {
   IconArchive,
   IconChevronDown,
+  IconChevronLeft,
+  IconChevronRight,
   IconCross,
   IconEdit,
   IconExpiredAlert,
   IconGripVertical,
   IconPlus,
   IconRefresh,
+  IconSettings,
   IconTarget,
   IconTrash,
 } from '../icons';
+import {
+  DisabledDaysSchedulePanel,
+  MultiPeriodBindingField,
+  WEEKDAY_OPTIONS,
+  areNumberArraysEqual,
+  areStringSetsEqual,
+} from '../quick-edit-dialogs';
 import { Tooltip } from '../tooltip';
 import {
   DeleteConfirmDialog,
@@ -42,8 +59,11 @@ interface ActionFormState {
   id: string | null;
   title: string;
   period_id: string;
-  bound_time_period_id: string;
+  bound_time_period_ids: string[];
   default_disabled_days: number[];
+  disabled_days_effective_from: string;
+  apply_disabled_days_from_start: boolean;
+  disabled_days_touched: boolean;
   include_in_normal_day_preset: boolean;
   is_mosque_action: boolean;
   is_qadaa_eligible: boolean;
@@ -53,21 +73,132 @@ interface ActionFormState {
   original_is_qadaa_eligible: boolean;
 }
 
-const WEEKDAY_OPTIONS: ReadonlyArray<{ day: number; label: string }> = [
-  { day: 6, label: 'السبت' },
-  { day: 0, label: 'الأحد' },
-  { day: 1, label: 'الاثنين' },
-  { day: 2, label: 'الثلاثاء' },
-  { day: 3, label: 'الأربعاء' },
-  { day: 4, label: 'الخميس' },
-  { day: 5, label: 'الجمعة' },
-];
-
 const ROLE_LABELS: Record<AnalyticsRole, string> = {
   standard: 'عادي / سنن وأذكار',
   core_jamaah: AR_STRINGS.analytics.coreJamaahLabel,
   core_habit: 'عادة أساسية',
 };
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable;
+}
+
+function buildFormStateFromAction(
+  action: Action,
+  effectiveToday: string,
+  todayLog?: LocalDailyLog,
+): ActionFormState {
+  return {
+    id: action.id,
+    title: action.title,
+    period_id: action.period_id,
+    bound_time_period_ids: getActionBoundPeriodIds(action),
+    default_disabled_days: normalizeDisabledDaysList(
+      action.default_disabled_days,
+    ),
+    disabled_days_effective_from: suggestEvolutionEffectiveDate(
+      todayLog,
+      effectiveToday,
+    ),
+    apply_disabled_days_from_start: false,
+    disabled_days_touched: false,
+    include_in_normal_day_preset: action.include_in_normal_day_preset,
+    is_mosque_action: action.is_mosque_action,
+    is_qadaa_eligible: action.is_qadaa_eligible,
+    supports_percentage: action.supports_percentage,
+    analytics_role: action.analytics_role,
+    initial_target_label: '',
+    original_is_qadaa_eligible: action.is_qadaa_eligible,
+  };
+}
+
+function isActionDraftDirty(
+  draft: ActionFormState,
+  saved: Action,
+  periodsById: ReadonlyMap<string, Period>,
+  activeTimeBoundIdSet: ReadonlySet<string>,
+): boolean {
+  if (draft.title.trim() !== saved.title) return true;
+  if (draft.period_id !== saved.period_id) return true;
+
+  const targetPeriod = periodsById.get(draft.period_id);
+  const draftBoundIds =
+    targetPeriod?.side === 'DAILY_GROUP'
+      ? draft.bound_time_period_ids.filter((id) => activeTimeBoundIdSet.has(id))
+      : [];
+  const savedBoundIds = getActionBoundPeriodIds(saved).filter((id) =>
+    activeTimeBoundIdSet.has(id),
+  );
+  if (!areStringSetsEqual(draftBoundIds, savedBoundIds)) return true;
+
+  const normDraftDays = normalizeDisabledDaysList(draft.default_disabled_days);
+  const normSavedDays = normalizeDisabledDaysList(saved.default_disabled_days);
+  if (
+    draft.disabled_days_touched ||
+    !areNumberArraysEqual(normDraftDays, normSavedDays)
+  ) {
+    return true;
+  }
+
+  if (draft.include_in_normal_day_preset !== saved.include_in_normal_day_preset)
+    return true;
+  if (draft.is_mosque_action !== saved.is_mosque_action) return true;
+  if (draft.is_qadaa_eligible !== saved.is_qadaa_eligible) return true;
+  if (draft.supports_percentage !== saved.supports_percentage) return true;
+  if (draft.analytics_role !== saved.analytics_role) return true;
+
+  return false;
+}
+
+function buildActionPatchFromDraft(
+  draft: ActionFormState,
+  saved: Action,
+  periodsById: ReadonlyMap<string, Period>,
+  activeTimeBoundIdSet: ReadonlySet<string>,
+): Record<string, unknown> {
+  const targetPeriod = periodsById.get(draft.period_id);
+  const boundIds =
+    targetPeriod?.side === 'DAILY_GROUP'
+      ? draft.bound_time_period_ids.filter((id) => activeTimeBoundIdSet.has(id))
+      : [];
+
+  const patch: Record<string, unknown> = {
+    title: draft.title.trim(),
+    period_id: draft.period_id,
+    bound_time_period_ids: boundIds,
+    bound_time_period_id: boundIds[0] ?? null,
+    include_in_normal_day_preset: draft.include_in_normal_day_preset,
+    is_mosque_action: draft.is_mosque_action,
+    is_qadaa_eligible: draft.is_qadaa_eligible,
+    supports_percentage: draft.supports_percentage,
+    analytics_role: draft.analytics_role,
+  };
+
+  const normDraftDays = normalizeDisabledDaysList(draft.default_disabled_days);
+  const normSavedDays = normalizeDisabledDaysList(saved.default_disabled_days);
+  if (
+    draft.disabled_days_touched ||
+    !areNumberArraysEqual(normDraftDays, normSavedDays)
+  ) {
+    patch.default_disabled_days = normDraftDays;
+    if (draft.apply_disabled_days_from_start) {
+      patch.apply_disabled_days_from_start = true;
+    } else {
+      patch.disabled_days_effective_from = draft.disabled_days_effective_from;
+    }
+  }
+
+  return patch;
+}
+
+function formatUnsavedCountLabel(count: number): string {
+  if (count === 1) return 'لديك عمل واحد بتعديلات غير محفوظة';
+  if (count === 2) return 'لديك عملان بتعديلات غير محفوظة';
+  return `لديك ${count} أعمال بتعديلات غير محفوظة`;
+}
 
 export function ActionsSection() {
   const {
@@ -75,10 +206,12 @@ export function ActionsSection() {
     actions,
     targetVersions,
     logs,
+    logsByKey,
     isOnline,
     todayIslamicDate,
     createAction,
     updateAction,
+    batchUpdateActions,
     deleteAction,
     reorderSchema,
   } = useMohasba();
@@ -87,7 +220,8 @@ export function ActionsSection() {
     'mohasba.ui.settings-actions-show-archived',
     false,
   );
-  const [busy, setBusy] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [createBusy, setCreateBusy] = useState(false);
   const [feedback, setFeedback] = useState<{
     text: string;
     isError: boolean;
@@ -101,6 +235,10 @@ export function ActionsSection() {
     'mohasba.ui.settings-actions-expanded-periods',
   );
 
+  const [pendingActionDrafts, setPendingActionDrafts] = useState<
+    Record<string, ActionFormState>
+  >({});
+
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [form, setForm] = useState<ActionFormState | null>(null);
 
@@ -112,6 +250,16 @@ export function ActionsSection() {
   const sortedPeriods = useMemo(
     () => [...periods].sort((a, b) => a.sort_order - b.sort_order),
     [periods],
+  );
+
+  const periodsById = useMemo(
+    () => new Map(periods.map((p) => [p.id, p])),
+    [periods],
+  );
+
+  const actionsById = useMemo(
+    () => new Map(actions.map((a) => [a.id, a])),
+    [actions],
   );
 
   const visiblePeriods = useMemo(() => {
@@ -127,6 +275,11 @@ export function ActionsSection() {
     [sortedPeriods],
   );
 
+  const activeTimeBoundIdSet = useMemo(
+    () => new Set(timeBoundPeriods.map((tp) => tp.id)),
+    [timeBoundPeriods],
+  );
+
   const archivedCount = useMemo(
     () => actions.filter((a) => a.archived_at !== null).length,
     [actions],
@@ -138,7 +291,7 @@ export function ActionsSection() {
   const liveQadaaWarningCount = useMemo(() => {
     if (!form || !form.id) return 0;
     if (!form.original_is_qadaa_eligible || form.is_qadaa_eligible) return 0;
-    const actionObj = actions.find((a) => a.id === form.id);
+    const actionObj = actionsById.get(form.id);
     if (!actionObj) return 0;
     return countOpenQadaaForAction(
       actionObj.id,
@@ -146,7 +299,7 @@ export function ActionsSection() {
       effectiveToday,
       actionObj,
     );
-  }, [actions, effectiveToday, form, logs]);
+  }, [actionsById, effectiveToday, form, logs]);
 
   const visibleActionsByPeriod = useMemo(() => {
     const map = new Map<string, Action[]>();
@@ -173,22 +326,94 @@ export function ActionsSection() {
     [periods],
   );
 
+  const effectiveDrafts = useMemo(() => {
+    const next: Record<string, ActionFormState> = {};
+    for (const [id, draft] of Object.entries(pendingActionDrafts)) {
+      const saved = actionsById.get(id);
+      if (
+        saved &&
+        isActionDraftDirty(draft, saved, periodsById, activeTimeBoundIdSet)
+      ) {
+        next[id] = draft;
+      }
+    }
+    if (editDialogOpen && form?.id) {
+      const saved = actionsById.get(form.id);
+      if (
+        saved &&
+        isActionDraftDirty(form, saved, periodsById, activeTimeBoundIdSet)
+      ) {
+        next[form.id] = form;
+      } else {
+        delete next[form.id];
+      }
+    } else if (renameTarget) {
+      const saved = actionsById.get(renameTarget.id);
+      if (saved) {
+        const base =
+          next[saved.id] ??
+          buildFormStateFromAction(
+            saved,
+            effectiveToday,
+            logsByKey.get(makeCellKey(saved.id, effectiveToday)),
+          );
+        const merged: ActionFormState = { ...base, title: renameTitle };
+        if (
+          isActionDraftDirty(merged, saved, periodsById, activeTimeBoundIdSet)
+        ) {
+          next[saved.id] = merged;
+        } else {
+          delete next[saved.id];
+        }
+      }
+    }
+    return next;
+  }, [
+    actionsById,
+    activeTimeBoundIdSet,
+    editDialogOpen,
+    effectiveToday,
+    form,
+    logsByKey,
+    pendingActionDrafts,
+    periodsById,
+    renameTarget,
+    renameTitle,
+  ]);
+
+  const unsavedCount = Object.keys(effectiveDrafts).length;
+  const activeDialogActionId =
+    editDialogOpen && form?.id
+      ? form.id
+      : renameTarget
+        ? renameTarget.id
+        : null;
+  const otherUnsavedCount = Object.keys(effectiveDrafts).filter(
+    (id) => id !== activeDialogActionId,
+  ).length;
+  const isEditOrRenameOpen = Boolean(
+    (editDialogOpen && form) || renameTarget,
+  );
+
   const isGroupCollapsed = useCallback(
     (periodId: string) => !expandedPeriodIds.has(periodId),
     [expandedPeriodIds],
   );
 
-  const handleHoverCollapsedGroup = useCallback((periodId: string) => {
-    setExpandedPeriodIds((prev) => {
-      if (prev.has(periodId)) return prev;
-      const next = new Set(prev);
-      next.add(periodId);
-      return next;
-    });
-  }, [setExpandedPeriodIds]);
+  const handleHoverCollapsedGroup = useCallback(
+    (periodId: string) => {
+      setExpandedPeriodIds((prev) => {
+        if (prev.has(periodId)) return prev;
+        const next = new Set(prev);
+        next.add(periodId);
+        return next;
+      });
+    },
+    [setExpandedPeriodIds],
+  );
 
   const handleDndReorder = async (payload: PointerDndReorderPayload) => {
-    if (!isOnline || busy) return;
+    if (!isOnline) return;
 
     const items: Array<{ id: string; sort_order: number; period_id?: string }> =
       [];
@@ -225,24 +450,19 @@ export function ActionsSection() {
 
     if (items.length === 0) return;
 
-    setBusy(true);
     setFeedback(null);
-    try {
-      const res = await reorderSchema({ target: 'actions', items });
-      if (!res.ok) {
-        setFeedback({
-          text: res.errorMessage ?? 'تعذر إعادة ترتيب الأعمال.',
-          isError: true,
-        });
-      } else if (payload.fromGroupId !== payload.toGroupId) {
-        const targetName = periodTitleById.get(payload.toGroupId) ?? '';
-        setFeedback({
-          text: `تم نقل العمل إلى «${targetName}» بنجاح.`,
-          isError: false,
-        });
-      }
-    } finally {
-      setBusy(false);
+    const res = await reorderSchema({ target: 'actions', items });
+    if (!res.ok) {
+      setFeedback({
+        text: res.errorMessage ?? 'تعذر إعادة ترتيب الأعمال.',
+        isError: true,
+      });
+    } else if (payload.fromGroupId !== payload.toGroupId) {
+      const targetName = periodTitleById.get(payload.toGroupId) ?? '';
+      setFeedback({
+        text: `تم نقل العمل إلى «${targetName}» بنجاح.`,
+        isError: false,
+      });
     }
   };
 
@@ -261,7 +481,7 @@ export function ActionsSection() {
     getGroupLabel: (pid) => periodTitleById.get(pid) ?? '',
     isGroupCollapsed,
     allowCrossGroup: true,
-    disabled: !isOnline || busy,
+    disabled: !isOnline,
     onReorder: handleDndReorder,
     onHoverCollapsedGroup: handleHoverCollapsedGroup,
   });
@@ -290,6 +510,62 @@ export function ActionsSection() {
     setExpandedPeriodIds(new Set());
   };
 
+  const stageEditDraft = useCallback(
+    (currentForm: ActionFormState | null) => {
+      if (!currentForm?.id) return;
+      const saved = actionsById.get(currentForm.id);
+      if (!saved) return;
+      const dirty = isActionDraftDirty(
+        currentForm,
+        saved,
+        periodsById,
+        activeTimeBoundIdSet,
+      );
+      setPendingActionDrafts((prev) => {
+        if (!dirty) {
+          if (!(saved.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[saved.id];
+          return next;
+        }
+        return { ...prev, [saved.id]: currentForm };
+      });
+    },
+    [actionsById, activeTimeBoundIdSet, periodsById],
+  );
+
+  const stageRenameDraft = useCallback(
+    (target: Action | null, titleText: string) => {
+      if (!target) return;
+      const saved = actionsById.get(target.id);
+      if (!saved) return;
+      setPendingActionDrafts((prev) => {
+        const base =
+          prev[saved.id] ??
+          buildFormStateFromAction(
+            saved,
+            effectiveToday,
+            logsByKey.get(makeCellKey(saved.id, effectiveToday)),
+          );
+        const merged: ActionFormState = { ...base, title: titleText };
+        const dirty = isActionDraftDirty(
+          merged,
+          saved,
+          periodsById,
+          activeTimeBoundIdSet,
+        );
+        if (!dirty) {
+          if (!(saved.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[saved.id];
+          return next;
+        }
+        return { ...prev, [saved.id]: merged };
+      });
+    },
+    [actionsById, activeTimeBoundIdSet, effectiveToday, logsByKey, periodsById],
+  );
+
   const openCreateDialog = () => {
     const defaultPeriodId =
       sortedPeriods.find((p) => p.archived_at === null)?.id ??
@@ -300,8 +576,11 @@ export function ActionsSection() {
       id: null,
       title: '',
       period_id: defaultPeriodId,
-      bound_time_period_id: '',
+      bound_time_period_ids: [],
       default_disabled_days: [],
+      disabled_days_effective_from: effectiveToday,
+      apply_disabled_days_from_start: false,
+      disabled_days_touched: false,
       include_in_normal_day_preset: false,
       is_mosque_action: false,
       is_qadaa_eligible: false,
@@ -315,186 +594,451 @@ export function ActionsSection() {
 
   const openEditDialog = (action: Action) => {
     setFeedback(null);
-    setForm({
-      id: action.id,
-      title: action.title,
-      period_id: action.period_id,
-      bound_time_period_id: action.bound_time_period_id ?? '',
-      default_disabled_days: [...action.default_disabled_days],
-      include_in_normal_day_preset: action.include_in_normal_day_preset,
-      is_mosque_action: action.is_mosque_action,
-      is_qadaa_eligible: action.is_qadaa_eligible,
-      supports_percentage: action.supports_percentage,
-      analytics_role: action.analytics_role,
-      initial_target_label: '',
-      original_is_qadaa_eligible: action.is_qadaa_eligible,
-    });
+    const staged = pendingActionDrafts[action.id];
+    setForm(
+      staged ??
+        buildFormStateFromAction(
+          action,
+          effectiveToday,
+          logsByKey.get(makeCellKey(action.id, effectiveToday)),
+        ),
+    );
     setEditDialogOpen(true);
   };
+
+  const closeEditDialog = useCallback(() => {
+    stageEditDraft(form);
+    setEditDialogOpen(false);
+    setForm(null);
+  }, [form, stageEditDraft]);
+
+  const openRenameDialog = (action: Action) => {
+    setFeedback(null);
+    setRenameTarget(action);
+    setRenameTitle(pendingActionDrafts[action.id]?.title ?? action.title);
+  };
+
+  const closeRenameDialog = useCallback(() => {
+    stageRenameDraft(renameTarget, renameTitle);
+    setRenameTarget(null);
+    setRenameTitle('');
+  }, [renameTarget, renameTitle, stageRenameDraft]);
+
+  const editNavIndex = useMemo(() => {
+    if (!editDialogOpen || !form?.id) return -1;
+    return dndActions.findIndex((a) => a.id === form.id);
+  }, [dndActions, editDialogOpen, form]);
+
+  const renameNavIndex = useMemo(() => {
+    if (!renameTarget) return -1;
+    return dndActions.findIndex((a) => a.id === renameTarget.id);
+  }, [dndActions, renameTarget]);
+
+  const evolveNavIndex = useMemo(() => {
+    if (!evolveAction) return -1;
+    return dndActions.findIndex((a) => a.id === evolveAction.id);
+  }, [dndActions, evolveAction]);
+
+  const navigateEditBy = useCallback(
+    (delta: -1 | 1) => {
+      if (!form?.id) return;
+      const idx = dndActions.findIndex((a) => a.id === form.id);
+      if (idx < 0) return;
+      const nextAction = dndActions[idx + delta];
+      if (!nextAction) return;
+      stageEditDraft(form);
+      const nextStaged = pendingActionDrafts[nextAction.id];
+      setForm(
+        nextStaged ??
+          buildFormStateFromAction(
+            nextAction,
+            effectiveToday,
+            logsByKey.get(makeCellKey(nextAction.id, effectiveToday)),
+          ),
+      );
+    },
+    [
+      dndActions,
+      effectiveToday,
+      form,
+      logsByKey,
+      pendingActionDrafts,
+      stageEditDraft,
+    ],
+  );
+
+  const navigateRenameBy = useCallback(
+    (delta: -1 | 1) => {
+      if (!renameTarget) return;
+      const idx = dndActions.findIndex((a) => a.id === renameTarget.id);
+      if (idx < 0) return;
+      const nextAction = dndActions[idx + delta];
+      if (!nextAction) return;
+      stageRenameDraft(renameTarget, renameTitle);
+      setRenameTarget(nextAction);
+      setRenameTitle(
+        pendingActionDrafts[nextAction.id]?.title ?? nextAction.title,
+      );
+    },
+    [dndActions, pendingActionDrafts, renameTarget, renameTitle, stageRenameDraft],
+  );
+
+  const navigateEvolveBy = useCallback(
+    (delta: -1 | 1) => {
+      if (!evolveAction) return;
+      const idx = dndActions.findIndex((a) => a.id === evolveAction.id);
+      if (idx < 0) return;
+      const nextAction = dndActions[idx + delta];
+      if (!nextAction) return;
+      setEvolveAction(nextAction);
+    },
+    [dndActions, evolveAction],
+  );
+
+  useEffect(() => {
+    const isEditNavActive = Boolean(editDialogOpen && form?.id);
+    const isRenameNavActive = Boolean(renameTarget);
+    if ((!isEditNavActive && !isRenameNavActive) || deleteConfirm) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (!e.altKey && isEditableTarget(e.target)) return;
+
+      e.preventDefault();
+      const delta: -1 | 1 = e.key === 'ArrowRight' ? 1 : -1;
+      if (isEditNavActive) {
+        navigateEditBy(delta);
+      } else if (isRenameNavActive) {
+        navigateRenameBy(delta);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    deleteConfirm,
+    editDialogOpen,
+    form?.id,
+    navigateEditBy,
+    navigateRenameBy,
+    renameTarget,
+  ]);
 
   const toggleDisabledDay = (day: number) => {
     setForm((prev) => {
       if (!prev) return prev;
       const exists = prev.default_disabled_days.includes(day);
+      const next = exists
+        ? prev.default_disabled_days.filter((d) => d !== day)
+        : [...prev.default_disabled_days, day];
       return {
         ...prev,
-        default_disabled_days: exists
-          ? prev.default_disabled_days.filter((d) => d !== day)
-          : [...prev.default_disabled_days, day],
+        default_disabled_days: normalizeDisabledDaysList(next),
+        disabled_days_touched: true,
+      };
+    });
+  };
+
+  const toggleBoundPeriod = (periodId: string) => {
+    setForm((prev) => {
+      if (!prev) return prev;
+      const exists = prev.bound_time_period_ids.includes(periodId);
+      return {
+        ...prev,
+        bound_time_period_ids: exists
+          ? prev.bound_time_period_ids.filter((id) => id !== periodId)
+          : [...prev.bound_time_period_ids, periodId],
       };
     });
   };
 
   const handleSaveAction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form || !isOnline || busy || !form.title.trim() || !form.period_id) {
+    if (!form || !isOnline || createBusy || !form.title.trim() || !form.period_id) {
       return;
     }
 
-    setBusy(true);
     setFeedback(null);
+    const selectedPeriod = periodsById.get(form.period_id);
+    const boundIds =
+      selectedPeriod?.side === 'DAILY_GROUP'
+        ? form.bound_time_period_ids.filter((id) => activeTimeBoundIdSet.has(id))
+        : [];
 
-    try {
-      const selectedPeriod = periods.find((p) => p.id === form.period_id);
-      const boundId =
-        selectedPeriod?.side === 'DAILY_GROUP' && form.bound_time_period_id
-          ? form.bound_time_period_id
-          : null;
+    if (form.id) {
+      const saved = actionsById.get(form.id);
+      const patch = saved
+        ? buildActionPatchFromDraft(
+            form,
+            saved,
+            periodsById,
+            activeTimeBoundIdSet,
+          )
+        : {
+            title: form.title.trim(),
+            period_id: form.period_id,
+            bound_time_period_ids: boundIds,
+            bound_time_period_id: boundIds[0] ?? null,
+            default_disabled_days: normalizeDisabledDaysList(
+              form.default_disabled_days,
+            ),
+            include_in_normal_day_preset: form.include_in_normal_day_preset,
+            is_mosque_action: form.is_mosque_action,
+            is_qadaa_eligible: form.is_qadaa_eligible,
+            supports_percentage: form.supports_percentage,
+            analytics_role: form.analytics_role,
+          };
 
-      if (form.id) {
-        const res = await updateAction(form.id, {
-          title: form.title.trim(),
-          period_id: form.period_id,
-          bound_time_period_id: boundId,
-          default_disabled_days: form.default_disabled_days,
-          include_in_normal_day_preset: form.include_in_normal_day_preset,
-          is_mosque_action: form.is_mosque_action,
-          is_qadaa_eligible: form.is_qadaa_eligible,
-          supports_percentage: form.supports_percentage,
-          analytics_role: form.analytics_role,
+      const savedTitle = form.title.trim();
+      const savedId = form.id;
+      const res = await updateAction(savedId, patch);
+      if (res.ok) {
+        setPendingActionDrafts((prev) => {
+          if (!(savedId in prev)) return prev;
+          const next = { ...prev };
+          delete next[savedId];
+          return next;
         });
-        if (res.ok) {
-          setEditDialogOpen(false);
-          setFeedback({
-            text: `تم تحديث العمل: ${form.title.trim()}`,
-            isError: false,
-          });
-        } else {
-          setFeedback({
-            text: res.errorMessage ?? 'تعذر تحديث العمل.',
-            isError: true,
-          });
-        }
+        setEditDialogOpen(false);
+        setForm(null);
+        setFeedback({
+          text: `تم تحديث العمل: ${savedTitle}`,
+          isError: false,
+        });
       } else {
-        const siblings = actions.filter((a) => a.period_id === form.period_id);
-        const maxSort = siblings.reduce(
-          (acc, a) => Math.max(acc, a.sort_order),
-          0,
-        );
-        const initialTargetLabel = form.initial_target_label.trim();
-        const res = await createAction({
-          title: form.title.trim(),
-          period_id: form.period_id,
-          bound_time_period_id: boundId,
-          sort_order: maxSort + 1,
-          default_disabled_days: form.default_disabled_days,
-          include_in_normal_day_preset: form.include_in_normal_day_preset,
-          is_mosque_action: form.is_mosque_action,
-          is_qadaa_eligible: form.is_qadaa_eligible,
-          supports_percentage: form.supports_percentage,
-          analytics_role: form.analytics_role,
-          ...(initialTargetLabel
-            ? {
-                initial_target: {
-                  target_label: initialTargetLabel,
-                  direction: 'level_up',
-                },
-              }
-            : {}),
+        setFeedback({
+          text: res.errorMessage ?? 'تعذر تحديث العمل.',
+          isError: true,
         });
-        if (res.ok) {
-          setExpandedPeriodIds((prev) => {
-            const next = new Set(prev);
-            next.add(form.period_id);
-            return next;
-          });
-          setEditDialogOpen(false);
-          setFeedback({
-            text: `تمت إضافة العمل: ${form.title.trim()}`,
-            isError: false,
-          });
-        } else {
-          setFeedback({
-            text: res.errorMessage ?? 'تعذر إنشاء العمل.',
-            isError: true,
-          });
-        }
+      }
+      return;
+    }
+
+    setCreateBusy(true);
+    try {
+      const siblings = actions.filter((a) => a.period_id === form.period_id);
+      const maxSort = siblings.reduce(
+        (acc, a) => Math.max(acc, a.sort_order),
+        0,
+      );
+      const initialTargetLabel = form.initial_target_label.trim();
+      const normDisabled = normalizeDisabledDaysList(form.default_disabled_days);
+      const res = await createAction({
+        title: form.title.trim(),
+        period_id: form.period_id,
+        bound_time_period_ids: boundIds,
+        bound_time_period_id: boundIds[0] ?? null,
+        sort_order: maxSort + 1,
+        default_disabled_days: normDisabled,
+        ...(normDisabled.length > 0
+          ? form.apply_disabled_days_from_start
+            ? { apply_disabled_days_from_start: true }
+            : { disabled_days_effective_from: form.disabled_days_effective_from }
+          : {}),
+        include_in_normal_day_preset: form.include_in_normal_day_preset,
+        is_mosque_action: form.is_mosque_action,
+        is_qadaa_eligible: form.is_qadaa_eligible,
+        supports_percentage: form.supports_percentage,
+        analytics_role: form.analytics_role,
+        ...(initialTargetLabel
+          ? {
+              initial_target: {
+                target_label: initialTargetLabel,
+                direction: 'level_up',
+              },
+            }
+          : {}),
+      });
+      if (res.ok) {
+        setExpandedPeriodIds((prev) => {
+          const next = new Set(prev);
+          next.add(form.period_id);
+          return next;
+        });
+        setEditDialogOpen(false);
+        setForm(null);
+        setFeedback({
+          text: `تمت إضافة العمل: ${form.title.trim()}`,
+          isError: false,
+        });
+      } else {
+        setFeedback({
+          text: res.errorMessage ?? 'تعذر إنشاء العمل.',
+          isError: true,
+        });
       }
     } finally {
-      setBusy(false);
+      setCreateBusy(false);
     }
   };
 
   const handleSimpleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!renameTarget || !isOnline || busy || !renameTitle.trim()) return;
-    setBusy(true);
+    if (!renameTarget || !isOnline || !renameTitle.trim()) return;
     setFeedback(null);
-    try {
-      const res = await updateAction(renameTarget.id, {
-        title: renameTitle.trim(),
+    const trimmed = renameTitle.trim();
+    const targetId = renameTarget.id;
+    const res = await updateAction(targetId, {
+      title: trimmed,
+    });
+    if (res.ok) {
+      setPendingActionDrafts((prev) => {
+        const existingDraft = prev[targetId];
+        if (!existingDraft) return prev;
+        const saved = actionsById.get(targetId);
+        if (!saved) return prev;
+        const updatedSaved = { ...saved, title: trimmed };
+        const updatedDraft = { ...existingDraft, title: trimmed };
+        if (
+          isActionDraftDirty(
+            updatedDraft,
+            updatedSaved,
+            periodsById,
+            activeTimeBoundIdSet,
+          )
+        ) {
+          return { ...prev, [targetId]: updatedDraft };
+        }
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
       });
-      if (res.ok) {
-        setRenameTarget(null);
-        setFeedback({
-          text: `تم تعديل الاسم إلى: ${renameTitle.trim()}`,
-          isError: false,
-        });
-      } else {
-        setFeedback({
-          text: res.errorMessage ?? 'تعذر تعديل الاسم.',
-          isError: true,
-        });
-      }
-    } finally {
-      setBusy(false);
+      setRenameTarget(null);
+      setRenameTitle('');
+      setFeedback({
+        text: `تم تعديل الاسم إلى: ${trimmed}`,
+        isError: false,
+      });
+    } else {
+      setFeedback({
+        text: res.errorMessage ?? 'تعذر تعديل الاسم.',
+        isError: true,
+      });
     }
   };
 
-  const handleToggleArchive = async (action: Action) => {
-    if (!isOnline || busy) return;
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const isArchived = action.archived_at !== null;
-      const res = await updateAction(action.id, {
-        archived_at: isArchived ? null : effectiveToday,
+  const handleSaveAllDrafts = async () => {
+    if (!isOnline) return;
+    const entries = Object.entries(effectiveDrafts);
+    if (entries.length === 0) return;
+
+    const invalid = entries.find(([, draft]) => !draft.title.trim());
+    if (invalid) {
+      setFeedback({
+        text: 'تعذر حفظ الكل: يوجد عمل باسم فارغ، يرجى كتابة الاسم أولاً.',
+        isError: true,
       });
-      if (res.ok) {
+      return;
+    }
+
+    const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
+    for (const [id, draft] of entries) {
+      const saved = actionsById.get(id);
+      if (!saved) continue;
+      const normDraftDays = normalizeDisabledDaysList(
+        draft.default_disabled_days,
+      );
+      const normSavedDays = normalizeDisabledDaysList(
+        saved.default_disabled_days,
+      );
+      const needsDisabledEffectiveDate =
+        (draft.disabled_days_touched ||
+          !areNumberArraysEqual(normDraftDays, normSavedDays)) &&
+        !draft.apply_disabled_days_from_start;
+      if (
+        needsDisabledEffectiveDate &&
+        !isValidCalendarIsoDate(draft.disabled_days_effective_from)
+      ) {
         setFeedback({
-          text: isArchived
-            ? `تمت استعادة العمل: ${action.title}`
-            : `تمت أرشفة العمل: ${action.title}`,
-          isError: false,
-        });
-      } else {
-        setFeedback({
-          text: res.errorMessage ?? 'تعذر تغيير حالة الأرشفة.',
+          text: `يرجى تحديد تاريخ سريان صحيح لأيام تعطيل العمل «${saved.title}» قبل حفظ الكل.`,
           isError: true,
         });
+        return;
       }
-    } finally {
-      setBusy(false);
+      updates.push({
+        id,
+        patch: buildActionPatchFromDraft(
+          draft,
+          saved,
+          periodsById,
+          activeTimeBoundIdSet,
+        ),
+      });
+    }
+
+    if (updates.length === 0) {
+      setPendingActionDrafts({});
+      return;
+    }
+
+    const res = await batchUpdateActions(updates);
+    if (res.ok) {
+      setPendingActionDrafts({});
+      setEditDialogOpen(false);
+      setForm(null);
+      setRenameTarget(null);
+      setRenameTitle('');
+      setFeedback({
+        text: `تم حفظ تعديلات ${updates.length} أعمال بنجاح.`,
+        isError: false,
+      });
+    } else {
+      setFeedback({
+        text: res.errorMessage ?? 'تعذر حفظ بعض التعديلات.',
+        isError: true,
+      });
+    }
+  };
+
+  const handleDiscardAllDrafts = () => {
+    setPendingActionDrafts({});
+    setEditDialogOpen(false);
+    setForm(null);
+    setRenameTarget(null);
+    setRenameTitle('');
+    setFeedback({
+      text: 'تم تجاهل التعديلات غير المحفوظة.',
+      isError: false,
+    });
+  };
+
+  const handleToggleArchive = async (action: Action) => {
+    if (!isOnline) return;
+    setFeedback(null);
+    const isArchived = action.archived_at !== null;
+    const res = await updateAction(action.id, {
+      archived_at: isArchived ? null : effectiveToday,
+    });
+    if (res.ok) {
+      setFeedback({
+        text: isArchived
+          ? `تمت استعادة العمل: ${action.title}`
+          : `تمت أرشفة العمل: ${action.title}`,
+        isError: false,
+      });
+    } else {
+      setFeedback({
+        text: res.errorMessage ?? 'تعذر تغيير حالة الأرشفة.',
+        isError: true,
+      });
     }
   };
 
   const handleRequestDeleteAction = async (action: Action) => {
-    if (!isOnline || busy) return;
-    setBusy(true);
+    if (!isOnline || deleteBusy) return;
+    setDeleteBusy(true);
     setFeedback(null);
     try {
       const res = await deleteAction(action.id, { force: false });
       if (res.ok) {
+        setPendingActionDrafts((prev) => {
+          if (!(action.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[action.id];
+          return next;
+        });
         setFeedback({
           text: `تم حذف العمل نهائياً: ${action.title}`,
           isError: false,
@@ -519,19 +1063,26 @@ export function ActionsSection() {
         isError: true,
       });
     } finally {
-      setBusy(false);
+      setDeleteBusy(false);
     }
   };
 
   const handleConfirmForceDeleteAction = async () => {
-    if (!deleteConfirm || !isOnline || busy) return;
-    setBusy(true);
+    if (!deleteConfirm || !isOnline || deleteBusy) return;
+    setDeleteBusy(true);
     setDeleteError(null);
     setFeedback(null);
     try {
       const res = await deleteAction(deleteConfirm.id, { force: true });
       if (res.ok) {
+        const deletedId = deleteConfirm.id;
         const deletedTitle = deleteConfirm.title;
+        setPendingActionDrafts((prev) => {
+          if (!(deletedId in prev)) return prev;
+          const next = { ...prev };
+          delete next[deletedId];
+          return next;
+        });
         setDeleteConfirm(null);
         setDeleteError(null);
         setFeedback({
@@ -542,13 +1093,13 @@ export function ActionsSection() {
         setDeleteError(res.errorMessage ?? 'تعذر حذف العمل.');
       }
     } finally {
-      setBusy(false);
+      setDeleteBusy(false);
     }
   };
 
   const handleArchiveFromDeleteDialog = async () => {
     if (!deleteConfirm) return;
-    const action = actions.find((a) => a.id === deleteConfirm.id);
+    const action = actionsById.get(deleteConfirm.id);
     setDeleteConfirm(null);
     if (action && action.archived_at === null) {
       await handleToggleArchive(action);
@@ -556,11 +1107,60 @@ export function ActionsSection() {
   };
 
   const selectedFormPeriod = form
-    ? periods.find((p) => p.id === form.period_id)
+    ? periodsById.get(form.period_id) ?? null
     : null;
+  const currentEditedSavedAction =
+    form?.id ? actionsById.get(form.id) ?? null : null;
+
+  const showEditDisabledEffectivePanel = useMemo(() => {
+    if (!form) return false;
+    const normFormDays = normalizeDisabledDaysList(form.default_disabled_days);
+    if (!currentEditedSavedAction) {
+      return normFormDays.length > 0;
+    }
+    if (form.disabled_days_touched) return true;
+    const normSavedDays = normalizeDisabledDaysList(
+      currentEditedSavedAction.default_disabled_days,
+    );
+    return !areNumberArraysEqual(normFormDays, normSavedDays);
+  }, [currentEditedSavedAction, form]);
 
   return (
     <div className="settings-sections-stack">
+      {!isEditOrRenameOpen && unsavedCount > 0 && (
+        <div
+          className="actions-unsaved-bar"
+          data-testid="actions-unsaved-bar"
+          role="region"
+          aria-label="تعديلات غير محفوظة"
+        >
+          <span className="actions-unsaved-bar-text nums">
+            {formatUnsavedCountLabel(unsavedCount)}
+          </span>
+          <div className="actions-unsaved-bar-actions">
+            <button
+              type="button"
+              className="btn"
+              data-testid="actions-discard-all-btn"
+              onClick={handleDiscardAllDrafts}
+            >
+              تجاهل التعديلات
+            </button>
+            <button
+              type="button"
+              className="btn btn-live nums"
+              data-testid="actions-save-all-btn"
+              disabled={!isOnline}
+              onClick={() => {
+                void handleSaveAllDrafts();
+              }}
+            >
+              حفظ الكل ({unsavedCount})
+            </button>
+          </div>
+        </div>
+      )}
+
       {feedback && (
         <div className={`status-note ${feedback.isError ? 'is-error' : ''}`}>
           {feedback.text}
@@ -636,7 +1236,7 @@ export function ActionsSection() {
                 type="button"
                 className="btn btn-live"
                 data-testid="add-action-btn"
-                disabled={!isOnline || busy || periods.length === 0}
+                disabled={!isOnline || periods.length === 0}
                 onClick={openCreateDialog}
               >
                 <IconPlus size="sm" />
@@ -713,6 +1313,7 @@ export function ActionsSection() {
                           effectiveToday,
                         );
                         const isArchived = action.archived_at !== null;
+                        const isUnsaved = Boolean(effectiveDrafts[action.id]);
                         const itemProps = getItemProps(action.id);
                         const isDragging =
                           itemProps['data-dnd-dragging'] === 'true';
@@ -725,6 +1326,7 @@ export function ActionsSection() {
                             className={[
                               'schema-item-row',
                               isArchived ? 'is-archived' : '',
+                              isUnsaved ? 'is-unsaved' : '',
                               isDragging ? 'is-dragging' : '',
                               dropPos === 'before' ? 'is-drop-before' : '',
                               dropPos === 'after' ? 'is-drop-after' : '',
@@ -767,8 +1369,21 @@ export function ActionsSection() {
                                   {isArchived && (
                                     <span className="target-tag">مؤرشف</span>
                                   )}
+                                  {isUnsaved && (
+                                    <span
+                                      className="action-unsaved-badge"
+                                      data-testid={`action-unsaved-badge-${action.id}`}
+                                    >
+                                      تعديل غير محفوظ
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="schema-item-meta">
+                                  {action.include_in_normal_day_preset && (
+                                    <span className="action-normal-day-badge">
+                                      يوم اعتيادي
+                                    </span>
+                                  )}
                                   {action.is_qadaa_eligible && <span>يُقضى</span>}
                                   {action.supports_percentage && (
                                     <span>نسبة مئوية</span>
@@ -784,67 +1399,57 @@ export function ActionsSection() {
                             </div>
 
                             <div className="schema-item-actions">
-                              <div className="schema-action-cluster">
+                              <div className="action-row-actions-bar">
                                 <Tooltip
-                                  content="تعديل الاسم فقط"
+                                  content="إعادة تسمية سريعة"
                                   description="يغيّر اسم العمل الظاهر دون فتح نسخة هدف جديدة أو التأثير على السجلات السابقة."
                                 >
                                   <button
                                     type="button"
-                                    className="btn"
+                                    className="btn btn-icon action-row-icon-btn"
                                     data-testid={`action-rename-${action.id}`}
-                                    disabled={!isOnline || busy}
-                                    onClick={() => {
-                                      setRenameTarget(action);
-                                      setRenameTitle(action.title);
-                                    }}
+                                    aria-label={`إعادة تسمية سريعة: ${action.title}`}
+                                    disabled={!isOnline}
+                                    onClick={() => openRenameDialog(action)}
                                   >
-                                    <span>
-                                      {AR_STRINGS.settings.simpleRenameAction}
-                                    </span>
+                                    <IconEdit size="sm" />
                                   </button>
                                 </Tooltip>
+
                                 <Tooltip
                                   content="تطوير الهدف"
                                   description="يضيف نسخة هدف جديدة بتاريخ سريان محدد لحفظ تاريخ التدرّج ونتائج القضاء السابقة."
                                 >
                                   <button
                                     type="button"
-                                    className="btn"
+                                    className="btn btn-icon action-row-icon-btn"
                                     data-testid={`action-evolve-${action.id}`}
-                                    disabled={!isOnline || busy}
+                                    aria-label={`تطوير الهدف: ${action.title}`}
+                                    disabled={!isOnline}
                                     onClick={() => setEvolveAction(action)}
                                   >
                                     <IconTarget size="sm" />
-                                    <span>
-                                      {AR_STRINGS.settings.evolveTargetAction}
-                                    </span>
                                   </button>
                                 </Tooltip>
-                              </div>
 
-                              <div className="schema-action-cluster">
                                 <Tooltip
-                                  content="تعديل خصائص العمل"
+                                  content="خصائص العمل"
                                   description="ضبط الفترة، القضاء، النسبة المئوية، المسجد، أيام التعطيل، والدور التحليلي."
                                 >
                                   <button
                                     type="button"
-                                    className="btn"
+                                    className="btn btn-icon action-row-icon-btn"
                                     data-testid={`action-edit-${action.id}`}
-                                    disabled={!isOnline || busy}
+                                    aria-label={`خصائص العمل: ${action.title}`}
+                                    disabled={!isOnline}
                                     onClick={() => openEditDialog(action)}
                                   >
-                                    <IconEdit size="sm" />
-                                    <span>خصائص</span>
+                                    <IconSettings size="sm" />
                                   </button>
                                 </Tooltip>
+
                                 <Tooltip
-                                  content={
-                                    isArchived
-                                      ? 'استعادة العمل المؤرشف'
-                                      : 'أرشفة العمل'
-                                  }
+                                  content={isArchived ? 'استعادة' : 'أرشفة'}
                                   description={
                                     isArchived
                                       ? 'يُعيد العمل للظهور في الجدول اليومي والأسبوعي.'
@@ -853,31 +1458,28 @@ export function ActionsSection() {
                                 >
                                   <button
                                     type="button"
-                                    className="btn"
-                                    disabled={!isOnline || busy}
+                                    className="btn btn-icon action-row-icon-btn"
+                                    data-testid={`action-archive-${action.id}`}
+                                    aria-label={
+                                      isArchived
+                                        ? `استعادة: ${action.title}`
+                                        : `أرشفة: ${action.title}`
+                                    }
+                                    disabled={!isOnline}
                                     onClick={() => {
                                       void handleToggleArchive(action);
                                     }}
                                   >
                                     {isArchived ? (
-                                      <>
-                                        <IconRefresh size="sm" />
-                                        <span>
-                                          {AR_STRINGS.settings.restoreAction}
-                                        </span>
-                                      </>
+                                      <IconRefresh size="sm" />
                                     ) : (
-                                      <>
-                                        <IconArchive size="sm" />
-                                        <span>
-                                          {AR_STRINGS.settings.archiveAction}
-                                        </span>
-                                      </>
+                                      <IconArchive size="sm" />
                                     )}
                                   </button>
                                 </Tooltip>
+
                                 <Tooltip
-                                  content={`حذف عمل ${action.title}`}
+                                  content="حذف"
                                   description={
                                     isOnline
                                       ? 'يحذف العمل نهائياً (أو يقترح الأرشفة أولاً إذا كان مرتبطاً بسجلات).'
@@ -886,15 +1488,15 @@ export function ActionsSection() {
                                 >
                                   <button
                                     type="button"
-                                    className="btn btn-danger"
+                                    className="btn btn-icon btn-danger action-row-icon-btn"
                                     data-testid={`action-delete-${action.id}`}
-                                    disabled={!isOnline || busy}
+                                    aria-label={`حذف: ${action.title}`}
+                                    disabled={!isOnline || deleteBusy}
                                     onClick={() => {
                                       void handleRequestDeleteAction(action);
                                     }}
                                   >
                                     <IconTrash size="sm" />
-                                    <span>حذف</span>
                                   </button>
                                 </Tooltip>
                               </div>
@@ -916,7 +1518,8 @@ export function ActionsSection() {
       {/* Create / Full Edit Action Dialog */}
       <AppDialog
         open={editDialogOpen && Boolean(form)}
-        onRequestClose={() => setEditDialogOpen(false)}
+        onRequestClose={closeEditDialog}
+        canDismiss={!createBusy}
         className="app-dialog dialog-wide"
         aria-labelledby="action-dialog-title"
       >
@@ -927,15 +1530,58 @@ export function ActionsSection() {
             }}
           >
             <div className="dialog-head">
-              <h2 className="dialog-title" id="action-dialog-title">
-                {form.id ? `تعديل خصائص: ${form.title}` : 'إضافة عمل جديد'}
-              </h2>
+              <div className="dialog-head-main">
+                <h2 className="dialog-title" id="action-dialog-title">
+                  {form.id ? `تعديل خصائص: ${form.title}` : 'إضافة عمل جديد'}
+                </h2>
+                {form.id && editNavIndex >= 0 && (
+                  <div
+                    className="dialog-nav-group"
+                    role="group"
+                    aria-label="التنقل بين الأعمال"
+                  >
+                    <Tooltip content="العمل التالي" shortcut={['Alt', '→']}>
+                      <button
+                        type="button"
+                        className="btn btn-icon dialog-nav-btn"
+                        data-testid="dialog-nav-next"
+                        aria-label="العمل التالي"
+                        disabled={editNavIndex >= dndActions.length - 1}
+                        onClick={() => navigateEditBy(1)}
+                      >
+                        <IconChevronRight size="sm" />
+                      </button>
+                    </Tooltip>
+                    <span
+                      className="dialog-nav-counter nums"
+                      data-testid="dialog-nav-counter"
+                    >
+                      <bdi dir="ltr">
+                        {editNavIndex + 1} / {dndActions.length}
+                      </bdi>
+                    </span>
+                    <Tooltip content="العمل السابق" shortcut={['Alt', '←']}>
+                      <button
+                        type="button"
+                        className="btn btn-icon dialog-nav-btn"
+                        data-testid="dialog-nav-prev"
+                        aria-label="العمل السابق"
+                        disabled={editNavIndex <= 0}
+                        onClick={() => navigateEditBy(-1)}
+                      >
+                        <IconChevronLeft size="sm" />
+                      </button>
+                    </Tooltip>
+                  </div>
+                )}
+              </div>
               <Tooltip content="إغلاق" shortcut={['Esc']}>
                 <button
                   type="button"
                   className="btn btn-icon"
                   aria-label="إغلاق"
-                  onClick={() => setEditDialogOpen(false)}
+                  disabled={createBusy}
+                  onClick={closeEditDialog}
                 >
                   <IconCross size="sm" />
                 </button>
@@ -1005,30 +1651,6 @@ export function ActionsSection() {
                   </select>
                 </label>
 
-                {selectedFormPeriod?.side === 'DAILY_GROUP' && (
-                  <label className="field-label">
-                    <span>ربط بفترة صلاة (اختياري)</span>
-                    <select
-                      className="field-select"
-                      value={form.bound_time_period_id}
-                      onChange={(e) =>
-                        setForm((prev) =>
-                          prev
-                            ? { ...prev, bound_time_period_id: e.target.value }
-                            : prev,
-                        )
-                      }
-                    >
-                      <option value="">بدون ربط بفترة</option>
-                      {timeBoundPeriods.map((tp) => (
-                        <option key={tp.id} value={tp.id}>
-                          {tp.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
                 {!form.id && (
                   <label className="field-label">
                     <span>الهدف الابتدائي (اختياري)</span>
@@ -1049,6 +1671,19 @@ export function ActionsSection() {
                   </label>
                 )}
               </div>
+
+              {selectedFormPeriod?.side === 'DAILY_GROUP' && (
+                <MultiPeriodBindingField
+                  timeBoundPeriods={timeBoundPeriods}
+                  selectedPeriodIds={form.bound_time_period_ids}
+                  onToggle={toggleBoundPeriod}
+                  onClear={() =>
+                    setForm((prev) =>
+                      prev ? { ...prev, bound_time_period_ids: [] } : prev,
+                    )
+                  }
+                />
+              )}
 
               <div className="field-grid">
                 <label className="check-row">
@@ -1150,28 +1785,90 @@ export function ActionsSection() {
                     );
                   })}
                 </div>
+                <DisabledDaysSchedulePanel
+                  showEffectivePanel={showEditDisabledEffectivePanel}
+                  effectiveFrom={form.disabled_days_effective_from}
+                  onEffectiveFromChange={(date) =>
+                    setForm((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            disabled_days_effective_from: date,
+                            disabled_days_touched: true,
+                          }
+                        : prev,
+                    )
+                  }
+                  applyFromStart={form.apply_disabled_days_from_start}
+                  onApplyFromStartChange={(checked) =>
+                    setForm((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            apply_disabled_days_from_start: checked,
+                            disabled_days_touched: true,
+                          }
+                        : prev,
+                    )
+                  }
+                  schedule={currentEditedSavedAction?.disabled_days_schedule}
+                />
               </div>
             </div>
 
-            <div className="dialog-foot">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setEditDialogOpen(false)}
-                disabled={busy}
-              >
-                إلغاء
-              </button>
-              <button
-                type="submit"
-                className="btn btn-live"
-                data-testid="action-edit-save"
-                aria-busy={busy}
-                disabled={!isOnline || busy}
-              >
-                {busy && <span className="btn-spinner" aria-hidden="true" />}
-                <span>{busy ? 'جاري الحفظ...' : 'حفظ العمل'}</span>
-              </button>
+            <div
+              className={`dialog-foot ${otherUnsavedCount > 0 ? 'has-unsaved-bar' : ''}`}
+            >
+              {otherUnsavedCount > 0 && (
+                <div className="dialog-unsaved-footer-bar">
+                  <span className="actions-unsaved-bar-text nums">
+                    {formatUnsavedCountLabel(unsavedCount)}
+                  </span>
+                  <div className="actions-unsaved-bar-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      data-testid="actions-discard-all-btn"
+                      onClick={handleDiscardAllDrafts}
+                    >
+                      تجاهل التعديلات
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-live nums"
+                      data-testid="actions-save-all-btn"
+                      disabled={!isOnline}
+                      onClick={() => {
+                        void handleSaveAllDrafts();
+                      }}
+                    >
+                      حفظ الكل ({unsavedCount})
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="dialog-foot-actions-row">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={closeEditDialog}
+                  disabled={createBusy}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-live"
+                  data-testid="action-edit-save"
+                  aria-busy={createBusy}
+                  disabled={!isOnline || createBusy}
+                >
+                  {createBusy && (
+                    <span className="btn-spinner" aria-hidden="true" />
+                  )}
+                  <span>{createBusy ? 'جاري الإنشاء...' : 'حفظ العمل'}</span>
+                </button>
+              </div>
             </div>
           </form>
         )}
@@ -1180,7 +1877,7 @@ export function ActionsSection() {
       {/* Simple Rename Dialog */}
       <AppDialog
         open={Boolean(renameTarget)}
-        onRequestClose={() => setRenameTarget(null)}
+        onRequestClose={closeRenameDialog}
         className="app-dialog"
         aria-labelledby="simple-rename-title"
       >
@@ -1191,15 +1888,57 @@ export function ActionsSection() {
             }}
           >
             <div className="dialog-head">
-              <h2 className="dialog-title" id="simple-rename-title">
-                {AR_STRINGS.settings.simpleRenameAction}
-              </h2>
+              <div className="dialog-head-main">
+                <h2 className="dialog-title" id="simple-rename-title">
+                  {AR_STRINGS.settings.simpleRenameAction}
+                </h2>
+                {renameNavIndex >= 0 && (
+                  <div
+                    className="dialog-nav-group"
+                    role="group"
+                    aria-label="التنقل بين الأعمال"
+                  >
+                    <Tooltip content="العمل التالي" shortcut={['Alt', '→']}>
+                      <button
+                        type="button"
+                        className="btn btn-icon dialog-nav-btn"
+                        data-testid="dialog-nav-next"
+                        aria-label="العمل التالي"
+                        disabled={renameNavIndex >= dndActions.length - 1}
+                        onClick={() => navigateRenameBy(1)}
+                      >
+                        <IconChevronRight size="sm" />
+                      </button>
+                    </Tooltip>
+                    <span
+                      className="dialog-nav-counter nums"
+                      data-testid="dialog-nav-counter"
+                    >
+                      <bdi dir="ltr">
+                        {renameNavIndex + 1} / {dndActions.length}
+                      </bdi>
+                    </span>
+                    <Tooltip content="العمل السابق" shortcut={['Alt', '←']}>
+                      <button
+                        type="button"
+                        className="btn btn-icon dialog-nav-btn"
+                        data-testid="dialog-nav-prev"
+                        aria-label="العمل السابق"
+                        disabled={renameNavIndex <= 0}
+                        onClick={() => navigateRenameBy(-1)}
+                      >
+                        <IconChevronLeft size="sm" />
+                      </button>
+                    </Tooltip>
+                  </div>
+                )}
+              </div>
               <Tooltip content="إغلاق" shortcut={['Esc']}>
                 <button
                   type="button"
                   className="btn btn-icon"
                   aria-label="إغلاق"
-                  onClick={() => setRenameTarget(null)}
+                  onClick={closeRenameDialog}
                 >
                   <IconCross size="sm" />
                 </button>
@@ -1214,6 +1953,7 @@ export function ActionsSection() {
                 <input
                   type="text"
                   className="field-input"
+                  data-testid="action-rename-input"
                   required
                   maxLength={120}
                   value={renameTitle}
@@ -1221,24 +1961,54 @@ export function ActionsSection() {
                 />
               </label>
             </div>
-            <div className="dialog-foot">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setRenameTarget(null)}
-                disabled={busy}
-              >
-                إلغاء
-              </button>
-              <button
-                type="submit"
-                className="btn btn-live"
-                aria-busy={busy}
-                disabled={!isOnline || busy}
-              >
-                {busy && <span className="btn-spinner" aria-hidden="true" />}
-                <span>{busy ? 'جاري الحفظ...' : 'حفظ الاسم'}</span>
-              </button>
+            <div
+              className={`dialog-foot ${otherUnsavedCount > 0 ? 'has-unsaved-bar' : ''}`}
+            >
+              {otherUnsavedCount > 0 && (
+                <div className="dialog-unsaved-footer-bar">
+                  <span className="actions-unsaved-bar-text nums">
+                    {formatUnsavedCountLabel(unsavedCount)}
+                  </span>
+                  <div className="actions-unsaved-bar-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      data-testid="actions-discard-all-btn"
+                      onClick={handleDiscardAllDrafts}
+                    >
+                      تجاهل التعديلات
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-live nums"
+                      data-testid="actions-save-all-btn"
+                      disabled={!isOnline}
+                      onClick={() => {
+                        void handleSaveAllDrafts();
+                      }}
+                    >
+                      حفظ الكل ({unsavedCount})
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="dialog-foot-actions-row">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={closeRenameDialog}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-live"
+                  data-testid="action-rename-save"
+                  disabled={!isOnline}
+                >
+                  حفظ الاسم
+                </button>
+              </div>
             </div>
           </form>
         )}
@@ -1249,11 +2019,22 @@ export function ActionsSection() {
         action={evolveAction}
         onClose={() => setEvolveAction(null)}
         onChanged={(msg) => setFeedback({ text: msg, isError: false })}
+        onNavigateNext={() => navigateEvolveBy(1)}
+        onNavigatePrev={() => navigateEvolveBy(-1)}
+        canNavigateNext={
+          evolveNavIndex >= 0 && evolveNavIndex < dndActions.length - 1
+        }
+        canNavigatePrev={evolveNavIndex > 0}
+        navCounter={
+          evolveNavIndex >= 0
+            ? `${evolveNavIndex + 1} / ${dndActions.length}`
+            : null
+        }
       />
 
       <DeleteConfirmDialog
         target={deleteConfirm}
-        busy={busy}
+        busy={deleteBusy}
         error={deleteError}
         onClose={() => {
           setDeleteConfirm(null);

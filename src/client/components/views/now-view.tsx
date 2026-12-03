@@ -10,9 +10,12 @@ import {
   getWeekDates,
   isActionArchivedOnDate,
   isPeriodArchivedOnDate,
+  makeCellKey,
   parseIsoDateParts,
   planMosqueDone,
   planPeriodDone,
+  resolveActionEffectiveBoundPeriodId,
+  resolveDisabledDaysForDate,
   resolvePeriodWindowsForDay,
   type Action,
   type Period,
@@ -45,6 +48,7 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconCross,
+  IconEdit,
   IconExpiredAlert,
   IconMoreDots,
   IconMosque,
@@ -284,6 +288,39 @@ export function NowView({
     return set;
   }, [activeWindowResolution]);
 
+  const effectiveBoundPeriodByActionId = useMemo(() => {
+    const map = new Map<string, string | null>();
+    const isToday = Boolean(todayIslamicDate && selectedDate === todayIslamicDate);
+    const isPastDay = Boolean(todayIslamicDate && selectedDate < todayIslamicDate);
+    for (const action of actions) {
+      if (isActionArchivedOnDate(action, selectedDate)) continue;
+      const log = logsByKey.get(makeCellKey(action.id, selectedDate)) ?? null;
+      map.set(
+        action.id,
+        resolveActionEffectiveBoundPeriodId({
+          action,
+          activeTimePeriods,
+          windowLookup: dayWindowsByPeriodId,
+          liveOpenPeriodIds: isToday ? openLivePeriodIds : undefined,
+          log,
+          isToday,
+          isPastDay,
+          nowMs,
+        }),
+      );
+    }
+    return map;
+  }, [
+    actions,
+    activeTimePeriods,
+    dayWindowsByPeriodId,
+    logsByKey,
+    nowMs,
+    openLivePeriodIds,
+    selectedDate,
+    todayIslamicDate,
+  ]);
+
   const orderedTabIds = useMemo<Array<string | null>>(
     () => [
       ...(hasMultiLiveTab ? [null] : []),
@@ -454,7 +491,7 @@ export function NowView({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       if (renamingTarget !== null || entityMenu !== null) return;
-      if (document.querySelector('dialog[open]') !== null) return;
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !== null) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -589,7 +626,7 @@ export function NowView({
       }
       if (
         typeof document !== 'undefined' &&
-        document.querySelector('dialog[open]') !== null
+        document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !== null
       ) {
         touchSwipeRef.current = null;
         return;
@@ -785,7 +822,7 @@ export function NowView({
     }
 
     const isClearing = info.state === 'DONE';
-    const isDefaultOff = action.default_disabled_days.includes(
+    const isDefaultOff = resolveDisabledDaysForDate(action, selectedDate).includes(
       getIsoDayOfWeek(selectedDate),
     );
     await logCellTap({
@@ -823,7 +860,7 @@ export function NowView({
     }
 
     const isClearing = info.state === 'MISSED';
-    const isDefaultOff = action.default_disabled_days.includes(
+    const isDefaultOff = resolveDisabledDaysForDate(action, selectedDate).includes(
       getIsoDayOfWeek(selectedDate),
     );
     await logCellTap({
@@ -857,15 +894,28 @@ export function NowView({
     }
   };
 
-  const handleBulkPeriod = async (periodId: string) => {
+  const handleBulkPeriod = async (
+    periodId: string,
+    side: Period['side'] = 'TIME_BOUND',
+    includeBoundActions = true,
+  ) => {
     const key = `period:${periodId}`;
     if (bulkBusyKey !== null) return;
     setBulkBusyKey(key);
     try {
-      const res = await logBulkPeriodDone(periodId, selectedDate);
+      const res =
+        side === 'TIME_BOUND'
+          ? await logBulkPeriodDone(periodId, selectedDate, {
+              includeBoundActions,
+              effectiveBoundPeriodByActionId,
+              windowLookup: dayWindowsByPeriodId,
+            })
+          : await logBulkPeriodDone(periodId, selectedDate);
       if (res.items.length > 0) {
         onActionFeedback(
-          `تم تسجيل الفترة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`,
+          side === 'TIME_BOUND'
+            ? `تم تسجيل الفترة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`
+            : `تم تسجيل المجموعة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`,
         );
       }
     } finally {
@@ -1036,7 +1086,7 @@ export function NowView({
                       );
                     }}
                   >
-                    <IconMoreDots size="sm" />
+                    <IconEdit size="sm" />
                   </button>
                 </Tooltip>
               )}
@@ -1180,6 +1230,46 @@ export function NowView({
     );
   };
 
+  const renderGroupBulkDoneButton = (
+    period: Period,
+    eligibleCount: number,
+    options?: { includeTourAnchor?: boolean },
+  ) => {
+    const isGroupBusy = bulkBusyKey === `period:${period.id}`;
+    return (
+      <Tooltip
+        content="تسجيل جميع الأعمال المتبقية في هذه المجموعة"
+        description="تحديد الأعمال المتبقية غير النسبية في هذه المجموعة بحالة «تم»"
+      >
+        <button
+          type="button"
+          className={`btn btn-bulk-group-done ${eligibleCount > 0 ? 'btn-live' : ''}`}
+          data-testid={`bulk-group-done-${period.id}`}
+          data-tour={options?.includeTourAnchor ? 'now-bulk-actions' : undefined}
+          aria-label={`تم الكل لمجموعة ${period.title}`}
+          aria-busy={isGroupBusy}
+          disabled={eligibleCount === 0 || bulkBusyKey !== null}
+          onClick={() => {
+            void handleBulkPeriod(period.id, 'DAILY_GROUP');
+          }}
+        >
+          {isGroupBusy ? (
+            <span className="btn-spinner" aria-hidden="true" />
+          ) : (
+            <IconCheckAll size="sm" />
+          )}
+          <span>
+            {isGroupBusy
+              ? 'جاري التسجيل...'
+              : eligibleCount > 0
+                ? `تم الكل (${eligibleCount})`
+                : 'تم الكل'}
+          </span>
+        </button>
+      </Tooltip>
+    );
+  };
+
   const renderPeriodPanel = (
     period: Period,
     windowOverride?: ResolvedPeriodWindow | null,
@@ -1216,14 +1306,22 @@ export function NowView({
       )
       .sort((a, b) => a.sort_order - b.sort_order);
 
+    const includeBoundInPeriod = !options?.isFullDayItem;
     const boundLeftActions =
-      period.side === 'TIME_BOUND' && !options?.isFullDayItem
+      period.side === 'TIME_BOUND' && includeBoundInPeriod
         ? actions
-            .filter(
-              (a) =>
-                a.bound_time_period_id === period.id &&
-                !isActionArchivedOnDate(a, selectedDate),
-            )
+            .filter((a) => {
+              if (effectiveBoundPeriodByActionId.get(a.id) !== period.id) {
+                return false;
+              }
+              if (a.period_id === period.id) return false;
+              if (isActionArchivedOnDate(a, selectedDate)) return false;
+              const parentPeriod = periodsById.get(a.period_id);
+              if (!parentPeriod || isPeriodArchivedOnDate(parentPeriod, selectedDate)) {
+                return false;
+              }
+              return true;
+            })
             .sort((a, b) => a.sort_order - b.sort_order)
         : [];
 
@@ -1269,8 +1367,19 @@ export function NowView({
             actions,
             periods,
             logsByKey,
+            includeBoundActions: includeBoundInPeriod,
+            effectiveBoundPeriodByActionId,
+            excludeMultiBoundFromBulkDone:
+              settings.exclude_multi_bound_from_bulk_done ?? false,
+            windowLookup: dayWindowsByPeriodId,
           }).length
-        : 0;
+        : planPeriodDone({
+            periodId: period.id,
+            logDate: selectedDate,
+            actions,
+            periods,
+            logsByKey,
+          }).length;
 
     const isRenamingPeriod =
       renamingTarget?.kind === 'period' && renamingTarget.id === period.id;
@@ -1402,6 +1511,11 @@ export function NowView({
               </span>
             )}
 
+            {period.side === 'DAILY_GROUP' &&
+              renderGroupBulkDoneButton(period, eligiblePeriodCount, {
+                includeTourAnchor: !options?.isFullDayItem,
+              })}
+
             <Tooltip
               content={`خيارات ${period.title}`}
               description="تعديل اسم الفترة أو أوقاتها وتنبيهاتها"
@@ -1437,6 +1551,7 @@ export function NowView({
         {period.side === 'TIME_BOUND' && (
           <div
             className={`quick-split ${hasMosqueActions ? '' : 'quick-split-single'}`}
+            data-tour="now-bulk-actions"
           >
             {hasMosqueActions && (
               <Tooltip
@@ -1482,7 +1597,7 @@ export function NowView({
                 aria-busy={isPeriodBusy}
                 disabled={eligiblePeriodCount === 0 || bulkBusyKey !== null}
                 onClick={() => {
-                  void handleBulkPeriod(period.id);
+                  void handleBulkPeriod(period.id, period.side, includeBoundInPeriod);
                 }}
               >
                 {isPeriodBusy ? (
@@ -1771,6 +1886,7 @@ export function NowView({
                 type="button"
                 className="now-wrapup-pill"
                 data-testid="now-daily-wrapup-btn"
+                data-tour="now-wrapup-pill"
                 aria-pressed={isDailyWrapUpView}
                 onClick={() => handleOpenDailyWrapUp()}
               >
@@ -1820,6 +1936,7 @@ export function NowView({
             className="period-strip"
             role="tablist"
             aria-label="فترات اليوم والمجموعات"
+            data-tour="now-period-strip"
             onScroll={updateStripFade}
           >
             {!fullDayMode && hasMultiLiveTab && (
@@ -1888,6 +2005,7 @@ export function NowView({
                   type="button"
                   role="tab"
                   data-testid="period-pill-daily-wrapup"
+                  data-tour={dailyWrapUp.totalCount === 0 ? 'now-wrapup-pill' : undefined}
                   className="period-pill now-wrapup-pill"
                   aria-selected={isDailyWrapUpView}
                   onClick={() => handleOpenDailyWrapUp()}
@@ -2056,6 +2174,13 @@ export function NowView({
                     ? group.items.filter((item) => !item.isLogged)
                     : group.items;
                   if (visibleItems.length === 0) return null;
+                  const eligibleGroupCount = planPeriodDone({
+                    periodId: group.period.id,
+                    logDate: selectedDate,
+                    actions,
+                    periods,
+                    logsByKey,
+                  }).length;
                   return (
                     <div key={group.period.id} className="now-wrapup-group">
                       <div className="window-header">
@@ -2068,6 +2193,10 @@ export function NowView({
                               ? `${group.remainingCount} متبقي`
                               : `${group.loggedCount}/${group.totalCount}`}
                           </span>
+                          {renderGroupBulkDoneButton(
+                            group.period,
+                            eligibleGroupCount,
+                          )}
                         </div>
                       </div>
                       <div className="action-list">

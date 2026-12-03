@@ -312,7 +312,10 @@ export function countOpenQadaaForAction(
   actionId: string,
   logs: readonly DailyLog[],
   todayIslamicDate: string,
-  action?: Pick<Action, 'active_from' | 'archived_at' | 'default_disabled_days'>,
+  action?: Pick<
+    Action,
+    'active_from' | 'archived_at' | 'default_disabled_days' | 'disabled_days_schedule'
+  >,
 ): number {
   let count = 0;
   for (const log of logs) {

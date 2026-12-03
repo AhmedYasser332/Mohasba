@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from 'next';
 import { Readex_Pro } from 'next/font/google';
 import './globals.css';
 import './ux-tooltips.css';
+import './ux-actions-dialogs.css';
+import './ux-tutorial.css';
 
 const readexPro = Readex_Pro({
   subsets: ['arabic', 'latin'],

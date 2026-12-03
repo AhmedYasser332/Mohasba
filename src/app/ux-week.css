@@ -426,6 +426,30 @@
   flex-shrink: 0;
 }
 
+.normal-day-badge {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: 5px;
+  border-radius: var(--r-cell);
+  background: var(--accent-live-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-live) 28%, var(--border-hairline));
+  color: var(--accent-live);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.overview-split .normal-day-badge {
+  font-size: 0.625rem;
+  padding-block: 0;
+  padding-inline: 4px;
+  line-height: 1.32;
+}
+
 .overview-split .period-select-btn {
   line-height: 1.55;
   padding-block: 3px;

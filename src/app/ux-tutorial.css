@@ -1,0 +1,257 @@
+/* Live Spotlight Onboarding Tutorial & Schema Sync Notice Styles
+ * Grounded in Al-Mizan Al-Ma'dani tokens (RTL logical CSS, Light & Dark parity, zero letter-spacing).
+ */
+
+/* Full-viewport spotlight overlay (sits above sticky chrome/toasts, below portal tooltips) */
+.tutorial-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 105;
+  pointer-events: auto;
+  overscroll-behavior: contain;
+}
+
+.tutorial-backdrop-svg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.tutorial-backdrop-fill {
+  fill: rgba(17, 22, 26, 0.54);
+  transition: opacity var(--t-fast);
+}
+
+[data-theme="dark"] .tutorial-backdrop-fill {
+  fill: rgba(0, 0, 0, 0.68);
+}
+
+.tutorial-spotlight-ring {
+  position: fixed;
+  z-index: 106;
+  pointer-events: none;
+  border-radius: var(--r-panel);
+  border: 2px solid var(--accent-live);
+  box-shadow: 0 0 0 3px var(--accent-live-soft);
+  transition:
+    top 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    left 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Tutorial Floating Card (Desktop) */
+.tutorial-card {
+  position: fixed;
+  z-index: 108;
+  width: min(380px, calc(100vw - 32px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 32px);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-overlay);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  letter-spacing: 0;
+  pointer-events: auto;
+  overflow-y: auto;
+  outline: none;
+}
+
+.tutorial-card.is-centered {
+  top: 50%;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+}
+
+.tutorial-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tutorial-step-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-block: 3px;
+  padding-inline: 8px;
+  border-radius: var(--r-cell);
+  background: var(--accent-live-soft);
+  color: var(--accent-live);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.tutorial-progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.tutorial-progress-fill {
+  height: 100%;
+  background: var(--accent-live);
+  border-radius: 9999px;
+  transition: width 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.tutorial-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tutorial-card-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink-primary);
+  letter-spacing: 0;
+}
+
+.tutorial-card-desc {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+  letter-spacing: 0;
+}
+
+.tutorial-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-start: 4px;
+  flex-wrap: wrap;
+}
+
+.tutorial-nav-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tutorial-btn {
+  min-height: 36px;
+  letter-spacing: 0;
+}
+
+.tutorial-skip-btn {
+  color: var(--ink-secondary);
+  background: transparent;
+  border-color: transparent;
+  padding-inline: 8px;
+}
+
+.tutorial-skip-btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-hairline);
+  color: var(--ink-primary);
+}
+
+/* Mobile Bottom-Docked Sheet (<= 768px, tested down to 360px) */
+@media (max-width: 768px) {
+  .tutorial-card,
+  .tutorial-card.is-centered {
+    top: auto;
+    left: auto;
+    right: auto;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    inset-inline: 12px;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 24px - env(safe-area-inset-bottom));
+    transform: none;
+    padding: 14px;
+    gap: 10px;
+  }
+
+  /* When spotlighted element sits at the bottom (e.g. mobile-nav), dock sheet at top */
+  .tutorial-card.is-top-sheet {
+    bottom: auto;
+    top: calc(12px + env(safe-area-inset-top));
+    max-height: calc(100dvh - 96px - env(safe-area-inset-top));
+  }
+
+  .tutorial-btn {
+    min-height: 44px;
+    padding-inline: 14px;
+    font-size: 0.875rem;
+  }
+
+  .tutorial-skip-btn {
+    min-height: 44px;
+    padding-inline: 10px;
+  }
+
+  .tutorial-card-title {
+    font-size: 0.9375rem;
+  }
+
+  .tutorial-card-desc {
+    font-size: 0.8125rem;
+    line-height: 1.6;
+  }
+
+  .shortcuts-dialog-foot .btn {
+    min-height: 44px;
+  }
+}
+
+/* Shortcuts dialog footer wrap safety on narrow screens */
+.shortcuts-dialog-foot {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.shortcuts-dialog-foot-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Schema Sync Rollback / Error Notice */
+.notice-bar-error {
+  background: var(--missed-fill);
+  border-color: var(--missed-border);
+  color: var(--missed-ink);
+}
+
+.notice-bar-error .notice-dismiss-btn {
+  color: var(--missed-ink);
+}
+
+@media (max-width: 768px) {
+  .notice-dismiss-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-spotlight-ring,
+  .tutorial-progress-fill,
+  .tutorial-backdrop-fill {
+    transition: none;
+  }
+}

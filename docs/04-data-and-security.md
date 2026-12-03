@@ -713,3 +713,19 @@ No `/api/agent/*` routes, no `agent_api_keys`, and no `ai_insights` table are cr
   - `reset_workspace_atomic(p_user_id)`
 - **Auth Routes & CLI:**
   - Added `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/change-password`; retired `POST /api/unlock` (`410 LEGACY_AUTH_RETIRED`); added `POST /api/sync` `expected_user_id` (`409 USER_MISMATCH`); added `scripts/set-user-password.mjs` (`npm run auth:set-password`).
+
+---
+
+## 6. Stage 10 Post-Gate Addendum — Migration `0007_stage10_power_ux.sql` (`2026-12-03`)
+
+- **New `public.app_settings` Columns:**
+  - `show_normal_day_badge BOOLEAN NOT NULL DEFAULT true`
+  - `exclude_multi_bound_from_bulk_done BOOLEAN NOT NULL DEFAULT false`
+  - `ntfy_multi_bound_last_only BOOLEAN NOT NULL DEFAULT false`
+  - `tutorial_completed_at TIMESTAMPTZ NULL DEFAULT NULL` (normalized to ISO-8601 UTC; validated via `z.string().datetime({ offset: true })` for Postgres `+00:00` compatibility on JSON import/export)
+- **New `public.actions` Columns:**
+  - `bound_time_period_ids UUID[] NOT NULL DEFAULT '{}'::uuid[]` (backfilled from legacy `bound_time_period_id`; `bound_time_period_id` stays synced to `bound_time_period_ids[1]` for backward compatibility)
+  - `disabled_days_schedule JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(disabled_days_schedule) = 'array')` storing sorted `{ effective_from, disabled_days }` entries so weekday disabling never retroactively corrupts historical logs
+- **Updated `service_role`-Only RPCs:**
+  - `upsert_import_entities_atomic`: preserves & syncs `bound_time_period_ids`, `bound_time_period_id`, and `disabled_days_schedule` with backward-compatible fallback for legacy v1 JSON exports.
+  - `delete_period_atomic`: includes `bound_time_period_ids` references in `bound_action_count` and cleans deleted period IDs via `array_remove(bound_time_period_ids, p_period_id)` while re-syncing `bound_time_period_id`.

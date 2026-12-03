@@ -1,4 +1,5 @@
 import {
+  getActionBoundPeriodIds,
   isActionActiveOnDate,
   isPeriodActiveOnDate,
   resolveCellAvailability,
@@ -65,6 +66,15 @@ export function getDailyGroupWrapUpSummary(params: {
   const { actions, periods, logs, dateIso } = params;
   const logsByKey = toLogsMap(logs);
 
+  const activeTimePeriodIdSet = new Set(
+    periods
+      .filter(
+        (period) =>
+          period.side === 'TIME_BOUND' && isPeriodActiveOnDate(period, dateIso),
+      )
+      .map((period) => period.id),
+  );
+
   const activeDailyPeriods = periods
     .filter(
       (period) =>
@@ -108,7 +118,9 @@ export function getDailyGroupWrapUpSummary(params: {
       }
 
       const isLogged = log?.status != null;
-      const isBoundToTimePeriod = action.bound_time_period_id !== null;
+      const isBoundToTimePeriod = getActionBoundPeriodIds(action).some((pid) =>
+        activeTimePeriodIdSet.has(pid),
+      );
 
       items.push({
         action,

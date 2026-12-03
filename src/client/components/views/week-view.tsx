@@ -21,6 +21,7 @@ import {
   planDeferToQadaa,
   planNormalDay,
   resolveActiveTargetVersion,
+  resolveDisabledDaysForDate,
   resolveEffectiveShortcuts,
   resolvePeriodWindowsForDay,
   type Action,
@@ -729,6 +730,7 @@ export function WeekView({
   }, [oneGlanceMode, onSetOneGlanceMode, settings]);
 
   const effectiveAnchor = weekAnchorDate ?? todayIslamicDate;
+  const showNormalDayBadge = settings?.show_normal_day_badge !== false;
 
   const weekDates = useMemo(() => {
     if (!settings || !effectiveAnchor) return [];
@@ -1567,7 +1569,7 @@ export function WeekView({
       display: CellDisplayInfo,
       target: ClipboardCellSnapshot,
     ): CellMutationInput => {
-      const isDefaultOff = action.default_disabled_days.includes(
+      const isDefaultOff = resolveDisabledDaysForDate(action, logDate).includes(
         getIsoDayOfWeek(logDate),
       );
       let availabilityOverride: AvailabilityOverride | null = null;
@@ -2940,7 +2942,7 @@ export function WeekView({
       quickEditAction !== null ||
       quickEditPeriod !== null ||
       normalDialogOpen ||
-      document.querySelector('dialog[open]') !== null ||
+      document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !== null ||
       isEditableTarget(e.target) ||
       isEditableTarget(document.activeElement)
     ) {
@@ -4446,6 +4448,16 @@ export function WeekView({
                               {tv.target_label}
                             </span>
                           )}
+                          {showNormalDayBadge &&
+                            action.include_in_normal_day_preset && (
+                              <span
+                                className="normal-day-badge"
+                                data-testid={`normal-day-badge-${action.id}`}
+                                title="مشمول في زر يوم اعتيادي"
+                              >
+                                اعتيادي
+                              </span>
+                            )}
                         </button>
                       </Tooltip>
                     )}
@@ -5073,6 +5085,16 @@ export function WeekView({
                                     {tv.target_label}
                                   </span>
                                 )}
+                                {showNormalDayBadge &&
+                                  action.include_in_normal_day_preset && (
+                                    <span
+                                      className="normal-day-badge"
+                                      data-testid={`normal-day-badge-${action.id}`}
+                                      title="مشمول في زر يوم اعتيادي"
+                                    >
+                                      اعتيادي
+                                    </span>
+                                  )}
                               </button>
                             </Tooltip>
                           )}
@@ -5113,7 +5135,7 @@ export function WeekView({
 
   return (
     <>
-      <div className="matrix-toolbar">
+      <div className="matrix-toolbar" data-tour="week-toolbar">
         <div className="matrix-toolbar-group">
           <button
             type="button"
@@ -5197,6 +5219,7 @@ export function WeekView({
                 type="button"
                 role="tab"
                 className="seg-tab"
+                data-tour="week-one-glance-btn"
                 aria-selected={oneGlanceMode}
                 onClick={() => onSetOneGlanceMode(true)}
               >
@@ -5242,6 +5265,7 @@ export function WeekView({
                 type="button"
                 className="btn"
                 data-testid="btn-normal-day"
+                data-tour="week-normal-day-btn"
                 aria-busy={bulkBusy}
                 disabled={bulkBusy}
                 onClick={() => setNormalDialogOpen(true)}
@@ -6119,6 +6143,15 @@ export function WeekView({
                             </span>
                           )}
                           <div className="m-whoop-head-end">
+                            {showNormalDayBadge &&
+                              action.include_in_normal_day_preset && (
+                                <span
+                                  className="normal-day-badge"
+                                  title="مشمول في زر يوم اعتيادي"
+                                >
+                                  اعتيادي
+                                </span>
+                              )}
                             <span className="panel-meta nums">
                               {computeWeekRate(action)}
                             </span>

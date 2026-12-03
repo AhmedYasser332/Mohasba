@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -260,6 +261,32 @@ export function SettingsView({
     };
   }, [setActiveSection]);
 
+  const navGroupsRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const scrollActiveIntoView = (behavior: ScrollBehavior) => {
+      if (window.innerWidth >= 900) return;
+      const container = navGroupsRef.current;
+      if (!container) return;
+      const activeBtn = container.querySelector<HTMLElement>(
+        '.settings-nav-item[aria-current="page"]',
+      );
+      activeBtn?.scrollIntoView({
+        inline: 'center',
+        block: 'nearest',
+        behavior,
+      });
+    };
+    scrollActiveIntoView('smooth');
+    const mq = window.matchMedia('(max-width: 899px)');
+    const onChange = (ev: MediaQueryListEvent) => {
+      if (ev.matches) scrollActiveIntoView('instant');
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [activeSection]);
+
   const activePeriodsCount = useMemo(
     () => periods.filter((p) => p.archived_at === null).length,
     [periods],
@@ -481,7 +508,11 @@ export function SettingsView({
             )}
           </div>
 
-          <nav className="settings-nav-groups" aria-label="قائمة الإعدادات">
+          <nav
+            ref={navGroupsRef}
+            className="settings-nav-groups"
+            aria-label="قائمة الإعدادات"
+          >
             {filteredSections.length === 0 ? (
               <div className="settings-rail-empty">
                 <span>لا توجد أقسام مطابقة للبحث.</span>
@@ -500,35 +531,46 @@ export function SettingsView({
                 );
                 if (items.length === 0) return null;
                 return (
-                  <div key={group.id} className="settings-nav-group">
-                    <span className="settings-nav-group-label">
+                  <div
+                    key={group.id}
+                    className="settings-nav-group"
+                    data-testid={`settings-nav-group-${group.id}`}
+                    role="group"
+                    aria-labelledby={`settings-nav-group-label-${group.id}`}
+                  >
+                    <span
+                      id={`settings-nav-group-label-${group.id}`}
+                      className="settings-nav-group-label"
+                    >
                       {group.label}
                     </span>
-                    {items.map((sec) => {
-                      const isActive = activeSection === sec.key;
-                      return (
-                        <button
-                          key={sec.key}
-                          type="button"
-                          className="settings-nav-item"
-                          data-testid={`settings-nav-${sec.key}`}
-                          aria-current={isActive ? 'page' : undefined}
-                          onClick={() => setActiveSection(sec.key)}
-                        >
-                          <span className="settings-nav-item-lead">
-                            <span className="settings-nav-item-icon">
-                              {sec.icon}
+                    <div className="settings-nav-group-card">
+                      {items.map((sec) => {
+                        const isActive = activeSection === sec.key;
+                        return (
+                          <button
+                            key={sec.key}
+                            type="button"
+                            className="settings-nav-item"
+                            data-testid={`settings-nav-${sec.key}`}
+                            aria-current={isActive ? 'page' : undefined}
+                            onClick={() => setActiveSection(sec.key)}
+                          >
+                            <span className="settings-nav-item-lead">
+                              <span className="settings-nav-item-icon">
+                                {sec.icon}
+                              </span>
+                              <span className="settings-nav-item-label">
+                                {sec.navLabel}
+                              </span>
                             </span>
-                            <span className="settings-nav-item-label">
-                              {sec.navLabel}
+                            <span className="settings-nav-meta">
+                              {renderNavMeta(sec.key)}
                             </span>
-                          </span>
-                          <span className="settings-nav-meta">
-                            {renderNavMeta(sec.key)}
-                          </span>
-                        </button>
-                      );
-                    })}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 );
               })

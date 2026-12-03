@@ -12,6 +12,7 @@ import {
   type AvailabilityOverride,
   type CellStatus,
   type DailyLog,
+  type DisabledDaysScheduleEntry,
   type EffectiveCellState,
   type Period,
 } from './types';
@@ -87,8 +88,246 @@ export function isPeriodArchivedOnDate(
   return period.archived_at !== null && logDate > period.archived_at;
 }
 
+export function getActionBoundPeriodIds(
+  action: Pick<Action, 'bound_time_period_id' | 'bound_time_period_ids'>,
+): string[] {
+  const raw =
+    Array.isArray(action.bound_time_period_ids) &&
+    action.bound_time_period_ids.length > 0
+      ? action.bound_time_period_ids
+      : action.bound_time_period_id
+        ? [action.bound_time_period_id]
+        : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of raw) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+export function normalizeDisabledDaysList(days: readonly number[]): number[] {
+  return Array.from(
+    new Set(
+      days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6),
+    ),
+  ).sort((a, b) => a - b);
+}
+
+/**
+ * Resolves the effective disabled weekdays for `action` on `logDate`.
+ * - If `disabled_days_schedule` is empty/absent, falls back to `default_disabled_days`.
+ * - Otherwise picks the latest schedule entry whose `effective_from <= logDate`.
+ * - Dates strictly earlier than every schedule entry return `[]` (no retroactive disabling).
+ */
+export function resolveDisabledDaysForDate(
+  action: Pick<Action, 'default_disabled_days' | 'disabled_days_schedule'>,
+  logDate: string,
+): number[] {
+  const schedule = action.disabled_days_schedule;
+  if (!schedule || schedule.length === 0) {
+    return action.default_disabled_days;
+  }
+
+  let best: DisabledDaysScheduleEntry | null = null;
+  for (const entry of schedule) {
+    if (entry.effective_from <= logDate) {
+      if (!best || entry.effective_from > best.effective_from) {
+        best = entry;
+      }
+    }
+  }
+  return best ? best.disabled_days : [];
+}
+
+/**
+ * Computes the next `default_disabled_days` and `disabled_days_schedule` when a user edits
+ * an action's default disabled days with an optional effective start date.
+ */
+export function applyDisabledDaysScheduleUpdate(params: {
+  currentDefaultDisabledDays: readonly number[];
+  currentSchedule?: readonly DisabledDaysScheduleEntry[];
+  nextDisabledDays: readonly number[];
+  effectiveFrom: string;
+  applyFromStart?: boolean;
+}): {
+  default_disabled_days: number[];
+  disabled_days_schedule: DisabledDaysScheduleEntry[];
+} {
+  const nextDays = normalizeDisabledDaysList(params.nextDisabledDays);
+  if (params.applyFromStart) {
+    return {
+      default_disabled_days: nextDays,
+      disabled_days_schedule: [],
+    };
+  }
+
+  const byDate = new Map<string, number[]>();
+  const existingSchedule = params.currentSchedule ?? [];
+  if (existingSchedule.length > 0) {
+    for (const entry of existingSchedule) {
+      byDate.set(
+        entry.effective_from,
+        normalizeDisabledDaysList(entry.disabled_days),
+      );
+    }
+  } else {
+    const legacyDays = normalizeDisabledDaysList(
+      params.currentDefaultDisabledDays,
+    );
+    if (legacyDays.length > 0 && params.effectiveFrom > '1970-01-01') {
+      byDate.set('1970-01-01', legacyDays);
+    }
+  }
+
+  byDate.set(params.effectiveFrom, nextDays);
+
+  const sortedSchedule: DisabledDaysScheduleEntry[] = Array.from(
+    byDate.entries(),
+  )
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([effective_from, disabled_days]) => ({
+      effective_from,
+      disabled_days,
+    }));
+
+  const latest = sortedSchedule[sortedSchedule.length - 1];
+  return {
+    default_disabled_days: latest ? latest.disabled_days : nextDays,
+    disabled_days_schedule: sortedSchedule,
+  };
+}
+
+/**
+ * Resolves the single active TIME_BOUND period where a DAILY_GROUP action with one or more
+ * bound periods should be displayed on `dateIso` (zero duplication across periods).
+ */
+export function resolveActionEffectiveBoundPeriodId(params: {
+  action: Pick<Action, 'period_id' | 'bound_time_period_id' | 'bound_time_period_ids'>;
+  activeTimePeriods: readonly Period[];
+  windowLookup?: ReadonlyMap<string, ResolvedPeriodWindow>;
+  liveOpenPeriodIds?: ReadonlySet<string>;
+  log?: Pick<DailyLog, 'status' | 'client_updated_at'> | null;
+  isToday: boolean;
+  isPastDay: boolean;
+  nowMs: number;
+}): string | null {
+  const {
+    action,
+    activeTimePeriods,
+    windowLookup,
+    liveOpenPeriodIds,
+    log,
+    isToday,
+    isPastDay,
+    nowMs,
+  } = params;
+
+  const rawBoundIds = getActionBoundPeriodIds(action);
+  if (rawBoundIds.length === 0) return null;
+
+  const boundSet = new Set(rawBoundIds);
+  const orderedBoundIds = activeTimePeriods
+    .filter((p) => p.side === 'TIME_BOUND' && boundSet.has(p.id))
+    .sort((a, b) => a.sort_order - b.sort_order)
+    .map((p) => p.id);
+
+  if (orderedBoundIds.length === 0) return null;
+  if (orderedBoundIds.length === 1) return orderedBoundIds[0]!;
+
+  const pickLatestEndBoundId = (): string => {
+    let bestId = orderedBoundIds[orderedBoundIds.length - 1]!;
+    if (!windowLookup) return bestId;
+    let latestEnd = -Infinity;
+    for (const pid of orderedBoundIds) {
+      const w = windowLookup.get(pid);
+      if (w && w.endInstant >= latestEnd) {
+        latestEnd = w.endInstant;
+        bestId = pid;
+      }
+    }
+    return bestId;
+  };
+
+  const pickLatestStartedBy = (refMs: number): string | null => {
+    if (!windowLookup) return null;
+    let bestId: string | null = null;
+    let latestStart = -Infinity;
+    for (const pid of orderedBoundIds) {
+      const w = windowLookup.get(pid);
+      if (w && w.startInstant <= refMs && w.startInstant >= latestStart) {
+        latestStart = w.startInstant;
+        bestId = pid;
+      }
+    }
+    return bestId;
+  };
+
+  const isLogged = log?.status != null;
+  if (isLogged) {
+    const loggedAtMs = log?.client_updated_at
+      ? Date.parse(log.client_updated_at)
+      : Number.NaN;
+    if (Number.isFinite(loggedAtMs) && windowLookup) {
+      for (const pid of orderedBoundIds) {
+        const w = windowLookup.get(pid);
+        if (w && loggedAtMs >= w.startInstant && loggedAtMs < w.endInstant) {
+          return pid;
+        }
+      }
+      // Logged outside all bound windows: anchor to the latest bound period started by loggedAtMs
+      // (never nowMs) so an already-logged item never teleports forward when later periods open.
+      const lastStartedAtLog = pickLatestStartedBy(loggedAtMs);
+      if (lastStartedAtLog) return lastStartedAtLog;
+      return orderedBoundIds[0]!;
+    }
+    if (isToday) {
+      if (liveOpenPeriodIds) {
+        const openMatch = orderedBoundIds.find((pid) =>
+          liveOpenPeriodIds.has(pid),
+        );
+        if (openMatch) return openMatch;
+      }
+      return orderedBoundIds[0]!;
+    }
+    return pickLatestEndBoundId();
+  }
+
+  if (isToday) {
+    if (liveOpenPeriodIds) {
+      const openMatch = orderedBoundIds.find((pid) =>
+        liveOpenPeriodIds.has(pid),
+      );
+      if (openMatch) return openMatch;
+    }
+    if (windowLookup) {
+      const openByTime = orderedBoundIds.find((pid) => {
+        const w = windowLookup.get(pid);
+        return Boolean(w && nowMs >= w.startInstant && nowMs < w.endInstant);
+      });
+      if (openByTime) return openByTime;
+
+      const lastPassed = pickLatestStartedBy(nowMs);
+      if (lastPassed) return lastPassed;
+    }
+    return orderedBoundIds[0]!;
+  }
+
+  if (isPastDay) {
+    return pickLatestEndBoundId();
+  }
+
+  return orderedBoundIds[0]!;
+}
+
 export function resolveCellAvailability(
-  action: Pick<Action, 'active_from' | 'archived_at' | 'default_disabled_days'>,
+  action: Pick<
+    Action,
+    'active_from' | 'archived_at' | 'default_disabled_days' | 'disabled_days_schedule'
+  >,
   log: Pick<DailyLog, 'availability_override'> | null | undefined,
   logDate: string,
 ): CellAvailability {
@@ -104,14 +343,18 @@ export function resolveCellAvailability(
   }
 
   const weekday = getIsoDayOfWeek(logDate);
-  if (action.default_disabled_days.includes(weekday)) {
+  const effectiveDisabledDays = resolveDisabledDaysForDate(action, logDate);
+  if (effectiveDisabledDays.includes(weekday)) {
     return { isActive: true, isEnabled: false, reason: 'default_disabled' };
   }
   return { isActive: true, isEnabled: true, reason: 'default_enabled' };
 }
 
 export function getEffectiveCellState(
-  action: Pick<Action, 'active_from' | 'archived_at' | 'default_disabled_days'>,
+  action: Pick<
+    Action,
+    'active_from' | 'archived_at' | 'default_disabled_days' | 'disabled_days_schedule'
+  >,
   log: Pick<DailyLog, 'availability_override' | 'status'> | null | undefined,
   logDate: string,
   isExpired: boolean,
@@ -126,7 +369,10 @@ export function getEffectiveCellState(
 export function canonicalizeLogMutation(
   action: Pick<
     Action,
-    'supports_percentage' | 'is_qadaa_eligible' | 'default_disabled_days'
+    | 'supports_percentage'
+    | 'is_qadaa_eligible'
+    | 'default_disabled_days'
+    | 'disabled_days_schedule'
   >,
   input: {
     availability_override: AvailabilityOverride | null;
@@ -153,7 +399,7 @@ export function canonicalizeLogMutation(
     logDate &&
     availabilityOverride === null &&
     input.status !== null &&
-    action.default_disabled_days.includes(getIsoDayOfWeek(logDate))
+    resolveDisabledDaysForDate(action, logDate).includes(getIsoDayOfWeek(logDate))
   ) {
     availabilityOverride = 'ENABLED';
   }
@@ -260,7 +506,7 @@ export function buildWindowLookupForDate(
 }
 
 export function getGoverningWindowForAction(
-  action: Pick<Action, 'period_id' | 'bound_time_period_id'>,
+  action: Pick<Action, 'period_id' | 'bound_time_period_id' | 'bound_time_period_ids'>,
   logDate: string,
   periodsById: ReadonlyMap<string, Period>,
   periods: readonly Period[],
@@ -269,17 +515,6 @@ export function getGoverningWindowForAction(
   cache?: WindowLookupCache,
 ): ResolvedPeriodWindow | null {
   const mainPeriod = periodsById.get(action.period_id);
-  let targetPeriodId: string | null = null;
-  if (mainPeriod?.side === 'TIME_BOUND') {
-    targetPeriodId = mainPeriod.id;
-  } else if (action.bound_time_period_id) {
-    const bound = periodsById.get(action.bound_time_period_id);
-    if (bound?.side === 'TIME_BOUND') {
-      targetPeriodId = bound.id;
-    }
-  }
-  if (!targetPeriodId) return null;
-
   const dateWindows = buildWindowLookupForDate(
     logDate,
     periods,
@@ -287,11 +522,35 @@ export function getGoverningWindowForAction(
     now,
     cache,
   );
-  return dateWindows.get(targetPeriodId) ?? null;
+
+  if (mainPeriod?.side === 'TIME_BOUND') {
+    return dateWindows.get(mainPeriod.id) ?? null;
+  }
+
+  const boundIds = getActionBoundPeriodIds(action);
+  if (boundIds.length === 0) return null;
+
+  let latestWindow: ResolvedPeriodWindow | null = null;
+  for (const pid of boundIds) {
+    const bound = periodsById.get(pid);
+    if (
+      !bound ||
+      bound.side !== 'TIME_BOUND' ||
+      isPeriodArchivedOnDate(bound, logDate)
+    ) {
+      continue;
+    }
+    const w = dateWindows.get(bound.id);
+    if (!w) continue;
+    if (!latestWindow || w.endInstant > latestWindow.endInstant) {
+      latestWindow = w;
+    }
+  }
+  return latestWindow;
 }
 
 export function isActionCellExpired(
-  action: Pick<Action, 'period_id' | 'bound_time_period_id'>,
+  action: Pick<Action, 'period_id' | 'bound_time_period_id' | 'bound_time_period_ids'>,
   logDate: string,
   periodsById: ReadonlyMap<string, Period>,
   periods: readonly Period[],
@@ -388,10 +647,12 @@ export function planMosqueDone(params: {
 }
 
 /**
- * Bulk Planner 2: `تم الفترة بالكامل`
- * Marks all remaining `EMPTY` enabled Right-side (`TIME_BOUND`) items in `periodId` as `DONE`
- * (including 100% for Right-side percentage items and `ملئ جدول المحاسبة` if in that period).
- * Never touches Left-side items (`bound_time_period_id`) and never overwrites non-null/DISABLED cells.
+ * Bulk Planner 2: `تم الفترة / المجموعة بالكامل`
+ * - For `TIME_BOUND` periods: marks all remaining `EMPTY` enabled Right-side items in `periodId` as `DONE`,
+ *   and optionally includes bound `DAILY_GROUP` items currently assigned to `periodId` (respecting
+ *   `excludeMultiBoundFromBulkDone` for multi-bound items before their final bound period).
+ * - For `DAILY_GROUP` periods: marks all remaining `EMPTY` enabled non-percentage items in `periodId` as `DONE`.
+ * Never overwrites non-null/DISABLED cells.
  */
 export function planPeriodDone(params: {
   periodId: string;
@@ -399,28 +660,98 @@ export function planPeriodDone(params: {
   actions: readonly Action[];
   periods?: readonly Period[];
   logsByKey: ReadonlyMap<string, DailyLog>;
+  includeBoundActions?: boolean;
+  effectiveBoundPeriodByActionId?: ReadonlyMap<string, string | null>;
+  excludeMultiBoundFromBulkDone?: boolean;
+  windowLookup?: ReadonlyMap<string, ResolvedPeriodWindow>;
 }): PlannedCellMutation[] {
-  const { periodId, logDate, actions, periods, logsByKey } = params;
+  const {
+    periodId,
+    logDate,
+    actions,
+    periods,
+    logsByKey,
+    includeBoundActions = false,
+    effectiveBoundPeriodByActionId,
+    excludeMultiBoundFromBulkDone = false,
+    windowLookup,
+  } = params;
   const periodsById = periods
     ? new Map(periods.map((p) => [p.id, p]))
     : undefined;
 
+  const targetPeriod = periodsById?.get(periodId);
   if (periodsById) {
-    const period = periodsById.get(periodId);
-    if (
-      !period ||
-      period.side !== 'TIME_BOUND' ||
-      isPeriodArchivedOnDate(period, logDate)
-    ) {
+    if (!targetPeriod || isPeriodArchivedOnDate(targetPeriod, logDate)) {
       return [];
     }
   }
+
+  const isDailyGroup = targetPeriod?.side === 'DAILY_GROUP';
+  const sortedActiveTimePeriodIds = periods
+    ? periods
+        .filter(
+          (p) => p.side === 'TIME_BOUND' && !isPeriodArchivedOnDate(p, logDate),
+        )
+        .sort((a, b) => a.sort_order - b.sort_order)
+        .map((p) => p.id)
+    : [];
 
   const planned: PlannedCellMutation[] = [];
   const sorted = [...actions].sort((a, b) => a.sort_order - b.sort_order);
 
   for (const action of sorted) {
-    if (action.period_id !== periodId) continue;
+    if (isDailyGroup) {
+      if (action.period_id !== periodId) continue;
+      if (action.supports_percentage) continue;
+    } else {
+      const isDirect = action.period_id === periodId;
+      let isEligibleBound = false;
+
+      if (!isDirect && includeBoundActions) {
+        const boundIds = getActionBoundPeriodIds(action).filter((id) => {
+          if (!periodsById) return true;
+          const p = periodsById.get(id);
+          return Boolean(
+            p && p.side === 'TIME_BOUND' && !isPeriodArchivedOnDate(p, logDate),
+          );
+        });
+        if (boundIds.length > 0 && !action.supports_percentage) {
+          const effectiveBoundId = effectiveBoundPeriodByActionId
+            ? effectiveBoundPeriodByActionId.get(action.id)
+            : boundIds.includes(periodId)
+              ? periodId
+              : null;
+
+          if (effectiveBoundId === periodId) {
+            if (excludeMultiBoundFromBulkDone && boundIds.length >= 2) {
+              const orderedBounds =
+                sortedActiveTimePeriodIds.length > 0
+                  ? sortedActiveTimePeriodIds.filter((id) =>
+                      boundIds.includes(id),
+                    )
+                  : boundIds;
+              let lastBoundId = orderedBounds[orderedBounds.length - 1];
+              if (windowLookup) {
+                let latestEnd = -Infinity;
+                for (const bid of orderedBounds) {
+                  const win = windowLookup.get(bid);
+                  if (win && win.endInstant >= latestEnd) {
+                    latestEnd = win.endInstant;
+                    lastBoundId = bid;
+                  }
+                }
+              }
+              isEligibleBound = periodId === lastBoundId;
+            } else {
+              isEligibleBound = true;
+            }
+          }
+        }
+      }
+
+      if (!isDirect && !isEligibleBound) continue;
+    }
 
     const log = logsByKey.get(makeCellKey(action.id, logDate));
     if (!isEmptyEnabledCell(action, log, logDate, periodsById)) continue;

@@ -124,8 +124,6 @@ export function GeneralPreferencesSection() {
     CELEBRATIONS_STORAGE_KEY,
     true,
   );
-  const [busy, setBusy] = useState(false);
-  const [pendingCatchup, setPendingCatchup] = useState<boolean | null>(null);
   const [feedback, setFeedback] = useState<{
     text: string;
     isError: boolean;
@@ -144,32 +142,28 @@ export function GeneralPreferencesSection() {
     crosshairPrefs.coverPeriodColumn ===
       DEFAULT_CROSSHAIR_PREFS.coverPeriodColumn;
 
-  const commitPatch = async (
+  const commitPatch = (
     patch: Partial<{
       default_home_view: DefaultHomeView;
       default_week_mode: DefaultWeekMode;
       enter_key_mode: EnterKeyMode;
       show_catchup_banner: boolean;
+      show_normal_day_badge: boolean;
+      exclude_multi_bound_from_bulk_done: boolean;
+      ntfy_multi_bound_last_only: boolean;
     }>,
     successText: string,
   ) => {
-    if (!isOnline || busy) return;
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const res = await updateSettings(patch);
-      if (res.ok) {
-        setFeedback({ text: successText, isError: false });
-      } else {
+    if (!isOnline) return;
+    setFeedback({ text: successText, isError: false });
+    void updateSettings(patch).then((res) => {
+      if (!res.ok) {
         setFeedback({
           text: res.errorMessage ?? 'تعذر حفظ التفضيلات.',
           isError: true,
         });
       }
-    } finally {
-      setPendingCatchup(null);
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -228,10 +222,10 @@ export function GeneralPreferencesSection() {
                         aria-checked={checked}
                         className="pref-seg-btn"
                         data-testid={`pref-home-view-${opt.value}`}
-                        disabled={!isOnline || busy}
+                        disabled={!isOnline}
                         onClick={() => {
                           if (!checked) {
-                            void commitPatch(
+                            commitPatch(
                               { default_home_view: opt.value },
                               `تم تعيين «${opt.label}» شاشة افتراضية عند الفتح.`,
                             );
@@ -281,10 +275,10 @@ export function GeneralPreferencesSection() {
                         aria-checked={checked}
                         className="pref-seg-btn"
                         data-testid={`pref-week-mode-${opt.value}`}
-                        disabled={!isOnline || busy}
+                        disabled={!isOnline}
                         onClick={() => {
                           if (!checked) {
-                            void commitPatch(
+                            commitPatch(
                               { default_week_mode: opt.value },
                               `تم تعيين «${opt.label}» وضعاً افتراضياً للجدول الأسبوعي.`,
                             );
@@ -332,10 +326,10 @@ export function GeneralPreferencesSection() {
                         aria-checked={checked}
                         className="pref-seg-btn"
                         data-testid={`pref-enter-key-mode-${opt.value}`}
-                        disabled={!isOnline || busy}
+                        disabled={!isOnline}
                         onClick={() => {
                           if (!checked) {
-                            void commitPatch(
+                            commitPatch(
                               { enter_key_mode: opt.value },
                               `تم تعيين سلوك مفتاح Enter إلى «${opt.label}».`,
                             );
@@ -386,12 +380,11 @@ export function GeneralPreferencesSection() {
                   type="checkbox"
                   className="settings-switch"
                   data-testid="pref-show-catchup-banner"
-                  checked={pendingCatchup ?? settings.show_catchup_banner}
-                  disabled={!isOnline || busy}
+                  checked={settings.show_catchup_banner}
+                  disabled={!isOnline}
                   onChange={(e) => {
                     const next = e.target.checked;
-                    setPendingCatchup(next);
-                    void commitPatch(
+                    commitPatch(
                       { show_catchup_banner: next },
                       next
                         ? 'تم تفعيل شريط استدراك الخانات غير المسجلة في شاشة الآن.'
@@ -424,6 +417,143 @@ export function GeneralPreferencesSection() {
                   data-testid="pref-celebrations-enabled"
                   checked={celebrationsEnabled}
                   onChange={(e) => setCelebrationsEnabled(e.target.checked)}
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Group 2b: Weekly Grid Badges & Multi-Bound Behavior */}
+      <section
+        className="settings-group"
+        aria-labelledby="group-week-multi-bound"
+      >
+        <div className="settings-group-header">
+          <div className="settings-group-heading">
+            <h3 id="group-week-multi-bound" className="settings-group-title">
+              الجدول الأسبوعي والأعمال متعددة الفترات
+            </h3>
+            <p className="settings-group-desc">
+              التحكم في شارة «يوم اعتيادي» وسلوك «تم الكل» والتنبيهات للأعمال المرتبطة بأكثر من فترة صلاة.
+            </p>
+          </div>
+        </div>
+
+        <div className="settings-group-body">
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <label
+                htmlFor="pref-show-normal-day-badge-input"
+                className="settings-row-title"
+              >
+                إظهار شارة «يوم اعتيادي» في الجدول الأسبوعي
+              </label>
+              <span className="settings-row-desc">
+                يعرض شارة صغيرة بجانب الأعمال المضمّنة في زر يوم اعتيادي داخل الجدول الأسبوعي
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <label className="settings-switch-wrap">
+                <input
+                  id="pref-show-normal-day-badge-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  data-testid="pref-show-normal-day-badge"
+                  checked={settings.show_normal_day_badge ?? true}
+                  disabled={!isOnline}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    commitPatch(
+                      { show_normal_day_badge: next },
+                      next
+                        ? 'تم تفعيل إظهار شارة «يوم اعتيادي» في الجدول الأسبوعي.'
+                        : 'تم إخفاء شارة «يوم اعتيادي» من الجدول الأسبوعي.',
+                    );
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <label
+                htmlFor="pref-exclude-multi-bound-bulk-done-input"
+                className="settings-row-title"
+              >
+                استثناء الأعمال متعددة الفترات من «تم الكل» قبل آخر فترة
+              </label>
+              <span className="settings-row-desc">
+                عند التفعيل، لا يعلّم زر تم الكل العمل المرتبط بأكثر من فترة صلاة إلا في آخر فترة مرتبطة به
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <label className="settings-switch-wrap">
+                <input
+                  id="pref-exclude-multi-bound-bulk-done-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  data-testid="pref-exclude-multi-bound-bulk-done"
+                  checked={settings.exclude_multi_bound_from_bulk_done ?? false}
+                  disabled={!isOnline}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    commitPatch(
+                      { exclude_multi_bound_from_bulk_done: next },
+                      next
+                        ? 'تم تفعيل استثناء الأعمال متعددة الفترات من «تم الكل» قبل آخر فترة.'
+                        : 'تم تعطيل الاستثناء؛ يشمل زر «تم الكل» الأعمال متعددة الفترات في كل فترة.',
+                    );
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <label
+                htmlFor="pref-ntfy-multi-bound-last-only-input"
+                className="settings-row-title"
+              >
+                قصر تنبيه ntfy للأعمال متعددة الفترات على آخر فترة فقط
+              </label>
+              <span className="settings-row-desc">
+                عند التفعيل، لا يُرسل تنبيه للعمل المرتبط بعدة فترات إلا قبل انتهاء آخر فترة مرتبطة به؛ الافتراضي التنبيه في كل فترة
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  window.dispatchEvent(
+                    new CustomEvent('mohasba:open-settings-section', {
+                      detail: 'ntfy',
+                    }),
+                  );
+                }}
+              >
+                إعدادات ntfy
+              </button>
+              <label className="settings-switch-wrap">
+                <input
+                  id="pref-ntfy-multi-bound-last-only-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  data-testid="pref-ntfy-multi-bound-last-only"
+                  checked={settings.ntfy_multi_bound_last_only ?? false}
+                  disabled={!isOnline}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    commitPatch(
+                      { ntfy_multi_bound_last_only: next },
+                      next
+                        ? 'تم قصر تنبيه ntfy للأعمال متعددة الفترات على آخر فترة فقط.'
+                        : 'تم تفعيل تنبيه ntfy للأعمال متعددة الفترات في كل فترة مرتبطة.',
+                    );
+                  }}
                 />
               </label>
             </div>
@@ -697,6 +827,47 @@ export function GeneralPreferencesSection() {
                   );
                 })}
               </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Group 4: Help & Interactive Tutorial */}
+      <section className="settings-group" aria-labelledby="group-help-tutorial">
+        <div className="settings-group-header">
+          <div className="settings-group-heading">
+            <h3 id="group-help-tutorial" className="settings-group-title">
+              المساعدة والجولة التعريفية
+            </h3>
+            <p className="settings-group-desc">
+              دليل تفاعلي سريع للتعرّف على شاشة «الآن» والجدول الأسبوعي والقضاء في أي وقت.
+            </p>
+          </div>
+        </div>
+
+        <div className="settings-group-body">
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-title">
+                إعادة عرض الجولة التعريفية التفاعلية
+              </span>
+              <span className="settings-row-desc">
+                تفتح الجولة التوجيهية من البداية لاستعراض المزايا الأساسية وطريقة التسجيل السريع.
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <button
+                type="button"
+                className="btn"
+                data-testid="replay-tutorial-btn"
+                onClick={() => {
+                  window.dispatchEvent(
+                    new CustomEvent('mohasba:start-tutorial'),
+                  );
+                }}
+              >
+                إعادة الجولة التعريفية
+              </button>
             </div>
           </div>
         </div>

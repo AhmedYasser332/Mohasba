@@ -51,6 +51,7 @@ import {
   IconX,
 } from './icons';
 import { OnboardingWizard } from './onboarding/onboarding-wizard';
+import { OnboardingTutorial } from './onboarding-tutorial';
 import { Tooltip } from './tooltip';
 import { AnalyticsView } from './views/analytics-view';
 import { NowView } from './views/now-view';
@@ -239,6 +240,8 @@ export function MohasbaAppShell() {
     outbox,
     lastSyncedAt,
     syncBadge,
+    schemaSyncNotice,
+    dismissSchemaSyncNotice,
     activeUndoToast,
     todayIslamicDate,
     openQadaaQueue,
@@ -463,6 +466,23 @@ export function MohasbaAppShell() {
     [updateUrlState],
   );
 
+  const handleTourNavigate = useCallback(
+    (view: AppView) => {
+      setShellMessage(null);
+      setSignedOutNotice(false);
+      updateUrlState(
+        {
+          view,
+          period: null,
+          date: null,
+          tab: null,
+        },
+        'replace',
+      );
+    },
+    [updateUrlState],
+  );
+
   useEffect(() => {
     if (!shellMessage || !shellMessageAutoClear) return;
     const timer = setTimeout(() => {
@@ -562,7 +582,7 @@ export function MohasbaAppShell() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       if (isEditableElement(e.target)) return;
-      if (document.querySelector('dialog[open]') !== null) return;
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !== null) return;
 
       if (matchesShortcutEvent(e, effectiveShortcuts.toggle_sidebar)) {
         e.preventDefault();
@@ -942,7 +962,7 @@ export function MohasbaAppShell() {
             </Tooltip>
           </div>
 
-          <nav className="rail-nav">
+          <nav className="rail-nav" data-tour="nav-main">
             {NAV_ITEMS.map((item) => {
               const isCurrent = effectiveUrlState.view === item.id;
               const shortcutDef = getShortcutDefinition(item.shortcutId);
@@ -1296,6 +1316,29 @@ export function MohasbaAppShell() {
             </div>
           )}
 
+          {schemaSyncNotice && (
+            <div
+              className={`notice-bar ${schemaSyncNotice.isError ? 'notice-bar-error' : ''}`}
+              data-testid="schema-sync-notice"
+              role={schemaSyncNotice.isError ? 'alert' : 'status'}
+            >
+              <span>{schemaSyncNotice.text}</span>
+              <Tooltip
+                content="إغلاق التنبيه"
+                description="إخفاء إشعار المزامنة"
+              >
+                <button
+                  type="button"
+                  className="btn btn-icon notice-dismiss-btn"
+                  aria-label="إغلاق التنبيه"
+                  onClick={dismissSchemaSyncNotice}
+                >
+                  <IconX size="sm" />
+                </button>
+              </Tooltip>
+            </div>
+          )}
+
           {shellMessage && (
             <div
               className="notice-bar"
@@ -1491,7 +1534,7 @@ export function MohasbaAppShell() {
 
       {/* Mobile Bottom Navigation Bar (< 1024px, hidden while locked/onboarding) */}
       {showWorkspaceViews && (
-        <nav className="mobile-nav" aria-label="التنقل السفلي">
+        <nav className="mobile-nav" data-tour="mobile-nav" aria-label="التنقل السفلي">
           {NAV_ITEMS.map((item) => {
             const isCurrent = effectiveUrlState.view === item.id;
             return (
@@ -1515,6 +1558,12 @@ export function MohasbaAppShell() {
 
       {/* Subtle Architectural Completion Milestones Layer */}
       <CelebrationLayer />
+
+      {/* Live Spotlight Onboarding Tutorial */}
+      <OnboardingTutorial
+        activeView={effectiveUrlState.view}
+        onNavigateView={handleTourNavigate}
+      />
 
       {/* Live 5-Second Undo Toast */}
       {activeUndoToast && (
@@ -1678,37 +1727,50 @@ export function MohasbaAppShell() {
             </div>
           </div>
         </div>
-        <div className="dialog-foot">
+        <div className="dialog-foot shortcuts-dialog-foot">
           <button
             type="button"
             className="btn"
+            data-testid="shortcuts-replay-tutorial-btn"
             onClick={() => {
               setShortcutsHelpOpen(false);
-              try {
-                window.localStorage.setItem(
-                  'mohasba.ui.settings-active-section',
-                  'shortcuts',
-                );
-              } catch {
-                // ignore storage errors
-              }
-              handleNavigate('settings');
-              window.dispatchEvent(
-                new CustomEvent('mohasba:open-settings-section', {
-                  detail: 'shortcuts',
-                }),
-              );
+              window.dispatchEvent(new CustomEvent('mohasba:start-tutorial'));
             }}
           >
-            تخصيص الاختصارات
+            إعادة الجولة التعريفية
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setShortcutsHelpOpen(false)}
-          >
-            إغلاق
-          </button>
+          <div className="shortcuts-dialog-foot-end">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setShortcutsHelpOpen(false);
+                try {
+                  window.localStorage.setItem(
+                    'mohasba.ui.settings-active-section',
+                    'shortcuts',
+                  );
+                } catch {
+                  // ignore storage errors
+                }
+                handleNavigate('settings');
+                window.dispatchEvent(
+                  new CustomEvent('mohasba:open-settings-section', {
+                    detail: 'shortcuts',
+                  }),
+                );
+              }}
+            >
+              تخصيص الاختصارات
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setShortcutsHelpOpen(false)}
+            >
+              إغلاق
+            </button>
+          </div>
         </div>
       </AppDialog>
     </div>

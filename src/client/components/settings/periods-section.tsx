@@ -16,10 +16,10 @@ import { AppDialog } from '../app-dialog';
 import {
   IconArchive,
   IconCross,
-  IconEdit,
   IconGripVertical,
   IconPlus,
   IconRefresh,
+  IconSettings,
   IconTrash,
 } from '../icons';
 import { Tooltip } from '../tooltip';
@@ -102,8 +102,8 @@ export function PeriodsSection() {
     [periods],
   );
 
-  const handleDndReorder = async (payload: PointerDndReorderPayload) => {
-    if (!isOnline || busy) return;
+  const handleDndReorder = (payload: PointerDndReorderPayload) => {
+    if (!isOnline) return;
     const side = payload.toGroupId as PeriodSide;
     const baseOrder = side === 'TIME_BOUND' ? 1 : 101;
     const archivedTailIds = showArchived
@@ -121,19 +121,15 @@ export function PeriodsSection() {
 
     if (items.length === 0) return;
 
-    setBusy(true);
     setFeedback(null);
-    try {
-      const res = await reorderSchema({ target: 'periods', items });
+    void reorderSchema({ target: 'periods', items }).then((res) => {
       if (!res.ok) {
         setFeedback({
           text: res.errorMessage ?? 'تعذر إعادة ترتيب الفترات.',
           isError: true,
         });
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const {
@@ -182,56 +178,68 @@ export function PeriodsSection() {
 
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOnline || busy || !form.title.trim()) return;
+    if (!isOnline || !form.title.trim()) return;
+
+    const isTimeBound = form.side === 'TIME_BOUND';
+    const payloadBase = {
+      title: form.title.trim(),
+      start_anchor: isTimeBound ? form.start_anchor : null,
+      start_offset_min: isTimeBound ? Number(form.start_offset_min) || 0 : 0,
+      start_fixed_hhmm:
+        isTimeBound && form.start_anchor === 'FIXED_TIME'
+          ? form.start_fixed_hhmm
+          : null,
+      end_anchor: isTimeBound ? form.end_anchor : null,
+      end_offset_min: isTimeBound ? Number(form.end_offset_min) || 0 : 0,
+      end_fixed_hhmm:
+        isTimeBound && form.end_anchor === 'FIXED_TIME'
+          ? form.end_fixed_hhmm
+          : null,
+      ntfy_enabled: isTimeBound ? form.ntfy_enabled : false,
+      ntfy_mode: isTimeBound ? form.ntfy_mode : null,
+      ntfy_offset_min: Math.min(
+        180,
+        Math.max(1, Number(form.ntfy_offset_min) || 25),
+      ),
+    };
+
+    if (form.id) {
+      setDialogOpen(false);
+      setFeedback({
+        text: 'تم تحديث الفترة بنجاح.',
+        isError: false,
+      });
+      void updatePeriod(form.id, payloadBase).then((res) => {
+        if (!res.ok) {
+          setFeedback({
+            text: res.errorMessage ?? 'تعذر حفظ الفترة.',
+            isError: true,
+          });
+        }
+      });
+      return;
+    }
+
+    if (busy) return;
     setBusy(true);
     setFeedback(null);
 
     try {
-      const isTimeBound = form.side === 'TIME_BOUND';
-      const payloadBase = {
-        title: form.title.trim(),
-        start_anchor: isTimeBound ? form.start_anchor : null,
-        start_offset_min: isTimeBound ? Number(form.start_offset_min) || 0 : 0,
-        start_fixed_hhmm:
-          isTimeBound && form.start_anchor === 'FIXED_TIME'
-            ? form.start_fixed_hhmm
-            : null,
-        end_anchor: isTimeBound ? form.end_anchor : null,
-        end_offset_min: isTimeBound ? Number(form.end_offset_min) || 0 : 0,
-        end_fixed_hhmm:
-          isTimeBound && form.end_anchor === 'FIXED_TIME'
-            ? form.end_fixed_hhmm
-            : null,
-        ntfy_enabled: isTimeBound ? form.ntfy_enabled : false,
-        ntfy_mode: isTimeBound ? form.ntfy_mode : null,
-        ntfy_offset_min: Math.min(
-          180,
-          Math.max(1, Number(form.ntfy_offset_min) || 25),
-        ),
-      };
-
-      let res;
-      if (form.id) {
-        res = await updatePeriod(form.id, payloadBase);
-      } else {
-        const sameSide = periods.filter((p) => p.side === form.side);
-        const maxOrder = sameSide.reduce(
-          (acc, p) => Math.max(acc, p.sort_order),
-          form.side === 'TIME_BOUND' ? 0 : 100,
-        );
-        res = await createPeriod({
-          ...payloadBase,
-          side: form.side,
-          sort_order: maxOrder + 1,
-        });
-      }
+      const sameSide = periods.filter((p) => p.side === form.side);
+      const maxOrder = sameSide.reduce(
+        (acc, p) => Math.max(acc, p.sort_order),
+        form.side === 'TIME_BOUND' ? 0 : 100,
+      );
+      const res = await createPeriod({
+        ...payloadBase,
+        side: form.side,
+        sort_order: maxOrder + 1,
+      });
 
       if (res.ok) {
         setDialogOpen(false);
         setFeedback({
-          text: form.id
-            ? 'تم تحديث الفترة بنجاح.'
-            : 'تمت إضافة الفترة بنجاح.',
+          text: 'تمت إضافة الفترة بنجاح.',
           isError: false,
         });
       } else {
@@ -245,32 +253,26 @@ export function PeriodsSection() {
     }
   };
 
-  const handleToggleArchive = async (period: Period) => {
-    if (!isOnline || busy) return;
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const isArchived = period.archived_at !== null;
-      const fallbackDate = new Date().toISOString().slice(0, 10);
-      const res = await updatePeriod(period.id, {
-        archived_at: isArchived ? null : (todayIslamicDate ?? fallbackDate),
-      });
-      if (res.ok) {
-        setFeedback({
-          text: isArchived
-            ? `تمت استعادة الفترة: ${period.title}`
-            : `تمت أرشفة الفترة: ${period.title}`,
-          isError: false,
-        });
-      } else {
+  const handleToggleArchive = (period: Period) => {
+    if (!isOnline) return;
+    const isArchived = period.archived_at !== null;
+    const fallbackDate = new Date().toISOString().slice(0, 10);
+    setFeedback({
+      text: isArchived
+        ? `تمت استعادة الفترة: ${period.title}`
+        : `تمت أرشفة الفترة: ${period.title}`,
+      isError: false,
+    });
+    void updatePeriod(period.id, {
+      archived_at: isArchived ? null : (todayIslamicDate ?? fallbackDate),
+    }).then((res) => {
+      if (!res.ok) {
         setFeedback({
           text: res.errorMessage ?? 'تعذر تغيير حالة الأرشفة.',
           isError: true,
         });
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleRequestDelete = async (period: Period) => {
@@ -336,12 +338,12 @@ export function PeriodsSection() {
     }
   };
 
-  const handleArchiveFromDeleteDialog = async () => {
+  const handleArchiveFromDeleteDialog = () => {
     if (!deleteConfirm) return;
     const period = periods.find((p) => p.id === deleteConfirm.id);
     setDeleteConfirm(null);
     if (period && period.archived_at === null) {
-      await handleToggleArchive(period);
+      handleToggleArchive(period);
     }
   };
 
@@ -495,23 +497,24 @@ export function PeriodsSection() {
                         </div>
                       </div>
 
-                      <div className="schema-item-actions">
+                      <div className="schema-item-actions is-compact-icons">
                         <Tooltip
                           content={
                             isOnline
-                              ? `تعديل فترة ${period.title}`
+                              ? `خصائص فترة ${period.title}`
                               : 'التعديل متاح عند الاتصال بالإنترنت فقط'
                           }
                           description="تغيير الاسم أو أوقات البداية والنهاية أو إعدادات التذكير."
                         >
                           <button
                             type="button"
-                            className="btn"
-                            disabled={!isOnline || busy}
+                            className="btn btn-icon schema-row-icon-btn"
+                            data-testid={`period-edit-${period.id}`}
+                            aria-label="خصائص"
+                            disabled={!isOnline}
                             onClick={() => openEditDialog(period)}
                           >
-                            <IconEdit size="sm" />
-                            <span>تعديل</span>
+                            <IconSettings size="sm" />
                           </button>
                         </Tooltip>
                         <Tooltip
@@ -530,22 +533,18 @@ export function PeriodsSection() {
                         >
                           <button
                             type="button"
-                            className="btn"
-                            disabled={!isOnline || busy}
+                            className="btn btn-icon schema-row-icon-btn"
+                            data-testid={`period-archive-${period.id}`}
+                            aria-label={isArchived ? 'استعادة' : 'أرشفة'}
+                            disabled={!isOnline}
                             onClick={() => {
-                              void handleToggleArchive(period);
+                              handleToggleArchive(period);
                             }}
                           >
                             {isArchived ? (
-                              <>
-                                <IconRefresh size="sm" />
-                                <span>استعادة</span>
-                              </>
+                              <IconRefresh size="sm" />
                             ) : (
-                              <>
-                                <IconArchive size="sm" />
-                                <span>أرشفة</span>
-                              </>
+                              <IconArchive size="sm" />
                             )}
                           </button>
                         </Tooltip>
@@ -559,15 +558,15 @@ export function PeriodsSection() {
                         >
                           <button
                             type="button"
-                            className="btn btn-danger"
+                            className="btn btn-icon btn-danger schema-row-icon-btn"
                             data-testid={`period-delete-${period.id}`}
+                            aria-label="حذف"
                             disabled={!isOnline || busy}
                             onClick={() => {
                               void handleRequestDelete(period);
                             }}
                           >
                             <IconTrash size="sm" />
-                            <span>حذف</span>
                           </button>
                         </Tooltip>
                       </div>
@@ -671,7 +670,7 @@ export function PeriodsSection() {
                       ...next,
                     }))
                   }
-                  disabled={!isOnline || busy}
+                  disabled={!isOnline || (!form.id && busy)}
                   settings={settings}
                   todayIslamicDate={todayIslamicDate}
                 />
@@ -684,7 +683,7 @@ export function PeriodsSection() {
                   type="button"
                   className="btn"
                   onClick={() => setDialogOpen(false)}
-                  disabled={busy}
+                  disabled={!form.id && busy}
                 >
                   إلغاء
                 </button>
@@ -692,11 +691,13 @@ export function PeriodsSection() {
               <button
                 type="submit"
                 className="btn btn-live"
-                aria-busy={busy}
-                disabled={!isOnline || busy}
+                aria-busy={!form.id && busy}
+                disabled={!isOnline || (!form.id && busy)}
               >
-                {busy && <span className="btn-spinner" aria-hidden="true" />}
-                <span>{busy ? 'جاري الحفظ...' : 'حفظ الفترة'}</span>
+                {!form.id && busy && (
+                  <span className="btn-spinner" aria-hidden="true" />
+                )}
+                <span>{!form.id && busy ? 'جاري الحفظ...' : 'حفظ الفترة'}</span>
               </button>
             </div>
           </form>
@@ -712,7 +713,7 @@ export function PeriodsSection() {
           setDeleteError(null);
         }}
         onArchiveInstead={() => {
-          void handleArchiveFromDeleteDialog();
+          handleArchiveFromDeleteDialog();
         }}
         onConfirmForceDelete={() => {
           void handleConfirmForceDelete();

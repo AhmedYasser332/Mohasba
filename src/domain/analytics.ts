@@ -3,6 +3,7 @@ import {
   isActionCellExpired,
   isPeriodActiveOnDate,
   resolveCellAvailability,
+  resolveDisabledDaysForDate,
   type WindowLookupCache,
 } from './lifecycle';
 import {
@@ -397,7 +398,8 @@ function computeWeakSpotsAndTrails(ctx: AnalyticsContext): {
     if (isAdaptingNewTarget) continue;
 
     // Cold-start: >= 5 logged days, or >= 2 for actions active <= 2 days/week (disabled >= 5 days)
-    const minColdStart = action.default_disabled_days.length >= 5 ? 2 : 5;
+    const minColdStart =
+      resolveDisabledDaysForDate(action, todayIso).length >= 5 ? 2 : 5;
     if (
       loggedCount >= minColdStart &&
       consistency30d !== null &&
