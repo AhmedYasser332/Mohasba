@@ -783,13 +783,24 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
     await expect(wrapUpPanel).toBeVisible();
     await assertNoHorizontalOverflow(page, 'Desktop 1440 Daily Wrap-Up');
 
-    // Hover nav_analytics rail button -> verify description & default shortcut Alt+4
+    // Hover nav_analytics rail button -> verify hover intent delay (not instant), RTL inline-end side placement, pointer-events: none, description & default shortcut Alt+4
     const analyticsNavBtn = page.locator('.rail-nav .nav-btn', {
       hasText: 'التحليلات',
     });
+    const analyticsBtnBox = await analyticsNavBtn.boundingBox();
+    expect(analyticsBtnBox).toBeTruthy();
     await analyticsNavBtn.hover();
     const portalTooltip = page.locator('.portal-tooltip');
+    // Must not flash instantly while cursor sweeps across
+    await expect(portalTooltip).toHaveCount(0);
     await expect(portalTooltip).toBeVisible();
+    await expect(portalTooltip).toHaveCSS('pointer-events', 'none');
+    const tipBox = await portalTooltip.boundingBox();
+    expect(tipBox).toBeTruthy();
+    // In RTL desktop rail, inline-end opens cleanly to the left of the rail (never covering the nav item below)
+    expect(tipBox!.x + tipBox!.width).toBeLessThanOrEqual(
+      analyticsBtnBox!.x + 1,
+    );
     await expect(portalTooltip).toContainText('التحليلات');
     await expect(portalTooltip.locator('.portal-tooltip-desc')).toContainText(
       'لوحة التحليلات',
@@ -809,6 +820,10 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
       .locator('.desktop-rail')
       .getByRole('button', { name: 'الإعدادات' })
       .click();
+    // Self-explanatory Settings sidebar items must NOT spawn obstructive hover tooltips
+    await page.getByTestId('settings-nav-general').hover();
+    await page.waitForTimeout(800);
+    await expect(portalTooltip).toHaveCount(0);
     const searchInput = page.getByTestId('settings-search-input');
     await searchInput.fill('مواقيت');
     await expect(page.getByTestId('settings-nav-rollover')).toBeVisible();

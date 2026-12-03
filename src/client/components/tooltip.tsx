@@ -25,11 +25,14 @@ type TooltipChildProps = React.HTMLAttributes<HTMLElement> & {
   disabled?: boolean;
 };
 
+export type TooltipPlacement = 'bottom' | 'top' | 'inline-end' | 'inline-start';
+
 export interface TooltipProps {
   content: string;
   description?: string;
   shortcut?: string | readonly string[];
   shortcutId?: KnownShortcutActionId;
+  placement?: TooltipPlacement;
   children: React.ReactElement<TooltipChildProps>;
   disabled?: boolean;
 }
@@ -41,10 +44,18 @@ interface TooltipCoords {
 }
 
 const VIEWPORT_MARGIN = 8;
-const GAP_PX = 6;
-const OPEN_DELAY_COLD_MS = 240;
-const WARM_WINDOW_MS = 450;
-const HOVER_CLOSE_GRACE_MS = 100;
+const GAP_PX = 8;
+/**
+ * Industry-standard hover timing (Radix UI 700ms / macOS HIG 700ms / VS Code 500–700ms / Floating UI restMs):
+ * - Cold open requires the pointer to rest for 650ms so casual mouse sweeps never trigger unsolicited popups.
+ * - Warm open uses a brief 180ms grace (only if the previous tooltip stayed open >= 250ms) instead of 0ms flashing.
+ * - Close is immediate (0ms) with pointer-events: none so non-interactive tooltips can never trap or block clicks.
+ */
+const OPEN_DELAY_COLD_MS = 650;
+const OPEN_DELAY_WARM_MS = 180;
+const WARM_WINDOW_MS = 250;
+const MIN_OPEN_TO_WARM_MS = 250;
+const MOVE_RESET_THRESHOLD_PX = 4;
 
 let lastTooltipClosedAt = 0;
 let activeTooltip: { id: string; close: () => void } | null = null;
@@ -104,49 +115,132 @@ function resolvePortalTarget(trigger: HTMLElement | null): HTMLElement {
   return document.body;
 }
 
-function computeTooltipCoords(
+function isTriggerInHorizontalRow(trigger: HTMLElement | null): boolean {
+  let parent = trigger?.parentElement ?? null;
+  while (parent) {
+    const style = window.getComputedStyle(parent);
+    if (style.display === 'contents') {
+      parent = parent.parentElement;
+      continue;
+    }
+    return (
+      style.display.includes('flex') &&
+      style.flexDirection.startsWith('row')
+    );
+  }
+  return false;
+}
+
+function resolveEffectivePlacement(
+  placement: TooltipPlacement,
+  trigger: HTMLElement | null,
+): TooltipPlacement {
+  if (
+    (placement === 'inline-end' || placement === 'inline-start') &&
+    isTriggerInHorizontalRow(trigger)
+  ) {
+    return 'bottom';
+  }
+  return placement;
+}
+
+export function computeTooltipCoords(
   triggerRect: DOMRect,
   tipRect: DOMRect,
   viewportW: number,
   viewportH: number,
+  placement: TooltipPlacement = 'bottom',
+  isRtl = true,
 ): TooltipCoords {
-  let left = triggerRect.left + triggerRect.width / 2 - tipRect.width / 2;
-  const maxLeft = Math.max(
-    VIEWPORT_MARGIN,
-    viewportW - tipRect.width - VIEWPORT_MARGIN,
-  );
-  left = Math.min(Math.max(VIEWPORT_MARGIN, left), maxLeft);
+  const clamp = (value: number, min: number, max: number) =>
+    Math.min(Math.max(min, value), Math.max(min, max));
 
-  let top = triggerRect.bottom + GAP_PX;
-  if (top + tipRect.height > viewportH - VIEWPORT_MARGIN) {
-    const flippedTop = triggerRect.top - tipRect.height - GAP_PX;
-    if (flippedTop >= VIEWPORT_MARGIN) {
-      top = flippedTop;
+  const placeVertical = (preferred: 'bottom' | 'top'): TooltipCoords => {
+    const left = clamp(
+      triggerRect.left + triggerRect.width / 2 - tipRect.width / 2,
+      VIEWPORT_MARGIN,
+      viewportW - tipRect.width - VIEWPORT_MARGIN,
+    );
+
+    const belowTop = triggerRect.bottom + GAP_PX;
+    const aboveTop = triggerRect.top - tipRect.height - GAP_PX;
+    const fitsBelow = belowTop + tipRect.height <= viewportH - VIEWPORT_MARGIN;
+    const fitsAbove = aboveTop >= VIEWPORT_MARGIN;
+
+    let top: number;
+    if (preferred === 'top') {
+      if (fitsAbove) {
+        top = aboveTop;
+      } else if (fitsBelow) {
+        top = belowTop;
+      } else {
+        top = clamp(aboveTop, VIEWPORT_MARGIN, viewportH - tipRect.height - VIEWPORT_MARGIN);
+      }
+    } else if (fitsBelow) {
+      top = belowTop;
+    } else if (fitsAbove) {
+      top = aboveTop;
     } else {
-      top = Math.max(
+      top = clamp(belowTop, VIEWPORT_MARGIN, viewportH - tipRect.height - VIEWPORT_MARGIN);
+    }
+
+    return {
+      top: Math.round(top),
+      left: Math.round(left),
+      ready: true,
+    };
+  };
+
+  if (placement === 'inline-end' || placement === 'inline-start') {
+    // In RTL, inline-end is to the left of the trigger; in LTR, to the right.
+    const preferLeft =
+      (placement === 'inline-end' && isRtl) ||
+      (placement === 'inline-start' && !isRtl);
+    const leftCandidate = triggerRect.left - tipRect.width - GAP_PX;
+    const rightCandidate = triggerRect.right + GAP_PX;
+    const fitsLeft = leftCandidate >= VIEWPORT_MARGIN;
+    const fitsRight = rightCandidate + tipRect.width <= viewportW - VIEWPORT_MARGIN;
+
+    let chosenLeft: number | null = null;
+    if (preferLeft) {
+      if (fitsLeft) chosenLeft = leftCandidate;
+      else if (fitsRight) chosenLeft = rightCandidate;
+    } else if (fitsRight) {
+      chosenLeft = rightCandidate;
+    } else if (fitsLeft) {
+      chosenLeft = leftCandidate;
+    }
+
+    if (chosenLeft !== null) {
+      const top = clamp(
+        triggerRect.top + triggerRect.height / 2 - tipRect.height / 2,
         VIEWPORT_MARGIN,
         viewportH - tipRect.height - VIEWPORT_MARGIN,
       );
+      return {
+        top: Math.round(top),
+        left: Math.round(chosenLeft),
+        ready: true,
+      };
     }
+
+    return placeVertical('bottom');
   }
 
-  return {
-    top: Math.round(top),
-    left: Math.round(left),
-    ready: true,
-  };
+  return placeVertical(placement);
 }
 
 /**
- * Enterprise-grade React Portal tooltip with warm-up delay, dynamic shortcut binding lookup,
- * native <dialog> Top Layer portal support, disabled-child focus wrapper,
- * RTL viewport clamping, and WCAG 1.4.13 compliance.
+ * Enterprise-grade non-blocking React Portal tooltip with pointer-rest hover intent,
+ * logical RTL side placement, dynamic shortcut binding lookup, native <dialog> Top Layer
+ * portal support, disabled-child focus wrapper, and instant dismiss on leave/click/Escape.
  */
 export function Tooltip({
   content,
   description,
   shortcut,
   shortcutId,
+  placement = 'bottom',
   children,
   disabled = false,
 }: TooltipProps) {
@@ -154,7 +248,8 @@ export function Tooltip({
   const triggerRef = useRef<HTMLElement | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const openedAtRef = useRef(0);
   const isTouchRef = useRef(false);
   const isOpenRef = useRef(false);
 
@@ -202,46 +297,40 @@ export function Tooltip({
     }
   }, []);
 
-  const clearCloseTimer = useCallback(() => {
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  }, []);
-
   const closeImmediately = useCallback(() => {
     clearOpenTimer();
-    clearCloseTimer();
+    lastPointerRef.current = null;
     if (isOpenRef.current) {
-      lastTooltipClosedAt = Date.now();
+      if (Date.now() - openedAtRef.current >= MIN_OPEN_TO_WARM_MS) {
+        lastTooltipClosedAt = Date.now();
+      }
       isOpenRef.current = false;
     }
     if (activeTooltip?.id === tooltipId) {
       activeTooltip = null;
     }
     setOpen(false);
-  }, [clearCloseTimer, clearOpenTimer, tooltipId]);
+  }, [clearOpenTimer, tooltipId]);
 
   useEffect(() => {
     if (disabled) {
       clearOpenTimer();
-      clearCloseTimer();
+      lastPointerRef.current = null;
       isOpenRef.current = false;
       if (activeTooltip?.id === tooltipId) {
         activeTooltip = null;
       }
     }
-  }, [clearCloseTimer, clearOpenTimer, disabled, tooltipId]);
+  }, [clearOpenTimer, disabled, tooltipId]);
 
   useEffect(() => {
     return () => {
       clearOpenTimer();
-      clearCloseTimer();
       if (activeTooltip?.id === tooltipId) {
         activeTooltip = null;
       }
     };
-  }, [clearCloseTimer, clearOpenTimer, tooltipId]);
+  }, [clearOpenTimer, tooltipId]);
 
   const openNow = useCallback(
     (target?: HTMLElement | null) => {
@@ -251,18 +340,17 @@ export function Tooltip({
         triggerRef.current = target;
       }
       clearOpenTimer();
-      clearCloseTimer();
       if (activeTooltip && activeTooltip.id !== tooltipId) {
         activeTooltip.close();
       }
       activeTooltip = { id: tooltipId, close: closeImmediately };
       isOpenRef.current = true;
+      openedAtRef.current = Date.now();
       setPortalTarget(resolvePortalTarget(resolvedTrigger));
       setCoords((prev) => ({ ...prev, ready: false }));
       setOpen(true);
     },
     [
-      clearCloseTimer,
       clearOpenTimer,
       closeImmediately,
       content,
@@ -277,31 +365,38 @@ export function Tooltip({
       if (target) {
         triggerRef.current = target;
       }
-      clearCloseTimer();
+      if (isOpenRef.current) return;
 
       const isWarm = Date.now() - lastTooltipClosedAt <= WARM_WINDOW_MS;
-      if (isWarm || isOpenRef.current) {
-        openNow(target);
-        return;
-      }
+      const delayMs = isWarm ? OPEN_DELAY_WARM_MS : OPEN_DELAY_COLD_MS;
 
       clearOpenTimer();
       openTimerRef.current = setTimeout(() => {
         openTimerRef.current = null;
         openNow(target);
-      }, OPEN_DELAY_COLD_MS);
+      }, delayMs);
     },
-    [clearCloseTimer, clearOpenTimer, content, disabled, openNow],
+    [clearOpenTimer, content, disabled, openNow],
   );
 
-  const scheduleClose = useCallback(() => {
-    clearOpenTimer();
-    clearCloseTimer();
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
-      closeImmediately();
-    }, HOVER_CLOSE_GRACE_MS);
-  }, [clearCloseTimer, clearOpenTimer, closeImmediately]);
+  const handlePointerMoveRest = useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      if (isTouchRef.current || isOpenRef.current || !openTimerRef.current) {
+        return;
+      }
+      const prev = lastPointerRef.current;
+      if (!prev) {
+        lastPointerRef.current = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      const dist = Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
+      if (dist >= MOVE_RESET_THRESHOLD_PX) {
+        lastPointerRef.current = { x: e.clientX, y: e.clientY };
+        scheduleOpen(e.currentTarget);
+      }
+    },
+    [scheduleOpen],
+  );
 
   const trimmedDescription = description?.trim() ?? '';
   const effectiveOpen = open && !disabled && content.trim().length > 0;
@@ -314,12 +409,20 @@ export function Tooltip({
       if (!triggerRef.current || !tipRef.current) return;
       const triggerRect = triggerRef.current.getBoundingClientRect();
       const tipRect = tipRef.current.getBoundingClientRect();
+      const isRtl =
+        window.getComputedStyle(document.documentElement).direction !== 'ltr';
+      const resolvedPlacement = resolveEffectivePlacement(
+        placement,
+        triggerRef.current,
+      );
       setCoords(
         computeTooltipCoords(
           triggerRect,
           tipRect,
           window.innerWidth,
           window.innerHeight,
+          resolvedPlacement,
+          isRtl,
         ),
       );
     };
@@ -349,6 +452,7 @@ export function Tooltip({
     effectiveOpen,
     isCustomized,
     keycapsSignature,
+    placement,
     trimmedDescription,
   ]);
 
@@ -386,10 +490,14 @@ export function Tooltip({
           }
         }}
         onMouseEnter={(e) => {
+          lastPointerRef.current = { x: e.clientX, y: e.clientY };
           scheduleOpen(e.currentTarget);
         }}
+        onMouseMove={(e) => {
+          handlePointerMoveRest(e);
+        }}
         onMouseLeave={() => {
-          scheduleClose();
+          closeImmediately();
         }}
         onFocus={(e) => {
           if (!isTouchRef.current) {
@@ -433,11 +541,16 @@ export function Tooltip({
           childProps.onPointerEnter?.(e);
         },
         onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
+          lastPointerRef.current = { x: e.clientX, y: e.clientY };
           scheduleOpen(e.currentTarget);
           childProps.onMouseEnter?.(e);
         },
+        onMouseMove: (e: React.MouseEvent<HTMLElement>) => {
+          handlePointerMoveRest(e);
+          childProps.onMouseMove?.(e);
+        },
         onMouseLeave: (e: React.MouseEvent<HTMLElement>) => {
-          scheduleClose();
+          closeImmediately();
           childProps.onMouseLeave?.(e);
         },
         onFocus: (e: React.FocusEvent<HTMLElement>) => {
@@ -484,8 +597,6 @@ export function Tooltip({
               top: `${coords.top}px`,
               left: `${coords.left}px`,
             }}
-            onMouseEnter={clearCloseTimer}
-            onMouseLeave={scheduleClose}
           >
             <div className="portal-tooltip-header">
               <span className="portal-tooltip-text">{content}</span>

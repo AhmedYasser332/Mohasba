@@ -402,31 +402,26 @@ export function QadaaView({
                   </div>
 
                   <div className="qadaa-actions">
-                    <Tooltip
-                      content={AR_STRINGS.qadaa.resolveQadaaButton}
-                      description={`تسجيل قضاء «${item.action.title}» وإغلاقه من قائمة الانتظار`}
+                    <button
+                      type="button"
+                      className="btn btn-live qadaa-resolve-btn"
+                      data-testid={`qadaa-resolve-${item.action.id}-${item.logDate}`}
+                      onClick={() => {
+                        void handleResolveQadaa(
+                          item.action,
+                          item.logDate,
+                          item.targetVersion?.id ??
+                            item.log.target_version_id ??
+                            null,
+                          item.log.availability_override,
+                          item.log.note,
+                          item.log.note_updated_at,
+                        );
+                      }}
                     >
-                      <button
-                        type="button"
-                        className="btn btn-live qadaa-resolve-btn"
-                        data-testid={`qadaa-resolve-${item.action.id}-${item.logDate}`}
-                        onClick={() => {
-                          void handleResolveQadaa(
-                            item.action,
-                            item.logDate,
-                            item.targetVersion?.id ??
-                              item.log.target_version_id ??
-                              null,
-                            item.log.availability_override,
-                            item.log.note,
-                            item.log.note_updated_at,
-                          );
-                        }}
-                      >
-                        <IconQadaa size="sm" />
-                        <span>{AR_STRINGS.qadaa.resolveQadaaButton}</span>
-                      </button>
-                    </Tooltip>
+                      <IconQadaa size="sm" />
+                      <span>{AR_STRINGS.qadaa.resolveQadaaButton}</span>
+                    </button>
 
                     <Tooltip
                       content="إعفاء من القضاء هذه المرة"
@@ -499,22 +494,17 @@ export function QadaaView({
           {multiBatchUndoIds && multiBatchUndoIds.length > 0 && (
             <div className="catchup-bulk-bar" data-testid="qadaa-multi-undo-bar">
               <span className="panel-meta">تم ترحيل جميع الخانات غير المسجلة للقضاء.</span>
-              <Tooltip
-                content="تراجع عن الكل"
-                description="إلغاء ترحيل جميع الخانات وإعادتها لحالتها السابقة"
+              <button
+                type="button"
+                className="btn"
+                data-testid="qadaa-multi-undo-btn"
+                onClick={() => {
+                  void handleUndoMultiDefer();
+                }}
               >
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="qadaa-multi-undo-btn"
-                  onClick={() => {
-                    void handleUndoMultiDefer();
-                  }}
-                >
-                  <IconUndo size="sm" />
-                  <span>تراجع عن الكل</span>
-                </button>
-              </Tooltip>
+                <IconUndo size="sm" />
+                <span>تراجع عن الكل</span>
+              </button>
             </div>
           )}
 
@@ -722,31 +712,26 @@ export function QadaaView({
 
                   <div className="qadaa-actions">
                     {item.isDismissedQadaa && (
-                      <Tooltip
-                        content="إرجاع للقضاء"
-                        description="إعادة هذا العمل إلى قائمة القضاء المفتوحة لتتذكّر قضاءه"
+                      <button
+                        type="button"
+                        className="btn"
+                        data-testid={`qadaa-restore-${item.action.id}-${item.logDate}`}
+                        onClick={() => {
+                          void handleRestoreQadaa(
+                            item.action,
+                            item.logDate,
+                            item.targetVersion?.id ??
+                              item.log.target_version_id ??
+                              null,
+                            item.log.availability_override,
+                            item.log.note,
+                            item.log.note_updated_at,
+                          );
+                        }}
                       >
-                        <button
-                          type="button"
-                          className="btn"
-                          data-testid={`qadaa-restore-${item.action.id}-${item.logDate}`}
-                          onClick={() => {
-                            void handleRestoreQadaa(
-                              item.action,
-                              item.logDate,
-                              item.targetVersion?.id ??
-                                item.log.target_version_id ??
-                                null,
-                              item.log.availability_override,
-                              item.log.note,
-                              item.log.note_updated_at,
-                            );
-                          }}
-                        >
-                          <IconQadaa size="sm" />
-                          <span>إرجاع للقضاء</span>
-                        </button>
-                      </Tooltip>
+                        <IconQadaa size="sm" />
+                        <span>إرجاع للقضاء</span>
+                      </button>
                     )}
                     {onOpenCellEditor && (
                       <Tooltip

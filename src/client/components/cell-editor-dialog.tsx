@@ -577,36 +577,31 @@ function CellEditorContent({
         </div>
 
         {choice === 'MISSED' && target.action.is_qadaa_eligible && (
-          <Tooltip
-            content="تجاوز القضاء هذه المرة"
-            description="يبقى محسوباً فائتاً في الجدول والتحليلات ولا يظهر في قائمة القضاء"
+          <label
+            className="pref-toggle-card"
+            data-testid="cell-editor-dismiss-qadaa-wrap"
           >
-            <label
-              className="pref-toggle-card"
-              data-testid="cell-editor-dismiss-qadaa-wrap"
-            >
-              <input
-                type="checkbox"
-                data-testid="cell-editor-dismiss-qadaa"
-                checked={dismissQadaa}
-                disabled={saving}
-                onChange={(e) => {
-                  setDismissQadaa(e.target.checked);
-                  setConfirmDiscardOpen(false);
-                }}
-                onKeyDown={handleFieldEnter}
-              />
-              <span className="pref-toggle-text">
-                <span className="pref-heading">
-                  تجاوز القضاء هذه المرة (فائت بدون قضاء)
-                </span>
-                <span className="pref-helper">
-                  يبقى محسوباً فائتاً في الجدول والتحليلات، ولا يظهر في قائمة
-                  القضاء.
-                </span>
+            <input
+              type="checkbox"
+              data-testid="cell-editor-dismiss-qadaa"
+              checked={dismissQadaa}
+              disabled={saving}
+              onChange={(e) => {
+                setDismissQadaa(e.target.checked);
+                setConfirmDiscardOpen(false);
+              }}
+              onKeyDown={handleFieldEnter}
+            />
+            <span className="pref-toggle-text">
+              <span className="pref-heading">
+                تجاوز القضاء هذه المرة (فائت بدون قضاء)
               </span>
-            </label>
-          </Tooltip>
+              <span className="pref-helper">
+                يبقى محسوباً فائتاً في الجدول والتحليلات، ولا يظهر في قائمة
+                القضاء.
+              </span>
+            </span>
+          </label>
         )}
 
         {target.action.supports_percentage && (
@@ -624,112 +619,95 @@ function CellEditorContent({
               </strong>
             </div>
 
-            <Tooltip
-              content="شريط تحديد النسبة"
-              description="اسحب لاختيار نسبة إنجاز مئوية من 0% إلى 100% بخطوات 10%"
-            >
-              <input
-                ref={(el) => {
-                  pctSliderRef.current = el;
-                  if (
-                    initialState.choice === 'PERCENT' &&
-                    target.action.supports_percentage &&
-                    (PERCENT_STEPS as readonly number[]).indexOf(
-                      initialState.percentVal,
-                    ) < 0
-                  ) {
-                    initialFocusRef.current = el;
-                  }
-                }}
-                type="range"
-                min={0}
-                max={100}
-                step={10}
-                aria-label="نسبة الإنجاز"
-                value={
-                  choice === 'DONE'
-                    ? 100
-                    : choice === 'MISSED'
-                      ? 0
-                      : choice === 'PERCENT'
-                        ? percentVal
-                        : 50
+            <input
+              ref={(el) => {
+                pctSliderRef.current = el;
+                if (
+                  initialState.choice === 'PERCENT' &&
+                  target.action.supports_percentage &&
+                  (PERCENT_STEPS as readonly number[]).indexOf(
+                    initialState.percentVal,
+                  ) < 0
+                ) {
+                  initialFocusRef.current = el;
                 }
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  if (next >= 100) {
-                    handleSelectChoice('DONE');
-                  } else if (next <= 0) {
-                    handleSelectChoice('MISSED');
-                  } else {
-                    setPercentVal(next);
-                    handleSelectChoice('PERCENT');
-                  }
-                }}
-                onKeyDown={handleFieldEnter}
-                style={{ accentColor: 'var(--accent-live)' }}
-              />
-            </Tooltip>
+              }}
+              type="range"
+              min={0}
+              max={100}
+              step={10}
+              aria-label="نسبة الإنجاز"
+              value={
+                choice === 'DONE'
+                  ? 100
+                  : choice === 'MISSED'
+                    ? 0
+                    : choice === 'PERCENT'
+                      ? percentVal
+                      : 50
+              }
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if (next >= 100) {
+                  handleSelectChoice('DONE');
+                } else if (next <= 0) {
+                  handleSelectChoice('MISSED');
+                } else {
+                  setPercentVal(next);
+                  handleSelectChoice('PERCENT');
+                }
+              }}
+              onKeyDown={handleFieldEnter}
+              style={{ accentColor: 'var(--accent-live)' }}
+            />
 
             <div className="pct-steps-grid">
               {PERCENT_STEPS.map((step, stepIdx) => {
                 const isSelected =
                   choice === 'PERCENT' && percentVal === step;
                 return (
-                  <Tooltip
+                  <button
                     key={step}
-                    content={`تسجيل ${step}%`}
-                    description={`حفظ نسبة إنجاز ${step}% من الهدف اليومي`}
-                    shortcut="Enter"
+                    ref={(el) => {
+                      pctButtonsRef.current[stepIdx] = el;
+                      if (
+                        initialState.choice === 'PERCENT' &&
+                        target.action.supports_percentage &&
+                        initialState.percentVal === step
+                      ) {
+                        initialFocusRef.current = el;
+                      }
+                    }}
+                    type="button"
+                    tabIndex={activePctTabIndex === stepIdx ? 0 : -1}
+                    className={`pct-chip nums ${isSelected ? 'selected-pct' : ''}`}
+                    aria-pressed={isSelected}
+                    disabled={saving}
+                    onClick={() => handleQuickCommitChip('PERCENT', step)}
+                    onKeyDown={(e) => handlePctChipKeyDown(e, stepIdx)}
                   >
-                    <button
-                      ref={(el) => {
-                        pctButtonsRef.current[stepIdx] = el;
-                        if (
-                          initialState.choice === 'PERCENT' &&
-                          target.action.supports_percentage &&
-                          initialState.percentVal === step
-                        ) {
-                          initialFocusRef.current = el;
-                        }
-                      }}
-                      type="button"
-                      tabIndex={activePctTabIndex === stepIdx ? 0 : -1}
-                      className={`pct-chip nums ${isSelected ? 'selected-pct' : ''}`}
-                      aria-pressed={isSelected}
-                      disabled={saving}
-                      onClick={() => handleQuickCommitChip('PERCENT', step)}
-                      onKeyDown={(e) => handlePctChipKeyDown(e, stepIdx)}
-                    >
-                      {step}%
-                    </button>
-                  </Tooltip>
+                    {step}%
+                  </button>
                 );
               })}
-              <Tooltip
-                content="إكمال 100% (تم)"
-                description="تسجيل إنجاز العمل بالكامل لهذه الخانة"
-                shortcut="Enter"
+              <button
+                ref={(el) => {
+                  pctButtonsRef.current[PERCENT_STEPS.length] = el;
+                }}
+                type="button"
+                tabIndex={
+                  activePctTabIndex === PERCENT_STEPS.length ? 0 : -1
+                }
+                className={`pct-chip nums ${choice === 'DONE' ? 'selected-done' : ''}`}
+                aria-pressed={choice === 'DONE'}
+                disabled={saving}
+                onClick={() => handleQuickCommitChip('DONE')}
+                onKeyDown={(e) =>
+                  handlePctChipKeyDown(e, PERCENT_STEPS.length)
+                }
               >
-                <button
-                  ref={(el) => {
-                    pctButtonsRef.current[PERCENT_STEPS.length] = el;
-                  }}
-                  type="button"
-                  tabIndex={
-                    activePctTabIndex === PERCENT_STEPS.length ? 0 : -1
-                  }
-                  className={`pct-chip nums ${choice === 'DONE' ? 'selected-done' : ''}`}
-                  aria-pressed={choice === 'DONE'}
-                  disabled={saving}
-                  onClick={() => handleQuickCommitChip('DONE')}
-                  onKeyDown={(e) =>
-                    handlePctChipKeyDown(e, PERCENT_STEPS.length)
-                  }
-                >
-                  100%
-                </button>
-              </Tooltip>
+                100%
+              </button>
             </div>
           </div>
         )}
@@ -741,36 +719,26 @@ function CellEditorContent({
               ويستبعد الخلية من الإحصائيات.
             </span>
             <div className="flex gap-2">
-              <Tooltip
-                content="تأكيد تعطيل اليوم"
-                description="مسح الحالة السابقة وتعطيل هذا اليوم"
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  void commitSave({
+                    choice: 'DISABLED',
+                    confirmedDisable: true,
+                  });
+                }}
+                disabled={saving}
               >
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    void commitSave({
-                      choice: 'DISABLED',
-                      confirmedDisable: true,
-                    });
-                  }}
-                  disabled={saving}
-                >
-                  تأكيد التعطيل
-                </button>
-              </Tooltip>
-              <Tooltip
-                content="تراجع عن التعطيل"
-                description="الرجوع دون تعطيل الخانة"
+                تأكيد التعطيل
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setConfirmDisableOpen(false)}
               >
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setConfirmDisableOpen(false)}
-                >
-                  تراجع عن التعطيل
-                </button>
-              </Tooltip>
+                تراجع عن التعطيل
+              </button>
             </div>
           </div>
         )}
@@ -812,73 +780,51 @@ function CellEditorContent({
           >
             <span>لديك تعديلات غير محفوظة</span>
             <div className="flex flex-wrap gap-2">
-              <Tooltip
-                content="حفظ وإغلاق"
-                description="حفظ التغييرات الحالية وإغلاق المحرر"
+              <button
+                type="button"
+                className="btn btn-live"
+                data-testid="cell-editor-save-and-close"
+                disabled={saving}
+                onClick={() => {
+                  void commitSave();
+                }}
               >
-                <button
-                  type="button"
-                  className="btn btn-live"
-                  data-testid="cell-editor-save-and-close"
-                  disabled={saving}
-                  onClick={() => {
-                    void commitSave();
-                  }}
-                >
-                  حفظ وإغلاق
-                </button>
-              </Tooltip>
-              <Tooltip
-                content="تجاهل التغييرات"
-                description="إغلاق المحرر دون حفظ التعديلات"
+                حفظ وإغلاق
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                data-testid="cell-editor-discard"
+                disabled={saving}
+                onClick={onClose}
               >
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  data-testid="cell-editor-discard"
-                  disabled={saving}
-                  onClick={onClose}
-                >
-                  تجاهل التغييرات
-                </button>
-              </Tooltip>
-              <Tooltip
-                content="متابعة التعديل"
-                description="البقاء في المحرر لاستكمال التعديل"
+                تجاهل التغييرات
+              </button>
+              <button
+                type="button"
+                className="btn"
+                data-testid="cell-editor-continue"
+                disabled={saving}
+                onClick={() => setConfirmDiscardOpen(false)}
               >
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="cell-editor-continue"
-                  disabled={saving}
-                  onClick={() => setConfirmDiscardOpen(false)}
-                >
-                  متابعة التعديل
-                </button>
-              </Tooltip>
+                متابعة التعديل
+              </button>
             </div>
           </div>
         )}
       </div>
 
       <div className="dialog-foot">
-        <Tooltip
-          content="إلغاء وإغلاق"
-          description="إلغاء التعديلات والعودة للشاشة السابقة"
-          shortcut="Esc"
+        <button
+          type="button"
+          className="btn"
+          onClick={handleRequestClose}
+          disabled={saving}
         >
-          <button
-            type="button"
-            className="btn"
-            onClick={handleRequestClose}
-            disabled={saving}
-          >
-            {AR_STRINGS.week.cancel}
-          </button>
-        </Tooltip>
+          {AR_STRINGS.week.cancel}
+        </button>
         <Tooltip
           content="حفظ التغييرات"
-          description="اعتماد الحالة والنسبة والملاحظة في السجل"
           shortcut="Enter"
         >
           <button

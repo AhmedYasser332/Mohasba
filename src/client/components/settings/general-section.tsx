@@ -380,31 +380,26 @@ export function GeneralPreferencesSection() {
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="تبديل شريط استدراك 48 ساعة"
-                description="يُظهر تنبيهاً مختصراً في أعلى شاشة الآن عند وجود أعمال منتهية غير مسجّلة خلال آخر يومين."
-              >
-                <label className="settings-switch-wrap">
-                  <input
-                    id="pref-show-catchup-input"
-                    type="checkbox"
-                    className="settings-switch"
-                    data-testid="pref-show-catchup-banner"
-                    checked={pendingCatchup ?? settings.show_catchup_banner}
-                    disabled={!isOnline || busy}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setPendingCatchup(next);
-                      void commitPatch(
-                        { show_catchup_banner: next },
-                        next
-                          ? 'تم تفعيل شريط استدراك الخانات غير المسجلة في شاشة الآن.'
-                          : 'تم إخفاء شريط الاستدراك من شاشة الآن مع بقاء تبويب الاستدراك في القضاء.',
-                      );
-                    }}
-                  />
-                </label>
-              </Tooltip>
+              <label className="settings-switch-wrap">
+                <input
+                  id="pref-show-catchup-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  data-testid="pref-show-catchup-banner"
+                  checked={pendingCatchup ?? settings.show_catchup_banner}
+                  disabled={!isOnline || busy}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setPendingCatchup(next);
+                    void commitPatch(
+                      { show_catchup_banner: next },
+                      next
+                        ? 'تم تفعيل شريط استدراك الخانات غير المسجلة في شاشة الآن.'
+                        : 'تم إخفاء شريط الاستدراك من شاشة الآن مع بقاء تبويب الاستدراك في القضاء.',
+                    );
+                  }}
+                />
+              </label>
             </div>
           </div>
 
@@ -421,21 +416,16 @@ export function GeneralPreferencesSection() {
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="تبديل المؤثرات البصرية الهادئة"
-                description="تأثيرات صامتة وخفيفة عند إكمال فترة أو يوم كامل؛ تُحفظ محلياً في هذا المتصفح فقط."
-              >
-                <label className="settings-switch-wrap">
-                  <input
-                    id="pref-celebrations-input"
-                    type="checkbox"
-                    className="settings-switch"
-                    data-testid="pref-celebrations-enabled"
-                    checked={celebrationsEnabled}
-                    onChange={(e) => setCelebrationsEnabled(e.target.checked)}
-                  />
-                </label>
-              </Tooltip>
+              <label className="settings-switch-wrap">
+                <input
+                  id="pref-celebrations-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  data-testid="pref-celebrations-enabled"
+                  checked={celebrationsEnabled}
+                  onChange={(e) => setCelebrationsEnabled(e.target.checked)}
+                />
+              </label>
             </div>
           </div>
         </div>
@@ -457,22 +447,17 @@ export function GeneralPreferencesSection() {
             </p>
           </div>
           <div className="settings-group-actions">
-            <Tooltip
-              content="استعادة إعدادات التظليل الافتراضية"
-              description="يُعيد وضع التظليل وشدة الشفافية وخيارات الانزلاق للقيم القياسية."
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="pref-crosshair-reset"
+              disabled={isDefaultCrosshair}
+              onClick={() => {
+                resetCrosshairPrefs();
+              }}
             >
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-testid="pref-crosshair-reset"
-                disabled={isDefaultCrosshair}
-                onClick={() => {
-                  resetCrosshairPrefs();
-                }}
-              >
-                استعادة الافتراضي
-              </button>
-            </Tooltip>
+              استعادة الافتراضي
+            </button>
           </div>
         </div>
 
@@ -491,24 +476,19 @@ export function GeneralPreferencesSection() {
                   {CROSSHAIR_MODE_OPTIONS.map((opt) => {
                     const checked = crosshairPrefs.mode === opt.value;
                     return (
-                      <Tooltip
+                      <button
                         key={opt.value}
-                        content={`تظليل: ${opt.label}`}
-                        description={opt.desc}
+                        type="button"
+                        role="radio"
+                        aria-checked={checked}
+                        className="pref-seg-btn"
+                        data-testid={`pref-crosshair-mode-${opt.value}`}
+                        onClick={() =>
+                          updateCrosshairPrefs({ mode: opt.value })
+                        }
                       >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={checked}
-                          className="pref-seg-btn"
-                          data-testid={`pref-crosshair-mode-${opt.value}`}
-                          onClick={() =>
-                            updateCrosshairPrefs({ mode: opt.value })
-                          }
-                        >
-                          {opt.label}
-                        </button>
-                      </Tooltip>
+                        {opt.label}
+                      </button>
                     );
                   })}
                 </div>
@@ -531,27 +511,22 @@ export function GeneralPreferencesSection() {
                         {crosshairPrefs.opacity}%
                       </span>
                     </div>
-                    <Tooltip
-                      content="ضبط شدة شفافية التظليل"
-                      description="تحكم في وضوح خط التظليل من 20% (خفيف) حتى 220% (واضح)."
-                    >
-                      <input
-                        id="crosshair-opacity-range"
-                        type="range"
-                        min={20}
-                        max={220}
-                        step={10}
-                        value={crosshairPrefs.opacity}
-                        data-testid="pref-crosshair-opacity"
-                        className="crosshair-range-input"
-                        aria-label="شدة شفافية تظليل الصف والعمود"
-                        onChange={(e) =>
-                          updateCrosshairPrefs({
-                            opacity: Number(e.target.value),
-                          })
-                        }
-                      />
-                    </Tooltip>
+                    <input
+                      id="crosshair-opacity-range"
+                      type="range"
+                      min={20}
+                      max={220}
+                      step={10}
+                      value={crosshairPrefs.opacity}
+                      data-testid="pref-crosshair-opacity"
+                      className="crosshair-range-input"
+                      aria-label="شدة شفافية تظليل الصف والعمود"
+                      onChange={(e) =>
+                        updateCrosshairPrefs({
+                          opacity: Number(e.target.value),
+                        })
+                      }
+                    />
                     <div className="crosshair-range-labels nums">
                       <span>خفيف جداً (20%)</span>
                       <span>متوازن (100%)</span>
@@ -571,24 +546,19 @@ export function GeneralPreferencesSection() {
                       {CROSSHAIR_MOTION_OPTIONS.map((opt) => {
                         const checked = crosshairPrefs.motion === opt.value;
                         return (
-                          <Tooltip
+                          <button
                             key={opt.value}
-                            content={opt.label}
-                            description={opt.desc}
+                            type="button"
+                            role="radio"
+                            aria-checked={checked}
+                            className="pref-seg-btn"
+                            data-testid={`pref-crosshair-motion-${opt.value}`}
+                            onClick={() =>
+                              updateCrosshairPrefs({ motion: opt.value })
+                            }
                           >
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={checked}
-                              className="pref-seg-btn"
-                              data-testid={`pref-crosshair-motion-${opt.value}`}
-                              onClick={() =>
-                                updateCrosshairPrefs({ motion: opt.value })
-                              }
-                            >
-                              {opt.label}
-                            </button>
-                          </Tooltip>
+                            {opt.label}
+                          </button>
                         );
                       })}
                     </div>
@@ -597,71 +567,56 @@ export function GeneralPreferencesSection() {
                   <div className="crosshair-toggles-list">
                     {(crosshairPrefs.mode === 'both' ||
                       crosshairPrefs.mode === 'col') && (
-                      <Tooltip
-                        content="تظليل رأس عمود اليوم"
-                        description="يضيف خطاً وشريطاً خفيفاً أعلى عنوان اليوم المطابق لموضع المؤشر."
-                      >
-                        <label className="crosshair-mini-toggle">
-                          <input
-                            type="checkbox"
-                            data-testid="pref-crosshair-header-indicator"
-                            checked={crosshairPrefs.showHeaderIndicator}
-                            onChange={(e) =>
-                              updateCrosshairPrefs({
-                                showHeaderIndicator: e.target.checked,
-                              })
-                            }
-                          />
-                          <span>
-                            إظهار شريط وخط التظليل على عنوان اليوم بالأعلى
-                          </span>
-                        </label>
-                      </Tooltip>
-                    )}
-
-                    <Tooltip
-                      content="إبقاء التظليل على الخانة المحددة"
-                      description="عند خروج المؤشر من الجدول، يستمر التظليل على آخر خانة نشطة بلوحة المفاتيح."
-                    >
                       <label className="crosshair-mini-toggle">
                         <input
                           type="checkbox"
-                          data-testid="pref-crosshair-focus-fallback"
-                          checked={crosshairPrefs.showFocusFallback}
+                          data-testid="pref-crosshair-header-indicator"
+                          checked={crosshairPrefs.showHeaderIndicator}
                           onChange={(e) =>
                             updateCrosshairPrefs({
-                              showFocusFallback: e.target.checked,
+                              showHeaderIndicator: e.target.checked,
                             })
                           }
                         />
                         <span>
-                          إبقاء التظليل على الخانة المحددة بعد إبعاد الماوس
+                          إظهار شريط وخط التظليل على عنوان اليوم بالأعلى
                         </span>
                       </label>
-                    </Tooltip>
+                    )}
+
+                    <label className="crosshair-mini-toggle">
+                      <input
+                        type="checkbox"
+                        data-testid="pref-crosshair-focus-fallback"
+                        checked={crosshairPrefs.showFocusFallback}
+                        onChange={(e) =>
+                          updateCrosshairPrefs({
+                            showFocusFallback: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>
+                        إبقاء التظليل على الخانة المحددة بعد إبعاد الماوس
+                      </span>
+                    </label>
 
                     {(crosshairPrefs.mode === 'both' ||
                       crosshairPrefs.mode === 'row') && (
-                      <Tooltip
-                        content="تمديد التظليل فوق عمود الفترة"
-                        description="يمتد تظليل الصف ليشمل اسم الفترة في وضع «نظرة واحدة»."
-                      >
-                        <label className="crosshair-mini-toggle">
-                          <input
-                            type="checkbox"
-                            data-testid="pref-crosshair-cover-period"
-                            checked={crosshairPrefs.coverPeriodColumn}
-                            onChange={(e) =>
-                              updateCrosshairPrefs({
-                                coverPeriodColumn: e.target.checked,
-                              })
-                            }
-                          />
-                          <span>
-                            تمديد تظليل الصف فوق عمود «الفترة» في وضع نظرة واحدة
-                          </span>
-                        </label>
-                      </Tooltip>
+                      <label className="crosshair-mini-toggle">
+                        <input
+                          type="checkbox"
+                          data-testid="pref-crosshair-cover-period"
+                          checked={crosshairPrefs.coverPeriodColumn}
+                          onChange={(e) =>
+                            updateCrosshairPrefs({
+                              coverPeriodColumn: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>
+                          تمديد تظليل الصف فوق عمود «الفترة» في وضع نظرة واحدة
+                        </span>
+                      </label>
                     )}
                   </div>
                 </>

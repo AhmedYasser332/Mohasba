@@ -507,31 +507,26 @@ export function SettingsView({
                     {items.map((sec) => {
                       const isActive = activeSection === sec.key;
                       return (
-                        <Tooltip
+                        <button
                           key={sec.key}
-                          content={sec.paneTitle}
-                          description={sec.tooltipDesc}
+                          type="button"
+                          className="settings-nav-item"
+                          data-testid={`settings-nav-${sec.key}`}
+                          aria-current={isActive ? 'page' : undefined}
+                          onClick={() => setActiveSection(sec.key)}
                         >
-                          <button
-                            type="button"
-                            className="settings-nav-item"
-                            data-testid={`settings-nav-${sec.key}`}
-                            aria-current={isActive ? 'page' : undefined}
-                            onClick={() => setActiveSection(sec.key)}
-                          >
-                            <span className="settings-nav-item-lead">
-                              <span className="settings-nav-item-icon">
-                                {sec.icon}
-                              </span>
-                              <span className="settings-nav-item-label">
-                                {sec.navLabel}
-                              </span>
+                          <span className="settings-nav-item-lead">
+                            <span className="settings-nav-item-icon">
+                              {sec.icon}
                             </span>
-                            <span className="settings-nav-meta">
-                              {renderNavMeta(sec.key)}
+                            <span className="settings-nav-item-label">
+                              {sec.navLabel}
                             </span>
-                          </button>
-                        </Tooltip>
+                          </span>
+                          <span className="settings-nav-meta">
+                            {renderNavMeta(sec.key)}
+                          </span>
+                        </button>
                       );
                     })}
                   </div>

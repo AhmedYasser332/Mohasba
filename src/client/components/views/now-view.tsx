@@ -1659,32 +1659,24 @@ export function NowView({
             const isSelected = d === selectedDate;
             const isToday = d === todayIslamicDate;
             return (
-              <Tooltip
+              <button
                 key={d}
-                content={formatArabicDateFull(d)}
-                description={
-                  isToday
-                    ? 'اليوم الإسلامي الحالي — اضغط للعرض'
-                    : 'اضغط لعرض والتسجيل لهذا اليوم'
-                }
+                type="button"
+                className="day-tile"
+                aria-label={formatArabicDateFull(d)}
+                aria-pressed={isSelected}
+                onClick={() => onSelectDate(d)}
               >
-                <button
-                  type="button"
-                  className="day-tile"
-                  aria-pressed={isSelected}
-                  onClick={() => onSelectDate(d)}
-                >
-                  <span className="day-tile-name">
-                    {AR_STRINGS.week.weekdaysAr[dow]}
-                  </span>
-                  <span className="day-tile-num nums">{day}</span>
-                  {isToday ? (
-                    <span className="day-tile-dot" aria-hidden="true" />
-                  ) : (
-                    <span className="day-tile-spacer" />
-                  )}
-                </button>
-              </Tooltip>
+                <span className="day-tile-name">
+                  {AR_STRINGS.week.weekdaysAr[dow]}
+                </span>
+                <span className="day-tile-num nums">{day}</span>
+                {isToday ? (
+                  <span className="day-tile-dot" aria-hidden="true" />
+                ) : (
+                  <span className="day-tile-spacer" />
+                )}
+              </button>
             );
           })}
         </section>
@@ -1720,18 +1712,13 @@ export function NowView({
               منتهية غير مسجلة خلال آخر 48 ساعة
             </span>
           </span>
-          <Tooltip
-            content={AR_STRINGS.street.catchUpBannerCta}
-            description="فتح شاشة القضاء والاستدراك لإكمال الخانات المنتهية"
+          <button
+            type="button"
+            className="btn"
+            onClick={onNavigateToCatchUp}
           >
-            <button
-              type="button"
-              className="btn"
-              onClick={onNavigateToCatchUp}
-            >
-              {AR_STRINGS.street.catchUpBannerCta}
-            </button>
-          </Tooltip>
+            {AR_STRINGS.street.catchUpBannerCta}
+          </button>
         </div>
       )}
 
@@ -1928,27 +1915,22 @@ export function NowView({
                 !isDailyWrapUpView &&
                 activePeriod?.id === g.id;
               return (
-                <Tooltip
+                <button
                   key={g.id}
-                  content={g.title}
-                  description="مجموعة أعمال يومية غير مقيدة بوقت محدد"
+                  type="button"
+                  role="tab"
+                  className="period-pill"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    onSelectPeriodId(g.id);
+                    if (fullDayMode) {
+                      scrollToFullDayPeriod(g.id);
+                    }
+                  }}
+                  onContextMenu={(e) => openPeriodContextMenu(e, g)}
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    className="period-pill"
-                    aria-selected={isSelected}
-                    onClick={() => {
-                      onSelectPeriodId(g.id);
-                      if (fullDayMode) {
-                        scrollToFullDayPeriod(g.id);
-                      }
-                    }}
-                    onContextMenu={(e) => openPeriodContextMenu(e, g)}
-                  >
-                    <span>{g.title}</span>
-                  </button>
-                </Tooltip>
+                  <span>{g.title}</span>
+                </button>
               );
             })}
           </div>
@@ -2029,36 +2011,26 @@ export function NowView({
                 aria-label="تصفية أعمال اليوم"
                 data-testid="wrapup-filter-remaining"
               >
-                <Tooltip
-                  content="المتبقي فقط"
-                  description="عرض الأعمال اليومية غير المسجلة حتى الآن لسرعة الإتمام"
+                <button
+                  type="button"
+                  className={`now-wrapup-filter-btn nums ${
+                    wrapUpRemainingOnly ? 'is-active' : ''
+                  }`}
+                  aria-pressed={wrapUpRemainingOnly}
+                  onClick={() => setWrapUpRemainingOnly(true)}
                 >
-                  <button
-                    type="button"
-                    className={`now-wrapup-filter-btn nums ${
-                      wrapUpRemainingOnly ? 'is-active' : ''
-                    }`}
-                    aria-pressed={wrapUpRemainingOnly}
-                    onClick={() => setWrapUpRemainingOnly(true)}
-                  >
-                    المتبقي فقط ({dailyWrapUp.remainingCount})
-                  </button>
-                </Tooltip>
-                <Tooltip
-                  content="عرض الكل"
-                  description="عرض جميع أعمال اليوم المرنة بما فيها المكتملة"
+                  المتبقي فقط ({dailyWrapUp.remainingCount})
+                </button>
+                <button
+                  type="button"
+                  className={`now-wrapup-filter-btn nums ${
+                    !wrapUpRemainingOnly ? 'is-active' : ''
+                  }`}
+                  aria-pressed={!wrapUpRemainingOnly}
+                  onClick={() => setWrapUpRemainingOnly(false)}
                 >
-                  <button
-                    type="button"
-                    className={`now-wrapup-filter-btn nums ${
-                      !wrapUpRemainingOnly ? 'is-active' : ''
-                    }`}
-                    aria-pressed={!wrapUpRemainingOnly}
-                    onClick={() => setWrapUpRemainingOnly(false)}
-                  >
-                    الكل ({dailyWrapUp.totalCount})
-                  </button>
-                </Tooltip>
+                  الكل ({dailyWrapUp.totalCount})
+                </button>
               </div>
             </div>
 
@@ -2069,18 +2041,13 @@ export function NowView({
             ) : wrapUpRemainingOnly && dailyWrapUp.remainingCount === 0 ? (
               <div className="empty-state" data-testid="now-daily-wrapup-complete">
                 <span>أتممت جميع أعمالك اليومية المرنة لهذا اليوم — تقبل الله</span>
-                <Tooltip
-                  content="عرض الكل"
-                  description="إظهار جميع الأعمال اليومية المسجلة لهذا اليوم"
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setWrapUpRemainingOnly(false)}
                 >
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setWrapUpRemainingOnly(false)}
-                  >
-                    عرض كل الأعمال ({dailyWrapUp.totalCount})
-                  </button>
-                </Tooltip>
+                  عرض كل الأعمال ({dailyWrapUp.totalCount})
+                </button>
               </div>
             ) : (
               <div className="flex flex-col gap-3 p-3">
@@ -2147,19 +2114,14 @@ export function NowView({
                     ? `أتممت «${activePeriod.title}» · متبقي ${dailyWrapUp.remainingCount} من أعمال اليوم المرنة`
                     : `لا تنسَ ختام اليوم · متبقي ${dailyWrapUp.remainingCount} من أعمال اليوم المرنة`}
                 </span>
-                <Tooltip
-                  content="إتمام أعمال اليوم الآن"
-                  description="الانتقال لقائمة المتبقي من أعمال اليوم المرنة لتسجيلها بسرعة"
+                <button
+                  type="button"
+                  className="btn btn-live min-h-[44px]"
+                  data-testid="now-eod-wrapup-cta"
+                  onClick={() => handleOpenDailyWrapUp(true)}
                 >
-                  <button
-                    type="button"
-                    className="btn btn-live min-h-[44px]"
-                    data-testid="now-eod-wrapup-cta"
-                    onClick={() => handleOpenDailyWrapUp(true)}
-                  >
-                    إتمام أعمال اليوم الآن
-                  </button>
-                </Tooltip>
+                  إتمام أعمال اليوم الآن
+                </button>
               </div>
             )}
           </div>

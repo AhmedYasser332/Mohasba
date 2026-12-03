@@ -3885,8 +3885,7 @@ export function WeekView({
           <Tooltip
             content={`${action.title} · ${formatArabicDateFull(logDate)}`}
             description={formatCellTooltipDescription(display)}
-            shortcut="Space · 1-4 · Enter"
-            disabled={isGridDragging || nonInteractive}
+            disabled={isGridDragging || nonInteractive || !hasNote}
           >
             <button
               ref={getCellButtonRef(coordKey)}
@@ -4659,7 +4658,7 @@ export function WeekView({
                     <Tooltip
                       content={`${action.title} · ${formatArabicDateFull(d)}`}
                       description={formatCellTooltipDescription(display)}
-                      disabled={nonInteractive}
+                      disabled={nonInteractive || !hasNote}
                     >
                       <button
                         type="button"
@@ -4777,28 +4776,19 @@ export function WeekView({
                     data-col-index={colIdx}
                     scope="col"
                   >
-                    <Tooltip
-                      content={formatArabicDateFull(d)}
-                      description={
-                        isToday
-                          ? 'اليوم الحالي — اضغط لتحديد العمود'
-                          : 'اضغط لتحديد عمود هذا اليوم'
-                      }
+                    <button
+                      type="button"
+                      className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
+                      aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
+                      onClick={(e) => handleSelectDayColumn(colIdx, side, e)}
                     >
-                      <button
-                        type="button"
-                        className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
-                        aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
-                        onClick={(e) => handleSelectDayColumn(colIdx, side, e)}
-                      >
-                        <span dir="ltr" className="block text-[10px] leading-tight">
-                          {abbr}
-                        </span>
-                        <span className="block nums text-[10px] leading-tight">
-                          {day}
-                        </span>
-                      </button>
-                    </Tooltip>
+                      <span dir="ltr" className="block text-[10px] leading-tight">
+                        {abbr}
+                      </span>
+                      <span className="block nums text-[10px] leading-tight">
+                        {day}
+                      </span>
+                    </button>
                   </th>
                 );
               })}
@@ -5125,22 +5115,17 @@ export function WeekView({
     <>
       <div className="matrix-toolbar">
         <div className="matrix-toolbar-group">
-          <Tooltip
-            content={AR_STRINGS.week.previousWeek}
-            description="الانتقال لعرض سجلات الأسبوع السابق"
+          <button
+            type="button"
+            className="btn"
+            aria-label={AR_STRINGS.week.previousWeek}
+            onClick={() =>
+              navigateWeek(addDaysIso(weekDates[0]!, -7))
+            }
           >
-            <button
-              type="button"
-              className="btn"
-              aria-label={AR_STRINGS.week.previousWeek}
-              onClick={() =>
-                navigateWeek(addDaysIso(weekDates[0]!, -7))
-              }
-            >
-              <IconChevronRight size="sm" />
-              <span>{AR_STRINGS.week.previousWeek}</span>
-            </button>
-          </Tooltip>
+            <IconChevronRight size="sm" />
+            <span>{AR_STRINGS.week.previousWeek}</span>
+          </button>
 
           <Tooltip
             content={AR_STRINGS.week.todayButton}
@@ -5166,22 +5151,17 @@ export function WeekView({
             </button>
           </Tooltip>
 
-          <Tooltip
-            content={AR_STRINGS.week.nextWeek}
-            description="الانتقال لعرض سجلات الأسبوع التالي"
+          <button
+            type="button"
+            className="btn"
+            aria-label={AR_STRINGS.week.nextWeek}
+            onClick={() =>
+              navigateWeek(addDaysIso(weekDates[0]!, 7))
+            }
           >
-            <button
-              type="button"
-              className="btn"
-              aria-label={AR_STRINGS.week.nextWeek}
-              onClick={() =>
-                navigateWeek(addDaysIso(weekDates[0]!, 7))
-              }
-            >
-              <span>{AR_STRINGS.week.nextWeek}</span>
-              <IconChevronLeft size="sm" />
-            </button>
-          </Tooltip>
+            <span>{AR_STRINGS.week.nextWeek}</span>
+            <IconChevronLeft size="sm" />
+          </button>
 
           <strong className="text-sm nums">
             أسبوع {formatArabicDateRange(weekDates[0]!, weekDates[6]!)}
@@ -5230,34 +5210,29 @@ export function WeekView({
             role="group"
             aria-label="إجراءات جماعية ليوم محدد"
           >
-            <Tooltip
-              content="اليوم المستهدف"
-              description="اختر اليوم الذي تُطبّق عليه تعبئة اليوم العادي أو ترحيل القضاء"
+            <select
+              className="field-select"
+              aria-label="اليوم المستهدف للإجراءات الجماعية"
+              value={effectiveBulkDate}
+              disabled={bulkBusy}
+              onChange={(e) => {
+                const nextDate = e.target.value;
+                setSelectedBulkDate(nextDate);
+                const nextCol = weekDates.indexOf(nextDate);
+                if (nextCol >= 0) {
+                  setFocusedCell((prev) => ({
+                    row: prev?.row ?? 0,
+                    col: nextCol,
+                  }));
+                }
+              }}
             >
-              <select
-                className="field-select"
-                aria-label="اليوم المستهدف للإجراءات الجماعية"
-                value={effectiveBulkDate}
-                disabled={bulkBusy}
-                onChange={(e) => {
-                  const nextDate = e.target.value;
-                  setSelectedBulkDate(nextDate);
-                  const nextCol = weekDates.indexOf(nextDate);
-                  if (nextCol >= 0) {
-                    setFocusedCell((prev) => ({
-                      row: prev?.row ?? 0,
-                      col: nextCol,
-                    }));
-                  }
-                }}
-              >
-                {weekDates.map((d) => (
-                  <option key={d} value={d}>
-                    {formatArabicDateFull(d)}
-                  </option>
-                ))}
-              </select>
-            </Tooltip>
+              {weekDates.map((d) => (
+                <option key={d} value={d}>
+                  {formatArabicDateFull(d)}
+                </option>
+              ))}
+            </select>
 
             <Tooltip
               content={AR_STRINGS.week.normalDayButton}
@@ -5401,26 +5376,17 @@ export function WeekView({
                           data-col-index={colIdx}
                           scope="col"
                         >
-                          <Tooltip
-                            content={formatArabicDateFull(d)}
-                            description={
-                              isToday
-                                ? 'اليوم الحالي — اضغط لتحديد عمود اليوم'
-                                : 'اضغط لتحديد عمود هذا اليوم'
+                          <button
+                            type="button"
+                            className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
+                            aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
+                            onClick={(e) =>
+                              handleSelectDayColumn(colIdx, undefined, e)
                             }
                           >
-                            <button
-                              type="button"
-                              className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
-                              aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
-                              onClick={(e) =>
-                                handleSelectDayColumn(colIdx, undefined, e)
-                              }
-                            >
-                              <span>{dowName}</span>
-                              <span className="nums">{day}</span>
-                            </button>
-                          </Tooltip>
+                            <span>{dowName}</span>
+                            <span className="nums">{day}</span>
+                          </button>
                         </th>
                       );
                     })}
@@ -6358,35 +6324,24 @@ export function WeekView({
         </div>
 
         <div className="dialog-foot">
-          <Tooltip
-            content="إلغاء"
-            description="العودة دون تطبيق التعبئة"
-            shortcut="Esc"
+          <button
+            type="button"
+            className="btn"
+            disabled={bulkBusy}
+            onClick={() => setNormalDialogOpen(false)}
           >
-            <button
-              type="button"
-              className="btn"
-              disabled={bulkBusy}
-              onClick={() => setNormalDialogOpen(false)}
-            >
-              {AR_STRINGS.week.cancel}
-            </button>
-          </Tooltip>
-          <Tooltip
-            content="تطبيق التعبئة"
-            description="تعبئة الخانات الفارغة لليوم المحدد بحالة «تم»"
+            {AR_STRINGS.week.cancel}
+          </button>
+          <button
+            type="button"
+            className="btn btn-live"
+            disabled={bulkBusy || normalDayEligibleCount === 0}
+            onClick={() => {
+              void handleApplyNormalDay();
+            }}
           >
-            <button
-              type="button"
-              className="btn btn-live"
-              disabled={bulkBusy || normalDayEligibleCount === 0}
-              onClick={() => {
-                void handleApplyNormalDay();
-              }}
-            >
-              تطبيق التعبئة
-            </button>
-          </Tooltip>
+            تطبيق التعبئة
+          </button>
         </div>
       </AppDialog>
 

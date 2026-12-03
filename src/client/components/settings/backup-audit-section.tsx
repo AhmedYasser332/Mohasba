@@ -30,7 +30,6 @@ import {
   IconTrash,
   IconUpload,
 } from '../icons';
-import { Tooltip } from '../tooltip';
 import { TemplateMergeDialog } from './template-merge-dialog';
 import { WorkspaceResetDialog } from './workspace-reset-dialog';
 
@@ -524,27 +523,18 @@ export function BackupAuditSection({
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="تصدير نسخة كاملة (JSON)"
-                description={
-                  isOnline
-                    ? 'يُزامن أي تعديلات معلقة أولاً ثم ينزّل ملفاً كاملاً من الخادم.'
-                    : 'التصدير الكامل متاح عند الاتصال بالإنترنت فقط.'
-                }
+              <button
+                type="button"
+                className="btn btn-live"
+                data-testid="export-full-btn"
+                disabled={!isOnline || exportBusy}
+                onClick={() => {
+                  void handleFullOnlineExport();
+                }}
               >
-                <button
-                  type="button"
-                  className="btn btn-live"
-                  data-testid="export-full-btn"
-                  disabled={!isOnline || exportBusy}
-                  onClick={() => {
-                    void handleFullOnlineExport();
-                  }}
-                >
-                  <IconDownload size="sm" />
-                  <span>{AR_STRINGS.settings.exportFullButton}</span>
-                </button>
-              </Tooltip>
+                <IconDownload size="sm" />
+                <span>{AR_STRINGS.settings.exportFullButton}</span>
+              </button>
             </div>
           </div>
 
@@ -558,22 +548,17 @@ export function BackupAuditSection({
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="تصدير نسخة الطوارئ المحلية"
-                description="يعمل حتى بدون اتصال بالإنترنت لحفظ السجلات والطابور المحلي على جهازك."
+              <button
+                type="button"
+                className="btn"
+                data-testid="export-emergency-btn"
+                onClick={() => {
+                  void handleEmergencyExport();
+                }}
               >
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="export-emergency-btn"
-                  onClick={() => {
-                    void handleEmergencyExport();
-                  }}
-                >
-                  <IconDownload size="sm" />
-                  <span>{AR_STRINGS.settings.exportEmergencyButton}</span>
-                </button>
-              </Tooltip>
+                <IconDownload size="sm" />
+                <span>{AR_STRINGS.settings.exportEmergencyButton}</span>
+              </button>
             </div>
           </div>
 
@@ -587,25 +572,16 @@ export function BackupAuditSection({
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="استيراد ملف JSON"
-                description={
-                  isOnline
-                    ? 'اختر ملف نسخة احتياطية لاستيراد الفترات والأعمال والسجلات إلى حسابك.'
-                    : 'الاستيراد متاح عند الاتصال بالإنترنت فقط.'
-                }
+              <button
+                type="button"
+                className="btn"
+                data-testid="import-json-btn"
+                disabled={!isOnline || importBusy}
+                onClick={() => fileInputRef.current?.click()}
               >
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="import-json-btn"
-                  disabled={!isOnline || importBusy}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <IconUpload size="sm" />
-                  <span>{AR_STRINGS.settings.importJsonButton}</span>
-                </button>
-              </Tooltip>
+                <IconUpload size="sm" />
+                <span>{AR_STRINGS.settings.importJsonButton}</span>
+              </button>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -639,48 +615,33 @@ export function BackupAuditSection({
                       <span className="text-xs">{item.last_error}</span>
                     )}
                     <div className="flex flex-wrap gap-2">
-                      <Tooltip
-                        content="إعادة محاولة المزامنة"
-                        description="يعيد إرسال هذا التعديل إلى الخادم الآن."
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          void retryAttentionItem(item.mutation_id);
+                        }}
                       >
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => {
-                            void retryAttentionItem(item.mutation_id);
-                          }}
-                        >
-                          {AR_STRINGS.sync.retryItem}
-                        </button>
-                      </Tooltip>
-                      <Tooltip
-                        content="تصدير التعديل ثم تجاهله"
-                        description="يحفظ نسخة JSON من هذا التعديل المعلق قبل إزالته من الطابور."
+                        {AR_STRINGS.sync.retryItem}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          void handleExportAndDiscard(item.mutation_id);
+                        }}
                       >
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => {
-                            void handleExportAndDiscard(item.mutation_id);
-                          }}
-                        >
-                          {AR_STRINGS.sync.exportAndDiscardItem}
-                        </button>
-                      </Tooltip>
-                      <Tooltip
-                        content="تجاهل التعديل المعلق"
-                        description="يزيل هذا التعديل المحلي من الطابور نهائياً دون إرساله."
+                        {AR_STRINGS.sync.exportAndDiscardItem}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => {
+                          void discardAttentionItem(item.mutation_id);
+                        }}
                       >
-                        <button
-                          type="button"
-                          className="btn btn-danger"
-                          onClick={() => {
-                            void discardAttentionItem(item.mutation_id);
-                          }}
-                        >
-                          {AR_STRINGS.sync.discardItem}
-                        </button>
-                      </Tooltip>
+                        {AR_STRINGS.sync.discardItem}
+                      </button>
                     </div>
                   </div>
                 );
@@ -718,24 +679,19 @@ export function BackupAuditSection({
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="ترقية أو إضافة أعمال من القوالب"
-                description="يعرض مقارنة تفصيلية قبل الدمج ويُضيف العناصر غير الموجودة فقط."
+              <button
+                type="button"
+                className="btn btn-live"
+                data-testid="open-template-merge-btn"
+                disabled={!isOnline}
+                onClick={() => {
+                  setMergeError(null);
+                  setMergeDialogOpen(true);
+                }}
               >
-                <button
-                  type="button"
-                  className="btn btn-live"
-                  data-testid="open-template-merge-btn"
-                  disabled={!isOnline}
-                  onClick={() => {
-                    setMergeError(null);
-                    setMergeDialogOpen(true);
-                  }}
-                >
-                  <IconPlus size="sm" />
-                  <span>ترقية / إضافة من القوالب</span>
-                </button>
-              </Tooltip>
+                <IconPlus size="sm" />
+                <span>ترقية / إضافة من القوالب</span>
+              </button>
             </div>
           </div>
 
@@ -749,24 +705,19 @@ export function BackupAuditSection({
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="تصفير الجدول والعودة لاختيار القالب"
-                description="إجراء نهائي محمي بخطوة تنزيل نسخة احتياطية وتأكيد كتابي."
+              <button
+                type="button"
+                className="btn btn-danger"
+                data-testid="open-workspace-reset-btn"
+                disabled={!isOnline}
+                onClick={() => {
+                  setResetError(null);
+                  setResetDialogOpen(true);
+                }}
               >
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  data-testid="open-workspace-reset-btn"
-                  disabled={!isOnline}
-                  onClick={() => {
-                    setResetError(null);
-                    setResetDialogOpen(true);
-                  }}
-                >
-                  <IconTrash size="sm" />
-                  <span>تصفير وإعادة اختيار القالب</span>
-                </button>
-              </Tooltip>
+                <IconTrash size="sm" />
+                <span>تصفير وإعادة اختيار القالب</span>
+              </button>
             </div>
           </div>
         </div>
@@ -800,20 +751,15 @@ export function BackupAuditSection({
                   سجل تشخيصي على الخادم للقراءة فقط دون نصوص الملاحظات الخاصة.
                 </span>
               </div>
-              <Tooltip
-                content={auditOpen ? 'إغلاق سجل الأحداث' : 'عرض سجل الأحداث'}
-                description="يعرض آخر 50 حدثاً من الخادم مع تصفية حسب المستوى والفئة."
+              <button
+                type="button"
+                className="btn"
+                data-testid="toggle-audit-logs-btn"
+                aria-expanded={auditOpen}
+                onClick={handleToggleAuditPanel}
               >
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="toggle-audit-logs-btn"
-                  aria-expanded={auditOpen}
-                  onClick={handleToggleAuditPanel}
-                >
-                  <span>{auditOpen ? 'إغلاق السجل' : 'عرض آخر الأحداث'}</span>
-                </button>
-              </Tooltip>
+                <span>{auditOpen ? 'إغلاق السجل' : 'عرض آخر الأحداث'}</span>
+              </button>
             </div>
 
             {auditOpen && (
@@ -821,62 +767,56 @@ export function BackupAuditSection({
                 <div className="field-grid-3">
                   <label className="field-label">
                     <span>المستوى</span>
-                    <Tooltip content="تصفية حسب مستوى الحدث">
-                      <select
-                        className="field-select"
-                        data-testid="audit-level-filter"
-                        value={auditLevel}
-                        onChange={(e) => {
-                          const next = e.target.value as '' | AuditLogLevel;
-                          setAuditLevel(next);
-                          void fetchAuditLogs(next, auditCategory);
-                        }}
-                      >
-                        <option value="">الكل</option>
-                        <option value="INFO">INFO</option>
-                        <option value="WARN">WARN</option>
-                        <option value="ERROR">ERROR</option>
-                      </select>
-                    </Tooltip>
+                    <select
+                      className="field-select"
+                      data-testid="audit-level-filter"
+                      value={auditLevel}
+                      onChange={(e) => {
+                        const next = e.target.value as '' | AuditLogLevel;
+                        setAuditLevel(next);
+                        void fetchAuditLogs(next, auditCategory);
+                      }}
+                    >
+                      <option value="">الكل</option>
+                      <option value="INFO">INFO</option>
+                      <option value="WARN">WARN</option>
+                      <option value="ERROR">ERROR</option>
+                    </select>
                   </label>
 
                   <label className="field-label">
                     <span>الفئة</span>
-                    <Tooltip content="تصفية حسب فئة الحدث">
-                      <select
-                        className="field-select"
-                        data-testid="audit-category-filter"
-                        value={auditCategory}
-                        onChange={(e) => {
-                          const next = e.target.value as '' | AuditLogCategory;
-                          setAuditCategory(next);
-                          void fetchAuditLogs(auditLevel, next);
-                        }}
-                      >
-                        <option value="">الكل</option>
-                        {AUDIT_CATEGORIES.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
-                      </select>
-                    </Tooltip>
+                    <select
+                      className="field-select"
+                      data-testid="audit-category-filter"
+                      value={auditCategory}
+                      onChange={(e) => {
+                        const next = e.target.value as '' | AuditLogCategory;
+                        setAuditCategory(next);
+                        void fetchAuditLogs(auditLevel, next);
+                      }}
+                    >
+                      <option value="">الكل</option>
+                      {AUDIT_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
                   </label>
 
                   <div className="flex items-end">
-                    <Tooltip content="تحديث سجل الأحداث">
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={!isOnline || auditBusy}
-                        onClick={() => {
-                          void fetchAuditLogs();
-                        }}
-                      >
-                        <IconRefresh size="sm" />
-                        <span>تحديث</span>
-                      </button>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={!isOnline || auditBusy}
+                      onClick={() => {
+                        void fetchAuditLogs();
+                      }}
+                    >
+                      <IconRefresh size="sm" />
+                      <span>تحديث</span>
+                    </button>
                   </div>
                 </div>
 
@@ -942,19 +882,14 @@ export function BackupAuditSection({
                   يسجل أزمنة الشبكة والخادم وقاعدة البيانات والأخطاء محلياً على جهازك فقط (بدون أي بيانات شخصية أو كلمات سر).
                 </span>
               </div>
-              <Tooltip
-                content={diagOpen ? 'إخفاء سجل التشخيص' : 'عرض سجل التشخيص'}
-                description="يعرض مؤشرات الأداء وتفاصيل الطلبات لهذه الجلسة."
+              <button
+                type="button"
+                className="btn"
+                data-testid="toggle-diagnostics-btn"
+                onClick={() => setDiagOpen((prev) => !prev)}
               >
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="toggle-diagnostics-btn"
-                  onClick={() => setDiagOpen((prev) => !prev)}
-                >
-                  <span>{diagOpen ? 'إخفاء' : 'عرض السجل'}</span>
-                </button>
-              </Tooltip>
+                <span>{diagOpen ? 'إخفاء' : 'عرض السجل'}</span>
+              </button>
             </div>
 
             {diagOpen && (
@@ -995,41 +930,31 @@ export function BackupAuditSection({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <Tooltip
-                    content="نسخ تقرير التشخيص"
-                    description="ينسخ سجل الأزمنة والأحداث المحلية بصيغة نصية واضحة للمطور."
+                  <button
+                    type="button"
+                    className="btn btn-live"
+                    data-testid="copy-diagnostics-btn"
+                    disabled={diagEvents.length === 0}
+                    onClick={() => {
+                      void handleCopyDebugReport();
+                    }}
                   >
-                    <button
-                      type="button"
-                      className="btn btn-live"
-                      data-testid="copy-diagnostics-btn"
-                      disabled={diagEvents.length === 0}
-                      onClick={() => {
-                        void handleCopyDebugReport();
-                      }}
-                    >
-                      <IconCopy size="sm" />
-                      <span>نسخ التقرير للمطور</span>
-                    </button>
-                  </Tooltip>
-                  <Tooltip
-                    content="مسح سجل التشخيص المحلي"
-                    description="يحذف أحداث الأداء المسجلة في هذه الجلسة فقط."
+                    <IconCopy size="sm" />
+                    <span>نسخ التقرير للمطور</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    data-testid="clear-diagnostics-btn"
+                    disabled={diagEvents.length === 0}
+                    onClick={() => {
+                      clearDebugEvents();
+                      setDiagCopyFeedback('تم مسح السجل المحلي.');
+                    }}
                   >
-                    <button
-                      type="button"
-                      className="btn"
-                      data-testid="clear-diagnostics-btn"
-                      disabled={diagEvents.length === 0}
-                      onClick={() => {
-                        clearDebugEvents();
-                        setDiagCopyFeedback('تم مسح السجل المحلي.');
-                      }}
-                    >
-                      <IconTrash size="sm" />
-                      <span>مسح السجل</span>
-                    </button>
-                  </Tooltip>
+                    <IconTrash size="sm" />
+                    <span>مسح السجل</span>
+                  </button>
                   {diagCopyFeedback && (
                     <span className="panel-meta" role="status">
                       {diagCopyFeedback}
@@ -1132,24 +1057,19 @@ export function BackupAuditSection({
                   تغيير كلمة المرور يبقي جلستك الحالية مفتوحة وينهى جميع الجلسات على الأجهزة الأخرى فوراً.
                 </span>
               </div>
-              <Tooltip
-                content={pwFormOpen ? 'إخفاء نموذج كلمة المرور' : 'تغيير كلمة المرور'}
-                description="يسمح بتحديث كلمة المرور وإلغاء الجلسات القديمة على بقية الأجهزة."
+              <button
+                type="button"
+                className="btn"
+                data-testid="change-password-toggle-btn"
+                aria-expanded={pwFormOpen}
+                disabled={!isOnline}
+                onClick={() => {
+                  setPwFormOpen((prev) => !prev);
+                  setPwFeedback(null);
+                }}
               >
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="change-password-toggle-btn"
-                  aria-expanded={pwFormOpen}
-                  disabled={!isOnline}
-                  onClick={() => {
-                    setPwFormOpen((prev) => !prev);
-                    setPwFeedback(null);
-                  }}
-                >
-                  <span>{pwFormOpen ? 'إخفاء' : 'تغيير كلمة المرور'}</span>
-                </button>
-              </Tooltip>
+                <span>{pwFormOpen ? 'إخفاء' : 'تغيير كلمة المرور'}</span>
+              </button>
             </div>
 
             {pwFormOpen && (
@@ -1206,25 +1126,20 @@ export function BackupAuditSection({
                   </div>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Tooltip
-                    content="حفظ كلمة المرور الجديدة"
-                    description="يعتمد كلمة المرور الجديدة ويُبطل جلسات الأجهزة الأخرى."
+                  <button
+                    type="submit"
+                    className="btn btn-live"
+                    data-testid="change-password-submit-btn"
+                    disabled={!isOnline || pwBusy}
+                    aria-busy={pwBusy}
                   >
-                    <button
-                      type="submit"
-                      className="btn btn-live"
-                      data-testid="change-password-submit-btn"
-                      disabled={!isOnline || pwBusy}
-                      aria-busy={pwBusy}
-                    >
-                      {pwBusy && (
-                        <span className="btn-spinner" aria-hidden="true" />
-                      )}
-                      <span>
-                        {pwBusy ? 'جاري التحديث...' : 'حفظ كلمة المرور الجديدة'}
-                      </span>
-                    </button>
-                  </Tooltip>
+                    {pwBusy && (
+                      <span className="btn-spinner" aria-hidden="true" />
+                    )}
+                    <span>
+                      {pwBusy ? 'جاري التحديث...' : 'حفظ كلمة المرور الجديدة'}
+                    </span>
+                  </button>
                 </div>
               </form>
             )}
@@ -1251,18 +1166,16 @@ export function BackupAuditSection({
                   <span>{AR_STRINGS.settings.signOutUnsyncedWarning}</span>
                 </div>
                 <div>
-                  <Tooltip content="تنزيل نسخة الطوارئ قبل الخروج">
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        void handleEmergencyExport();
-                      }}
-                    >
-                      <IconDownload size="sm" />
-                      <span>{AR_STRINGS.settings.exportEmergencyButton}</span>
-                    </button>
-                  </Tooltip>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void handleEmergencyExport();
+                    }}
+                  >
+                    <IconDownload size="sm" />
+                    <span>{AR_STRINGS.settings.exportEmergencyButton}</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -1279,37 +1192,30 @@ export function BackupAuditSection({
                   هل تريد تأكيد تسجيل الخروج؟ سيتم إنهاء الجلسة ومسح البيانات المخزنة محلياً على هذا المتصفح.
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Tooltip
-                    content="تأكيد تسجيل الخروج"
-                    description="ينهي الجلسة ويمسح نسخة IndexedDB المحلية من هذا الجهاز."
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    data-testid="signout-confirm-btn"
+                    disabled={signingOut}
+                    onClick={() => {
+                      void handleSignOut();
+                    }}
                   >
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      data-testid="signout-confirm-btn"
-                      disabled={signingOut}
-                      onClick={() => {
-                        void handleSignOut();
-                      }}
-                    >
-                      <IconLogOut size="sm" />
-                      <span>
-                        {signingOut
-                          ? 'جاري تسجيل الخروج...'
-                          : 'تأكيد تسجيل الخروج'}
-                      </span>
-                    </button>
-                  </Tooltip>
-                  <Tooltip content="إلغاء تسجيل الخروج">
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={signingOut}
-                      onClick={() => setConfirmSignOut(false)}
-                    >
-                      إلغاء
-                    </button>
-                  </Tooltip>
+                    <IconLogOut size="sm" />
+                    <span>
+                      {signingOut
+                        ? 'جاري تسجيل الخروج...'
+                        : 'تأكيد تسجيل الخروج'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={signingOut}
+                    onClick={() => setConfirmSignOut(false)}
+                  >
+                    إلغاء
+                  </button>
                 </div>
               </div>
             ) : (
@@ -1323,21 +1229,16 @@ export function BackupAuditSection({
                   </span>
                 </div>
 
-                <Tooltip
-                  content="تسجيل الخروج"
-                  description="يفتح خطوة التأكيد لإنهاء الجلسة ومسح البيانات المحلية من المتصفح."
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  data-testid="signout-btn"
+                  disabled={signingOut}
+                  onClick={() => setConfirmSignOut(true)}
                 >
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    data-testid="signout-btn"
-                    disabled={signingOut}
-                    onClick={() => setConfirmSignOut(true)}
-                  >
-                    <IconLogOut size="sm" />
-                    <span>{AR_STRINGS.settings.signOutButton}</span>
-                  </button>
-                </Tooltip>
+                  <IconLogOut size="sm" />
+                  <span>{AR_STRINGS.settings.signOutButton}</span>
+                </button>
               </div>
             )}
           </div>

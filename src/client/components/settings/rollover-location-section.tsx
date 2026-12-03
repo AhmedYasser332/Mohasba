@@ -12,7 +12,6 @@ import {
 } from '@/domain';
 import { useMohasba } from '../../store/mohasba-provider';
 import { CALC_METHODS, CITY_PRESETS } from '../../utils/presets';
-import { Tooltip } from '../tooltip';
 import { formatInstant12hAr } from './period-schedule-fields';
 import '../../../app/ux-periods.css';
 
@@ -301,28 +300,23 @@ export function RolloverLocationSection() {
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="اختيار بداية اليوم المحاسبي"
-                description="«من الفجر إلى الفجر» يبدأ اليوم الجديد مع أذان الفجر، بينما «منتصف الليل» يتبع الساعة 12:00 ص."
+              <select
+                className="field-select"
+                data-testid="settings-rollover-select"
+                aria-label="بداية اليوم المحاسبي"
+                value={rolloverMode}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    rolloverMode: e.target.value as RolloverMode,
+                  }))
+                }
               >
-                <select
-                  className="field-select"
-                  data-testid="settings-rollover-select"
-                  aria-label="بداية اليوم المحاسبي"
-                  value={rolloverMode}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      rolloverMode: e.target.value as RolloverMode,
-                    }))
-                  }
-                >
-                  <option value="FAJR">{AR_STRINGS.settings.rolloverFajr}</option>
-                  <option value="MIDNIGHT">
-                    {AR_STRINGS.settings.rolloverMidnight}
-                  </option>
-                </select>
-              </Tooltip>
+                <option value="FAJR">{AR_STRINGS.settings.rolloverFajr}</option>
+                <option value="MIDNIGHT">
+                  {AR_STRINGS.settings.rolloverMidnight}
+                </option>
+              </select>
             </div>
           </div>
 
@@ -334,28 +328,23 @@ export function RolloverLocationSection() {
               </span>
             </div>
             <div className="settings-row-control">
-              <Tooltip
-                content="اختيار أول يوم في الأسبوع"
-                description="يحدد اليوم الأول في عرض الجدول الأسبوعي وشريط السبعة أيام في شاشة «الآن»."
+              <select
+                className="field-select"
+                aria-label="بداية الأسبوع"
+                value={weekStartDay}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    weekStartDay: Number(e.target.value),
+                  }))
+                }
               >
-                <select
-                  className="field-select"
-                  aria-label="بداية الأسبوع"
-                  value={weekStartDay}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      weekStartDay: Number(e.target.value),
-                    }))
-                  }
-                >
-                  {AR_STRINGS.week.weekdaysAr.map((name, idx) => (
-                    <option key={name} value={idx}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </Tooltip>
+                {AR_STRINGS.week.weekdaysAr.map((name, idx) => (
+                  <option key={name} value={idx}>
+                    {name}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         </div>
@@ -377,164 +366,129 @@ export function RolloverLocationSection() {
         <div className="settings-group-body is-padded">
           <label className="field-label">
             <span>مدينة جاهزة</span>
-            <Tooltip
-              content="تعبئة سريعة من قائمة المدن"
-              description="يملأ اسم المدينة والمنطقة الزمنية والإحداثيات وطريقة الحساب تلقائياً، ويمكنك تعديلها يدوياً بعد ذلك."
+            <select
+              className="field-select"
+              data-testid="settings-city-preset-select"
+              value={selectedPreset}
+              onChange={(e) => applyPreset(e.target.value)}
             >
-              <select
-                className="field-select"
-                data-testid="settings-city-preset-select"
-                value={selectedPreset}
-                onChange={(e) => applyPreset(e.target.value)}
-              >
-                <option value="">اختر مدينة لتعبئة الإحداثيات...</option>
-                {CITY_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.city_name}
-                  </option>
-                ))}
-              </select>
-            </Tooltip>
+              <option value="">اختر مدينة لتعبئة الإحداثيات...</option>
+              {CITY_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.city_name}
+                </option>
+              ))}
+            </select>
           </label>
 
           <div className="field-grid">
             <label className="field-label">
               <span>اسم المدينة</span>
-              <Tooltip
-                content="اسم المدينة المعروض"
-                description="يظهر للتعريف بموقعك الحالي في الإعدادات دون إرساله لأي خدمة خارجية."
-              >
-                <input
-                  type="text"
-                  className="field-input"
-                  required
-                  maxLength={100}
-                  value={cityName}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, cityName: e.target.value }))
-                  }
-                />
-              </Tooltip>
+              <input
+                type="text"
+                className="field-input"
+                required
+                maxLength={100}
+                value={cityName}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, cityName: e.target.value }))
+                }
+              />
             </label>
 
             <label className="field-label">
               <span>المنطقة الزمنية (IANA)</span>
-              <Tooltip
-                content="معرّف المنطقة الزمنية القياسي"
-                description="مثل Africa/Cairo أو Asia/Riyadh لضبط التوقيت الصيفي والشتوي بدقة."
-              >
-                <input
-                  type="text"
-                  className="field-input nums"
-                  dir="ltr"
-                  required
-                  maxLength={64}
-                  value={ianaTimezone}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      ianaTimezone: e.target.value,
-                    }))
-                  }
-                />
-              </Tooltip>
+              <input
+                type="text"
+                className="field-input nums"
+                dir="ltr"
+                required
+                maxLength={64}
+                value={ianaTimezone}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    ianaTimezone: e.target.value,
+                  }))
+                }
+              />
             </label>
           </div>
 
           <div className="field-grid">
             <label className="field-label">
               <span>خط العرض (Latitude)</span>
-              <Tooltip
-                content="خط العرض الجغرافي (-90 إلى 90)"
-                description="تحديثه يغيّر أوقات الصلاة المحسوبة مباشرة في الجدول بالأسفل."
-              >
-                <input
-                  type="number"
-                  className="field-input nums"
-                  dir="ltr"
-                  step="any"
-                  min={-90}
-                  max={90}
-                  required
-                  value={latitude}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, latitude: e.target.value }))
-                  }
-                />
-              </Tooltip>
+              <input
+                type="number"
+                className="field-input nums"
+                dir="ltr"
+                step="any"
+                min={-90}
+                max={90}
+                required
+                value={latitude}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, latitude: e.target.value }))
+                }
+              />
             </label>
 
             <label className="field-label">
               <span>خط الطول (Longitude)</span>
-              <Tooltip
-                content="خط الطول الجغرافي (-180 إلى 180)"
-                description="يحدد توقيت الزوال والشروق والغروب بدقة لموقعك."
-              >
-                <input
-                  type="number"
-                  className="field-input nums"
-                  dir="ltr"
-                  step="any"
-                  min={-180}
-                  max={180}
-                  required
-                  value={longitude}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, longitude: e.target.value }))
-                  }
-                />
-              </Tooltip>
+              <input
+                type="number"
+                className="field-input nums"
+                dir="ltr"
+                step="any"
+                min={-180}
+                max={180}
+                required
+                value={longitude}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, longitude: e.target.value }))
+                }
+              />
             </label>
           </div>
 
           <div className="field-grid">
             <label className="field-label">
               <span>طريقة الحساب</span>
-              <Tooltip
-                content="الهيئة أو المعيار الحسابي"
-                description="يحدد زوايا الفجر والعشاء المعتمدة في بلدك (مثل الهيئة المصرية أو أم القرى)."
+              <select
+                className="field-select"
+                value={calcMethod}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    calcMethod: e.target.value as CalcMethod,
+                  }))
+                }
               >
-                <select
-                  className="field-select"
-                  value={calcMethod}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      calcMethod: e.target.value as CalcMethod,
-                    }))
-                  }
-                >
-                  {CALC_METHODS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </Tooltip>
+                {CALC_METHODS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
             </label>
 
             <label className="field-label">
               <span>مذهب العصر</span>
-              <Tooltip
-                content="طريقة حساب وقت العصر"
-                description="مذهب الجمهور يدخل العصر عند مثل ظل الشيء، والمذهب الحنفي عند مثليه."
+              <select
+                className="field-select"
+                value={asrMadhhab}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    asrMadhhab: e.target.value as AsrMadhhab,
+                  }))
+                }
               >
-                <select
-                  className="field-select"
-                  value={asrMadhhab}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      asrMadhhab: e.target.value as AsrMadhhab,
-                    }))
-                  }
-                >
-                  <option value="Shafi">
-                    الجمهور (الشافعي / المالكي / الحنبلي)
-                  </option>
-                  <option value="Hanafi">الحنفي</option>
-                </select>
-              </Tooltip>
+                <option value="Shafi">
+                  الجمهور (الشافعي / المالكي / الحنبلي)
+                </option>
+                <option value="Hanafi">الحنفي</option>
+              </select>
             </label>
           </div>
         </div>
@@ -585,112 +539,92 @@ export function RolloverLocationSection() {
                 <div key={field.key} className="prayer-offset-card">
                   <div className="prayer-offset-card-head">
                     <span className="prayer-offset-name">{field.label}</span>
-                    <Tooltip
-                      content={`وقت ${field.label} المحسوب اليوم`}
-                      description="يتحدّث فورياً مع تغيير المدينة أو طريقة الحساب أو دقائق الإزاحة."
+                    <span
+                      className="prayer-live-time nums"
+                      aria-live="polite"
                     >
-                      <span
-                        className="prayer-live-time nums"
-                        aria-live="polite"
-                      >
-                        {liveTimeText}
-                      </span>
-                    </Tooltip>
+                      {liveTimeText}
+                    </span>
                   </div>
 
                   <div className="prayer-offset-stepper">
-                    <Tooltip
-                      content="تقديم دقيقة للوراء (أبكر)"
-                      description={`يُنقص إزاحة ${field.label} دقيقة واحدة لتبكير وقت الأذان.`}
+                    <button
+                      type="button"
+                      className="prayer-step-btn"
+                      aria-label={`تقديم ${field.label} دقيقة للوراء`}
+                      disabled={busy || offsetVal <= -180}
+                      onClick={() => {
+                        setDraftOffsetText((prev) => {
+                          const next = { ...prev };
+                          delete next[field.key];
+                          return next;
+                        });
+                        updateSingleOffset(field.key, offsetVal - 1);
+                      }}
                     >
-                      <button
-                        type="button"
-                        className="prayer-step-btn"
-                        aria-label={`تقديم ${field.label} دقيقة للوراء`}
-                        disabled={busy || offsetVal <= -180}
-                        onClick={() => {
-                          setDraftOffsetText((prev) => {
-                            const next = { ...prev };
-                            delete next[field.key];
-                            return next;
-                          });
-                          updateSingleOffset(field.key, offsetVal - 1);
-                        }}
-                      >
-                        -
-                      </button>
-                    </Tooltip>
+                      -
+                    </button>
 
-                    <Tooltip
-                      content={`إزاحة ${field.label} بالدقائق`}
-                      description="أدخل رقماً سالباً للتقديم للوراء أو موجباً للتأخير للأمام (-180 إلى +180)."
-                    >
-                      <input
-                        type="number"
-                        dir="ltr"
-                        className="field-input nums prayer-offset-input"
-                        aria-label={`إزاحة ${field.label} بالدقائق`}
-                        min={-180}
-                        max={180}
-                        disabled={busy}
-                        value={draftOffsetText[field.key] ?? String(offsetVal)}
-                        onFocus={() =>
-                          setDraftOffsetText((prev) => ({
-                            ...prev,
-                            [field.key]: String(offsetVal),
-                          }))
+                    <input
+                      type="number"
+                      dir="ltr"
+                      className="field-input nums prayer-offset-input"
+                      aria-label={`إزاحة ${field.label} بالدقائق`}
+                      min={-180}
+                      max={180}
+                      disabled={busy}
+                      value={draftOffsetText[field.key] ?? String(offsetVal)}
+                      onFocus={() =>
+                        setDraftOffsetText((prev) => ({
+                          ...prev,
+                          [field.key]: String(offsetVal),
+                        }))
+                      }
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setDraftOffsetText((prev) => ({
+                          ...prev,
+                          [field.key]: raw,
+                        }));
+                        if (raw.trim() === '' || raw.trim() === '-') return;
+                        const parsed = Number(raw);
+                        if (Number.isFinite(parsed)) {
+                          updateSingleOffset(field.key, parsed);
                         }
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setDraftOffsetText((prev) => ({
-                            ...prev,
-                            [field.key]: raw,
-                          }));
-                          if (raw.trim() === '' || raw.trim() === '-') return;
+                      }}
+                      onBlur={() => {
+                        const raw = draftOffsetText[field.key];
+                        setDraftOffsetText((prev) => {
+                          const next = { ...prev };
+                          delete next[field.key];
+                          return next;
+                        });
+                        if (raw !== undefined) {
                           const parsed = Number(raw);
-                          if (Number.isFinite(parsed)) {
-                            updateSingleOffset(field.key, parsed);
-                          }
-                        }}
-                        onBlur={() => {
-                          const raw = draftOffsetText[field.key];
-                          setDraftOffsetText((prev) => {
-                            const next = { ...prev };
-                            delete next[field.key];
-                            return next;
-                          });
-                          if (raw !== undefined) {
-                            const parsed = Number(raw);
-                            updateSingleOffset(
-                              field.key,
-                              Number.isFinite(parsed) ? parsed : 0,
-                            );
-                          }
-                        }}
-                      />
-                    </Tooltip>
+                          updateSingleOffset(
+                            field.key,
+                            Number.isFinite(parsed) ? parsed : 0,
+                          );
+                        }
+                      }}
+                    />
 
-                    <Tooltip
-                      content="تأخير دقيقة للأمام (أبعد)"
-                      description={`يزيد إزاحة ${field.label} دقيقة واحدة لتأخير وقت الأذان.`}
+                    <button
+                      type="button"
+                      className="prayer-step-btn"
+                      aria-label={`تأخير ${field.label} دقيقة للأمام`}
+                      disabled={busy || offsetVal >= 180}
+                      onClick={() => {
+                        setDraftOffsetText((prev) => {
+                          const next = { ...prev };
+                          delete next[field.key];
+                          return next;
+                        });
+                        updateSingleOffset(field.key, offsetVal + 1);
+                      }}
                     >
-                      <button
-                        type="button"
-                        className="prayer-step-btn"
-                        aria-label={`تأخير ${field.label} دقيقة للأمام`}
-                        disabled={busy || offsetVal >= 180}
-                        onClick={() => {
-                          setDraftOffsetText((prev) => {
-                            const next = { ...prev };
-                            delete next[field.key];
-                            return next;
-                          });
-                          updateSingleOffset(field.key, offsetVal + 1);
-                        }}
-                      >
-                        +
-                      </button>
-                    </Tooltip>
+                      +
+                    </button>
                   </div>
 
                   <div className="prayer-offset-status-line">
@@ -709,25 +643,16 @@ export function RolloverLocationSection() {
       </section>
 
       <div className="flex justify-end">
-        <Tooltip
-          content={
-            isOnline
-              ? 'حفظ إعدادات اليوم والموقع والمواقيت'
-              : 'الحفظ متاح عند الاتصال بالإنترنت فقط'
-          }
-          description="يحفظ جميع التعديلات على الموقع وطريقة الحساب وإزاحات المواقيت."
+        <button
+          type="submit"
+          className="btn btn-live"
+          data-testid="settings-rollover-save"
+          aria-busy={busy}
+          disabled={!isOnline || busy}
         >
-          <button
-            type="submit"
-            className="btn btn-live"
-            data-testid="settings-rollover-save"
-            aria-busy={busy}
-            disabled={!isOnline || busy}
-          >
-            {busy && <span className="btn-spinner" aria-hidden="true" />}
-            <span>{busy ? 'جاري الحفظ...' : 'حفظ إعدادات اليوم والمواقيت'}</span>
-          </button>
-        </Tooltip>
+          {busy && <span className="btn-spinner" aria-hidden="true" />}
+          <span>{busy ? 'جاري الحفظ...' : 'حفظ إعدادات اليوم والمواقيت'}</span>
+        </button>
       </div>
     </form>
   );

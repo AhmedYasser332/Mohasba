@@ -22,7 +22,8 @@
   line-height: 1.4;
   letter-spacing: 0;
   box-shadow: 0 6px 16px rgba(17, 22, 26, 0.16);
-  pointer-events: auto;
+  pointer-events: none;
+  user-select: none;
   opacity: 0;
   transition: opacity var(--t-fast);
 }

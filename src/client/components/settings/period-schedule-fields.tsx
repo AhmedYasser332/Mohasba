@@ -12,7 +12,6 @@ import {
   type PrayerAnchor,
   type PrayerTimesForDay,
 } from '@/domain';
-import { Tooltip } from '../tooltip';
 import '../../../app/ux-periods.css';
 
 export interface PeriodScheduleValue {
@@ -268,36 +267,26 @@ function BoundaryScheduleEditor({
           <span id={modeLabelId} className="sr-only">
             {isStart ? 'نوع تحديد بداية الفترة' : 'نوع تحديد نهاية الفترة'}
           </span>
-          <Tooltip
-            content="ربط بوقت صلاة"
-            description="يتغير الموعد يومياً مع تغيّر أوقات الأذان، مع إمكانية التقديم أو التأخير بالدقائق."
+          <button
+            type="button"
+            role="radio"
+            aria-checked={!isFixed}
+            className="period-mode-btn"
+            disabled={disabled}
+            onClick={() => handleSelectMode('prayer')}
           >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={!isFixed}
-              className="period-mode-btn"
-              disabled={disabled}
-              onClick={() => handleSelectMode('prayer')}
-            >
-              مرتبط بصلاة
-            </button>
-          </Tooltip>
-          <Tooltip
-            content="الساعة الدقيقة (وقت ثابت)"
-            description="تثبيت هذه النقطة على ساعة محددة يومياً بغض النظر عن تغيّر مواقيت الصلاة."
+            مرتبط بصلاة
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={isFixed}
+            className="period-mode-btn"
+            disabled={disabled}
+            onClick={() => handleSelectMode('fixed')}
           >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={isFixed}
-              className="period-mode-btn"
-              disabled={disabled}
-              onClick={() => handleSelectMode('fixed')}
-            >
-              ساعة محددة
-            </button>
-          </Tooltip>
+            ساعة محددة
+          </button>
         </div>
       </div>
 
@@ -306,29 +295,24 @@ function BoundaryScheduleEditor({
           <label className="field-label">
             <span>{isStart ? 'ساعة البداية الدقيقة' : 'ساعة النهاية الدقيقة'}</span>
             <div className="period-fixed-time-input-wrap">
-              <Tooltip
-                content={isStart ? 'اختر ساعة البداية الثابتة' : 'اختر ساعة النهاية الثابتة'}
-                description="أدخل التوقيت بنظام 24 ساعة أو من منتقي الوقت، وستظهر قراءته المباشرة بنظام 12 ساعة."
-              >
-                <input
-                  type="time"
-                  dir="ltr"
-                  required
-                  className="field-input nums period-time-input"
-                  data-testid={
-                    isStart ? 'period-start-fixed-time' : 'period-end-fixed-time'
-                  }
-                  disabled={disabled}
-                  value={fixedHhmm}
-                  onChange={(e) =>
-                    onChange({
-                      anchor: 'FIXED_TIME',
-                      offset_min: 0,
-                      fixed_hhmm: e.target.value,
-                    })
-                  }
-                />
-              </Tooltip>
+              <input
+                type="time"
+                dir="ltr"
+                required
+                className="field-input nums period-time-input"
+                data-testid={
+                  isStart ? 'period-start-fixed-time' : 'period-end-fixed-time'
+                }
+                disabled={disabled}
+                value={fixedHhmm}
+                onChange={(e) =>
+                  onChange({
+                    anchor: 'FIXED_TIME',
+                    offset_min: 0,
+                    fixed_hhmm: e.target.value,
+                  })
+                }
+              />
               {formattedFixedTime && (
                 <span
                   className="period-time-pill nums"
@@ -349,43 +333,38 @@ function BoundaryScheduleEditor({
         <div className="period-prayer-fields">
           <label className="field-label">
             <span>{isStart ? 'الصلاة المرجعية للبداية' : 'الصلاة المرجعية للنهاية'}</span>
-            <Tooltip
-              content="اختر الصلاة المرجعية"
-              description="تظهر أوقات الصلاة المحسوبة لليوم بجانب كل صلاة لمساعدتك على اختيار المرجع الصحيح."
+            <select
+              className="field-select nums"
+              disabled={disabled}
+              value={anchor}
+              onChange={(e) => {
+                const nextAnchor = e.target.value as Exclude<
+                  PrayerAnchor,
+                  'FIXED_TIME'
+                >;
+                setLastPrayerAnchor(nextAnchor);
+                onChange({
+                  anchor: nextAnchor,
+                  offset_min: offsetMin,
+                  fixed_hhmm: fixedHhmm,
+                });
+              }}
             >
-              <select
-                className="field-select nums"
-                disabled={disabled}
-                value={anchor}
-                onChange={(e) => {
-                  const nextAnchor = e.target.value as Exclude<
-                    PrayerAnchor,
-                    'FIXED_TIME'
-                  >;
-                  setLastPrayerAnchor(nextAnchor);
-                  onChange({
-                    anchor: nextAnchor,
-                    offset_min: offsetMin,
-                    fixed_hhmm: fixedHhmm,
-                  });
-                }}
-              >
-                {PRAYER_ANCHORS.map((opt) => {
-                  const liveText =
-                    prayerTimes && ianaTimezone
-                      ? formatInstant12hAr(
-                          prayerTimes[opt.prayerKey],
-                          ianaTimezone,
-                        )
-                      : null;
-                  return (
-                    <option key={opt.value} value={opt.value}>
-                      {liveText ? `${opt.label} — ${liveText}` : opt.label}
-                    </option>
-                  );
-                })}
-              </select>
-            </Tooltip>
+              {PRAYER_ANCHORS.map((opt) => {
+                const liveText =
+                  prayerTimes && ianaTimezone
+                    ? formatInstant12hAr(
+                        prayerTimes[opt.prayerKey],
+                        ianaTimezone,
+                      )
+                    : null;
+                return (
+                  <option key={opt.value} value={opt.value}>
+                    {liveText ? `${opt.label} — ${liveText}` : opt.label}
+                  </option>
+                );
+              })}
+            </select>
           </label>
 
           <div className="period-offset-block">
@@ -400,102 +379,82 @@ function BoundaryScheduleEditor({
               role="radiogroup"
               aria-labelledby={dirLabelId}
             >
-              <Tooltip
-                content="في وقت الأذان تماماً"
-                description="دون أي إزاحة؛ يبدأ/ينتهي مع دخول وقت الصلاة مباشرة."
+              <button
+                type="button"
+                role="radio"
+                aria-checked={direction === 'exact'}
+                data-direction="exact"
+                className="period-direction-btn"
+                disabled={disabled}
+                onClick={() => handleSelectDirection('exact')}
               >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={direction === 'exact'}
-                  data-direction="exact"
-                  className="period-direction-btn"
-                  disabled={disabled}
-                  onClick={() => handleSelectDirection('exact')}
-                >
-                  بالضبط
-                </button>
-              </Tooltip>
+                بالضبط
+              </button>
 
-              <Tooltip
-                content="تقديم للوراء (أبكر)"
-                description="يُبكر الموعد بعدد الدقائق المحدد قبل حلول وقت الأذان."
+              <button
+                type="button"
+                role="radio"
+                aria-checked={direction === 'before'}
+                data-direction="before"
+                className="period-direction-btn"
+                disabled={disabled}
+                onClick={() => handleSelectDirection('before')}
               >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={direction === 'before'}
-                  data-direction="before"
-                  className="period-direction-btn"
-                  disabled={disabled}
-                  onClick={() => handleSelectDirection('before')}
-                >
-                  قبل الصلاة
-                </button>
-              </Tooltip>
+                قبل الصلاة
+              </button>
 
-              <Tooltip
-                content="تأخير للأمام (أبعد)"
-                description="يُؤخر الموعد بعدد الدقائق المحدد بعد دخول وقت الأذان."
+              <button
+                type="button"
+                role="radio"
+                aria-checked={direction === 'after'}
+                data-direction="after"
+                className="period-direction-btn"
+                disabled={disabled}
+                onClick={() => handleSelectDirection('after')}
               >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={direction === 'after'}
-                  data-direction="after"
-                  className="period-direction-btn"
-                  disabled={disabled}
-                  onClick={() => handleSelectDirection('after')}
-                >
-                  بعد الصلاة
-                </button>
-              </Tooltip>
+                بعد الصلاة
+              </button>
             </div>
 
             {direction !== 'exact' && (
               <div className="period-offset-controls">
                 <div className="period-offset-input-group">
-                  <Tooltip
-                    content="عدد دقائق الإزاحة"
-                    description="أدخل قيمة موجبة من 1 إلى 360 دقيقة؛ الاتجاه يتحدد من الزر المختار أعلاه."
-                  >
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={1}
-                      max={360}
-                      className="field-input nums period-offset-min-input"
-                      aria-label={
-                        isStart
-                          ? 'دقائق إزاحة بداية الفترة'
-                          : 'دقائق إزاحة نهاية الفترة'
+                  <input
+                    type="number"
+                    dir="ltr"
+                    min={1}
+                    max={360}
+                    className="field-input nums period-offset-min-input"
+                    aria-label={
+                      isStart
+                        ? 'دقائق إزاحة بداية الفترة'
+                        : 'دقائق إزاحة نهاية الفترة'
+                    }
+                    disabled={disabled}
+                    value={draftMinutesText ?? String(absMinutes)}
+                    onFocus={() => setDraftMinutesText(String(absMinutes))}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setDraftMinutesText(raw);
+                      if (raw.trim() === '') return;
+                      const parsed = Number(raw);
+                      if (Number.isFinite(parsed) && parsed >= 1) {
+                        commitMinutesMagnitude(parsed);
                       }
-                      disabled={disabled}
-                      value={draftMinutesText ?? String(absMinutes)}
-                      onFocus={() => setDraftMinutesText(String(absMinutes))}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setDraftMinutesText(raw);
-                        if (raw.trim() === '') return;
+                    }}
+                    onBlur={() => {
+                      const raw = draftMinutesText;
+                      setDraftMinutesText(null);
+                      if (raw !== null) {
                         const parsed = Number(raw);
-                        if (Number.isFinite(parsed) && parsed >= 1) {
-                          commitMinutesMagnitude(parsed);
-                        }
-                      }}
-                      onBlur={() => {
-                        const raw = draftMinutesText;
-                        setDraftMinutesText(null);
-                        if (raw !== null) {
-                          const parsed = Number(raw);
-                          commitMinutesMagnitude(
-                            Number.isFinite(parsed) && parsed >= 1
-                              ? parsed
-                              : lastPositiveMinutes,
-                          );
-                        }
-                      }}
-                    />
-                  </Tooltip>
+                        commitMinutesMagnitude(
+                          Number.isFinite(parsed) && parsed >= 1
+                            ? parsed
+                            : lastPositiveMinutes,
+                        );
+                      }
+                    }}
+                  />
                   <span className="period-offset-unit">دقيقة</span>
                 </div>
 
@@ -709,98 +668,83 @@ export function PeriodScheduleFields({
       )}
 
       <div className="period-ntfy-card">
-        <Tooltip
-          content="تذكير ذكي عبر ntfy"
-          description="يرسل الإشعار فقط إذا بقيت أعمال غير مسجلة في هذه الفترة، ويُكتم تلقائياً أثناء ساعات الهدوء."
-        >
-          <label className="check-row period-ntfy-toggle">
-            <input
-              type="checkbox"
-              disabled={disabled}
-              checked={value.ntfy_enabled}
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  ntfy_enabled: e.target.checked,
-                })
-              }
-            />
-            <span>تفعيل تذكير ntfy لهذه الفترة</span>
-          </label>
-        </Tooltip>
+        <label className="check-row period-ntfy-toggle">
+          <input
+            type="checkbox"
+            disabled={disabled}
+            checked={value.ntfy_enabled}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                ntfy_enabled: e.target.checked,
+              })
+            }
+          />
+          <span>تفعيل تذكير ntfy لهذه الفترة</span>
+        </label>
 
         {value.ntfy_enabled && (
           <>
             <div className="period-ntfy-grid">
               <label className="field-label">
                 <span>نمط التذكير</span>
-                <Tooltip
-                  content="توقيت إرسال التذكير"
-                  description="«قبل انتهاء الوقت» ينبهك قبل إغلاق الفترة، و«بعد دخول الوقت» ينبهك بعد بدايتها."
+                <select
+                  className="field-select"
+                  disabled={disabled}
+                  value={value.ntfy_mode}
+                  onChange={(e) =>
+                    onChange({
+                      ...value,
+                      ntfy_mode: e.target.value as NtfyMode,
+                    })
+                  }
                 >
-                  <select
-                    className="field-select"
-                    disabled={disabled}
-                    value={value.ntfy_mode}
-                    onChange={(e) =>
-                      onChange({
-                        ...value,
-                        ntfy_mode: e.target.value as NtfyMode,
-                      })
-                    }
-                  >
-                    <option value="pre_expiry">قبل انتهاء الوقت</option>
-                    <option value="post_start">بعد دخول الوقت</option>
-                  </select>
-                </Tooltip>
+                  <option value="pre_expiry">قبل انتهاء الوقت</option>
+                  <option value="post_start">بعد دخول الوقت</option>
+                </select>
               </label>
 
               <label className="field-label">
                 <span>المدة (دقيقة)</span>
-                <Tooltip
-                  content="مدة التذكير بالدقائق (1 إلى 180)"
-                  description="عدد الدقائق قبل نهاية الفترة أو بعد بدايتها لإرسال إشعار المتابعة."
-                >
-                  <input
-                    type="number"
-                    dir="ltr"
-                    className="field-input nums"
-                    min={1}
-                    max={180}
-                    disabled={disabled}
-                    value={draftNtfyMinutes ?? String(value.ntfy_offset_min)}
-                    onFocus={() =>
-                      setDraftNtfyMinutes(String(value.ntfy_offset_min))
+                <input
+                  type="number"
+                  dir="ltr"
+                  className="field-input nums"
+                  min={1}
+                  max={180}
+                  disabled={disabled}
+                  value={draftNtfyMinutes ?? String(value.ntfy_offset_min)}
+                  onFocus={() =>
+                    setDraftNtfyMinutes(String(value.ntfy_offset_min))
+                  }
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDraftNtfyMinutes(raw);
+                    if (raw.trim() === '') return;
+                    const parsed = Number(raw);
+                    if (Number.isFinite(parsed) && parsed >= 1) {
+                      onChange({
+                        ...value,
+                        ntfy_offset_min: Math.min(180, Math.round(parsed)),
+                      });
                     }
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setDraftNtfyMinutes(raw);
-                      if (raw.trim() === '') return;
+                  }}
+                  onBlur={() => {
+                    const raw = draftNtfyMinutes;
+                    setDraftNtfyMinutes(null);
+                    if (raw !== null) {
                       const parsed = Number(raw);
-                      if (Number.isFinite(parsed) && parsed >= 1) {
-                        onChange({
-                          ...value,
-                          ntfy_offset_min: Math.min(180, Math.round(parsed)),
-                        });
-                      }
-                    }}
-                    onBlur={() => {
-                      const raw = draftNtfyMinutes;
-                      setDraftNtfyMinutes(null);
-                      if (raw !== null) {
-                        const parsed = Number(raw);
-                        const clamped =
-                          Number.isFinite(parsed) && parsed >= 1
-                            ? Math.min(180, Math.round(parsed))
-                            : 25;
-                        onChange({
-                          ...value,
-                          ntfy_offset_min: clamped,
-                        });
-                      }
-                    }}
-                  />
-                </Tooltip>
+                      const clamped =
+                        Number.isFinite(parsed) && parsed >= 1
+                          ? Math.min(180, Math.round(parsed))
+                          : 25;
+                      onChange({
+                        ...value,
+                        ntfy_offset_min: clamped,
+                      });
+                    }
+                  }}
+                />
               </label>
             </div>
 

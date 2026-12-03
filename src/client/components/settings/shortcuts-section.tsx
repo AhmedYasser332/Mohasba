@@ -331,28 +331,23 @@ export function ShortcutsSection() {
             </p>
           </div>
           <div className="settings-group-actions">
-            <Tooltip
-              content="إعادة تعيين كل الاختصارات"
-              description="يستعيد جميع الاختصارات المخصصة إلى مفاتيحها الافتراضية دفعة واحدة."
+            <button
+              type="button"
+              className="btn"
+              data-testid="shortcuts-reset-all-btn"
+              disabled={!isOnline || busy || customizedCount === 0}
+              onClick={() => {
+                setRecordingId(null);
+                setConflictPrompt(null);
+                void persistMap(
+                  { ...DEFAULT_KEYBOARD_SHORTCUTS },
+                  'تمت إعادة تعيين جميع الاختصارات إلى القيم الافتراضية.',
+                );
+              }}
             >
-              <button
-                type="button"
-                className="btn"
-                data-testid="shortcuts-reset-all-btn"
-                disabled={!isOnline || busy || customizedCount === 0}
-                onClick={() => {
-                  setRecordingId(null);
-                  setConflictPrompt(null);
-                  void persistMap(
-                    { ...DEFAULT_KEYBOARD_SHORTCUTS },
-                    'تمت إعادة تعيين جميع الاختصارات إلى القيم الافتراضية.',
-                  );
-                }}
-              >
-                <IconRefresh size="sm" />
-                <span>إعادة تعيين كل الاختصارات</span>
-              </button>
-            </Tooltip>
+              <IconRefresh size="sm" />
+              <span>إعادة تعيين كل الاختصارات</span>
+            </button>
           </div>
         </div>
 
@@ -392,47 +387,35 @@ export function ShortcutsSection() {
                         >
                           اضغط الاختصار المطلوب... (Esc للإلغاء)
                         </span>
-                        <Tooltip
-                          content="إلغاء تسجيل الاختصار"
-                          shortcut={['Esc']}
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setRecordingId(null)}
                         >
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => setRecordingId(null)}
-                          >
-                            <IconCross size="sm" />
-                            <span>إلغاء</span>
-                          </button>
-                        </Tooltip>
+                          <IconCross size="sm" />
+                          <span>إلغاء</span>
+                        </button>
                       </>
                     ) : (
                       <>
                         <ShortcutKeycaps binding={currentBinding} />
-                        <Tooltip
-                          content={`تعديل اختصار «${def.labelAr}»`}
-                          description="اضغط ثم أدخل تركيبة المفاتيح الجديدة؛ Esc للإلغاء."
-                          shortcutId={def.id}
+                        <button
+                          type="button"
+                          className="btn"
+                          data-testid={`shortcut-edit-${def.id}`}
+                          disabled={!isOnline || busy}
+                          onClick={() => {
+                            setFeedback(null);
+                            setConflictPrompt(null);
+                            setRecordingId(def.id);
+                          }}
                         >
-                          <button
-                            type="button"
-                            className="btn"
-                            data-testid={`shortcut-edit-${def.id}`}
-                            disabled={!isOnline || busy}
-                            onClick={() => {
-                              setFeedback(null);
-                              setConflictPrompt(null);
-                              setRecordingId(def.id);
-                            }}
-                          >
-                            <IconEdit size="sm" />
-                            <span>تعديل</span>
-                          </button>
-                        </Tooltip>
+                          <IconEdit size="sm" />
+                          <span>تعديل</span>
+                        </button>
                         {isCustom && (
                           <Tooltip
                             content="استعادة الاختصار الافتراضي"
-                            description="يُعيد هذا الأمر إلى اختصاره القياسي الأصلي."
                             shortcut={formatShortcutKeycaps(def.defaultBinding)}
                           >
                             <button
@@ -463,30 +446,23 @@ export function ShortcutsSection() {
                       {conflictPrompt.conflictingLabelAr}».
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Tooltip
-                        content="استبدال ونقل الاختصار"
-                        description={`يعيّن الاختصار الجديد لـ «${def.labelAr}» وينقل الاختصار السابق إلى «${conflictPrompt.conflictingLabelAr}».`}
+                      <button
+                        type="button"
+                        className="btn btn-live"
+                        data-testid={`shortcut-swap-${def.id}`}
+                        disabled={!isOnline || busy}
+                        onClick={handleConfirmSwap}
                       >
-                        <button
-                          type="button"
-                          className="btn btn-live"
-                          data-testid={`shortcut-swap-${def.id}`}
-                          disabled={!isOnline || busy}
-                          onClick={handleConfirmSwap}
-                        >
-                          <IconCheck size="sm" />
-                          <span>استبدال ونقل الاختصار</span>
-                        </button>
-                      </Tooltip>
-                      <Tooltip content="إلغاء الاستبدال">
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => setConflictPrompt(null)}
-                        >
-                          إلغاء
-                        </button>
-                      </Tooltip>
+                        <IconCheck size="sm" />
+                        <span>استبدال ونقل الاختصار</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setConflictPrompt(null)}
+                      >
+                        إلغاء
+                      </button>
                     </div>
                   </div>
                 )}

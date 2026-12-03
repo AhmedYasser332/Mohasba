@@ -108,36 +108,26 @@ export function AnalyticsView() {
           </div>
 
           <div className="seg-tabs" role="tablist" aria-label="نطاق التحليل">
-            <Tooltip
-              content="تحليل آخر 7 أيام"
-              description="عرض مؤشرات الالتزام والسرعة خلال الأسبوع الأخير"
+            <button
+              type="button"
+              role="tab"
+              className="seg-tab"
+              data-testid="analytics-toggle-7d"
+              aria-selected={windowDays === 7}
+              onClick={() => setWindowDays(7)}
             >
-              <button
-                type="button"
-                role="tab"
-                className="seg-tab"
-                data-testid="analytics-toggle-7d"
-                aria-selected={windowDays === 7}
-                onClick={() => setWindowDays(7)}
-              >
-                7 أيام
-              </button>
-            </Tooltip>
-            <Tooltip
-              content="تحليل آخر 30 يوماً"
-              description="عرض مؤشرات الالتزام وتفاصيل الأداء خلال الشهر الأخير"
+              7 أيام
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="seg-tab"
+              data-testid="analytics-toggle-30d"
+              aria-selected={windowDays === 30}
+              onClick={() => setWindowDays(30)}
             >
-              <button
-                type="button"
-                role="tab"
-                className="seg-tab"
-                data-testid="analytics-toggle-30d"
-                aria-selected={windowDays === 30}
-                onClick={() => setWindowDays(30)}
-              >
-                30 يوماً
-              </button>
-            </Tooltip>
+              30 يوماً
+            </button>
           </div>
         </div>
 
