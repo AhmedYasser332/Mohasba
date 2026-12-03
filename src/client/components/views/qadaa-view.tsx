@@ -14,6 +14,7 @@ import { ARABIC_NOUN_FORMS, formatArabicCount } from '../../utils/arabic-plural'
 import { formatArabicDateFull } from '../cell-display';
 import type { CellEditorTarget } from '../cell-editor-dialog';
 import { IconCheck, IconCross, IconMoreDots, IconQadaa, IconUndo } from '../icons';
+import { Tooltip } from '../tooltip';
 
 export type QadaaTabId = 'pending' | 'catchup' | 'nonrecoverable';
 
@@ -301,47 +302,62 @@ export function QadaaView({
           role="tablist"
           aria-label="أقسام القضاء والاستدراك"
         >
-          <button
-            type="button"
-            role="tab"
-            className="seg-tab"
-            data-testid="qadaa-tab-pending"
-            aria-selected={currentTab === 'pending'}
-            onClick={() => onSelectTab('pending')}
+          <Tooltip
+            content={AR_STRINGS.qadaa.tabOpenQadaa}
+            description="الأعمال الفائتة القابلة للقضاء والتي لم تُقضَ ولم تُتجاوز بعد"
           >
-            <span>{AR_STRINGS.qadaa.tabOpenQadaa}</span>
-            <span
-              className={`count-chip nums ${openQadaaQueue.length > 0 ? 'alert' : ''}`}
+            <button
+              type="button"
+              role="tab"
+              className="seg-tab"
+              data-testid="qadaa-tab-pending"
+              aria-selected={currentTab === 'pending'}
+              onClick={() => onSelectTab('pending')}
             >
-              {openQadaaQueue.length}
-            </span>
-          </button>
+              <span>{AR_STRINGS.qadaa.tabOpenQadaa}</span>
+              <span
+                className={`count-chip nums ${openQadaaQueue.length > 0 ? 'alert' : ''}`}
+              >
+                {openQadaaQueue.length}
+              </span>
+            </button>
+          </Tooltip>
 
-          <button
-            type="button"
-            role="tab"
-            className="seg-tab"
-            data-testid="qadaa-tab-catchup"
-            aria-selected={currentTab === 'catchup'}
-            onClick={() => onSelectTab('catchup')}
+          <Tooltip
+            content={AR_STRINGS.qadaa.tabCatchUp48h}
+            description="الفترات المنتهية خلال آخر 48 ساعة ولم تُسجّل حالتها بعد"
           >
-            <span>{AR_STRINGS.qadaa.tabCatchUp48h}</span>
-            <span className="count-chip nums">{catchUp48hItems.length}</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              className="seg-tab"
+              data-testid="qadaa-tab-catchup"
+              aria-selected={currentTab === 'catchup'}
+              onClick={() => onSelectTab('catchup')}
+            >
+              <span>{AR_STRINGS.qadaa.tabCatchUp48h}</span>
+              <span className="count-chip nums">{catchUp48hItems.length}</span>
+            </button>
+          </Tooltip>
 
-          <button
-            type="button"
-            role="tab"
-            className="seg-tab"
-            data-testid="qadaa-tab-nonrecoverable"
-            aria-selected={currentTab === 'nonrecoverable'}
-            onClick={() => onSelectTab('nonrecoverable')}
+          <Tooltip
+            content={AR_STRINGS.qadaa.tabNonRecoverable}
+            description="الأعمال الفائتة غير القابلة للقضاء أو التي تم تجاوز قضائها للمراجعة"
           >
-            <span>{AR_STRINGS.qadaa.tabNonRecoverable}</span>
-            <span className="count-chip nums">
-              {nonRecoverableMisses.length}
-            </span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              className="seg-tab"
+              data-testid="qadaa-tab-nonrecoverable"
+              aria-selected={currentTab === 'nonrecoverable'}
+              onClick={() => onSelectTab('nonrecoverable')}
+            >
+              <span>{AR_STRINGS.qadaa.tabNonRecoverable}</span>
+              <span className="count-chip nums">
+                {nonRecoverableMisses.length}
+              </span>
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -386,62 +402,76 @@ export function QadaaView({
                   </div>
 
                   <div className="qadaa-actions">
-                    <button
-                      type="button"
-                      className="btn btn-live qadaa-resolve-btn"
-                      data-testid={`qadaa-resolve-${item.action.id}-${item.logDate}`}
-                      onClick={() => {
-                        void handleResolveQadaa(
-                          item.action,
-                          item.logDate,
-                          item.targetVersion?.id ??
-                            item.log.target_version_id ??
-                            null,
-                          item.log.availability_override,
-                          item.log.note,
-                          item.log.note_updated_at,
-                        );
-                      }}
+                    <Tooltip
+                      content={AR_STRINGS.qadaa.resolveQadaaButton}
+                      description={`تسجيل قضاء «${item.action.title}» وإغلاقه من قائمة الانتظار`}
                     >
-                      <IconQadaa size="sm" />
-                      <span>{AR_STRINGS.qadaa.resolveQadaaButton}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="btn qadaa-dismiss-btn"
-                      data-testid={`qadaa-dismiss-${item.action.id}-${item.logDate}`}
-                      title="تجاوز القضاء هذه المرة — يبقى محسوباً فائتاً في الإحصائيات دون أن يظهر في القضاء"
-                      onClick={() => {
-                        void handleDismissQadaa(
-                          item.action,
-                          item.logDate,
-                          item.targetVersion?.id ??
-                            item.log.target_version_id ??
-                            null,
-                          item.log.availability_override,
-                          item.log.note,
-                          item.log.note_updated_at,
-                        );
-                      }}
-                    >
-                      <span>تجاوز هذه المرة</span>
-                    </button>
-
-                    {onOpenCellEditor && (
                       <button
                         type="button"
-                        className="tap-btn tap-btn-more"
-                        aria-label={`تعديل تفاصيل ${item.action.title} ليوم ${formatArabicDateFull(item.logDate)}`}
-                        onClick={() =>
-                          onOpenCellEditor({
-                            action: item.action,
-                            logDate: item.logDate,
-                          })
-                        }
+                        className="btn btn-live qadaa-resolve-btn"
+                        data-testid={`qadaa-resolve-${item.action.id}-${item.logDate}`}
+                        onClick={() => {
+                          void handleResolveQadaa(
+                            item.action,
+                            item.logDate,
+                            item.targetVersion?.id ??
+                              item.log.target_version_id ??
+                              null,
+                            item.log.availability_override,
+                            item.log.note,
+                            item.log.note_updated_at,
+                          );
+                        }}
                       >
-                        <IconMoreDots size="sm" />
+                        <IconQadaa size="sm" />
+                        <span>{AR_STRINGS.qadaa.resolveQadaaButton}</span>
                       </button>
+                    </Tooltip>
+
+                    <Tooltip
+                      content="إعفاء من القضاء هذه المرة"
+                      description="يبقى محسوباً فائتاً في الإحصائيات دون أن يظهر في قائمة القضاء"
+                    >
+                      <button
+                        type="button"
+                        className="btn qadaa-dismiss-btn"
+                        data-testid={`qadaa-dismiss-${item.action.id}-${item.logDate}`}
+                        onClick={() => {
+                          void handleDismissQadaa(
+                            item.action,
+                            item.logDate,
+                            item.targetVersion?.id ??
+                              item.log.target_version_id ??
+                              null,
+                            item.log.availability_override,
+                            item.log.note,
+                            item.log.note_updated_at,
+                          );
+                        }}
+                      >
+                        <span>تجاوز هذه المرة</span>
+                      </button>
+                    </Tooltip>
+
+                    {onOpenCellEditor && (
+                      <Tooltip
+                        content="تعديل تفاصيل الخلية"
+                        description="فتح المحرر لتغيير الحالة أو إضافة ملاحظة لهذا اليوم"
+                      >
+                        <button
+                          type="button"
+                          className="tap-btn tap-btn-more"
+                          aria-label={`تعديل تفاصيل ${item.action.title} ليوم ${formatArabicDateFull(item.logDate)}`}
+                          onClick={() =>
+                            onOpenCellEditor({
+                              action: item.action,
+                              logDate: item.logDate,
+                            })
+                          }
+                        >
+                          <IconMoreDots size="sm" />
+                        </button>
+                      </Tooltip>
                     )}
                   </div>
                 </div>
@@ -469,17 +499,22 @@ export function QadaaView({
           {multiBatchUndoIds && multiBatchUndoIds.length > 0 && (
             <div className="catchup-bulk-bar" data-testid="qadaa-multi-undo-bar">
               <span className="panel-meta">تم ترحيل جميع الخانات غير المسجلة للقضاء.</span>
-              <button
-                type="button"
-                className="btn"
-                data-testid="qadaa-multi-undo-btn"
-                onClick={() => {
-                  void handleUndoMultiDefer();
-                }}
+              <Tooltip
+                content="تراجع عن الكل"
+                description="إلغاء ترحيل جميع الخانات وإعادتها لحالتها السابقة"
               >
-                <IconUndo size="sm" />
-                <span>تراجع عن الكل</span>
-              </button>
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="qadaa-multi-undo-btn"
+                  onClick={() => {
+                    void handleUndoMultiDefer();
+                  }}
+                >
+                  <IconUndo size="sm" />
+                  <span>تراجع عن الكل</span>
+                </button>
+              </Tooltip>
             </div>
           )}
 
@@ -497,18 +532,23 @@ export function QadaaView({
                   )}{' '}
                   منتهية غير مسجلة
                 </span>
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="qadaa-defer-all-btn"
-                  disabled={deferBusy}
-                  onClick={() => {
-                    void handleDeferAllCatchUp();
-                  }}
+                <Tooltip
+                  content="ترحيل الكل للقضاء"
+                  description="تسجيل جميع الخانات المنتهية غير المسجلة كفائتة ونقلها لقائمة القضاء"
                 >
-                  <IconQadaa size="sm" />
-                  <span>ترحيل الكل للقضاء</span>
-                </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    data-testid="qadaa-defer-all-btn"
+                    disabled={deferBusy}
+                    onClick={() => {
+                      void handleDeferAllCatchUp();
+                    }}
+                  >
+                    <IconQadaa size="sm" />
+                    <span>ترحيل الكل للقضاء</span>
+                  </button>
+                </Tooltip>
               </div>
 
               {catchUpGroups.map((dateGroup) => (
@@ -556,58 +596,73 @@ export function QadaaView({
                             </div>
 
                             <div className="qadaa-actions">
-                              <button
-                                type="button"
-                                className="tap-btn"
-                                data-testid={`catchup-done-${item.action.id}-${item.logDate}`}
-                                aria-label={`تسجيل تم للعمل ${item.action.title}`}
-                                onClick={() => {
-                                  void handleCatchUpTap(
-                                    item.action,
-                                    item.logDate,
-                                    'DONE',
-                                    item.targetVersion?.id ?? null,
-                                    item.log?.note ?? null,
-                                    item.log?.note_updated_at ?? null,
-                                  );
-                                }}
+                              <Tooltip
+                                content="تسجيل «تم»"
+                                description={`تأكيد إتمام «${item.action.title}» في وقته`}
                               >
-                                <IconCheck size="sm" />
-                              </button>
-
-                              <button
-                                type="button"
-                                className="tap-btn"
-                                data-testid={`catchup-missed-${item.action.id}-${item.logDate}`}
-                                aria-label={`تسجيل فات للعمل ${item.action.title}`}
-                                onClick={() => {
-                                  void handleCatchUpTap(
-                                    item.action,
-                                    item.logDate,
-                                    'MISSED',
-                                    item.targetVersion?.id ?? null,
-                                    item.log?.note ?? null,
-                                    item.log?.note_updated_at ?? null,
-                                  );
-                                }}
-                              >
-                                <IconCross size="sm" />
-                              </button>
-
-                              {onOpenCellEditor && (
                                 <button
                                   type="button"
-                                  className="tap-btn tap-btn-more"
-                                  aria-label={`تعديل تفاصيل ${item.action.title} ليوم ${formatArabicDateFull(item.logDate)}`}
-                                  onClick={() =>
-                                    onOpenCellEditor({
-                                      action: item.action,
-                                      logDate: item.logDate,
-                                    })
-                                  }
+                                  className="tap-btn"
+                                  data-testid={`catchup-done-${item.action.id}-${item.logDate}`}
+                                  aria-label={`تسجيل تم للعمل ${item.action.title}`}
+                                  onClick={() => {
+                                    void handleCatchUpTap(
+                                      item.action,
+                                      item.logDate,
+                                      'DONE',
+                                      item.targetVersion?.id ?? null,
+                                      item.log?.note ?? null,
+                                      item.log?.note_updated_at ?? null,
+                                    );
+                                  }}
                                 >
-                                  <IconMoreDots size="sm" />
+                                  <IconCheck size="sm" />
                                 </button>
+                              </Tooltip>
+
+                              <Tooltip
+                                content="تسجيل «فات»"
+                                description={`تسجيل فوات «${item.action.title}» وإضافته للقضاء إن كان قابلاً`}
+                              >
+                                <button
+                                  type="button"
+                                  className="tap-btn"
+                                  data-testid={`catchup-missed-${item.action.id}-${item.logDate}`}
+                                  aria-label={`تسجيل فات للعمل ${item.action.title}`}
+                                  onClick={() => {
+                                    void handleCatchUpTap(
+                                      item.action,
+                                      item.logDate,
+                                      'MISSED',
+                                      item.targetVersion?.id ?? null,
+                                      item.log?.note ?? null,
+                                      item.log?.note_updated_at ?? null,
+                                    );
+                                  }}
+                                >
+                                  <IconCross size="sm" />
+                                </button>
+                              </Tooltip>
+
+                              {onOpenCellEditor && (
+                                <Tooltip
+                                  content="تعديل تفاصيل الخلية"
+                                  description="تحديد نسبة مئوية أو قضاء أو تعطيل أو كتابة ملاحظة"
+                                >
+                                  <button
+                                    type="button"
+                                    className="tap-btn tap-btn-more"
+                                    aria-label={`تعديل تفاصيل ${item.action.title} ليوم ${formatArabicDateFull(item.logDate)}`}
+                                    onClick={() =>
+                                      onOpenCellEditor({
+                                        action: item.action,
+                                        logDate: item.logDate,
+                                      })
+                                    }
+                                  >
+                                    <IconMoreDots size="sm" />
+                                  </button>
+                                </Tooltip>
                               )}
                             </div>
                           </div>
@@ -667,41 +722,51 @@ export function QadaaView({
 
                   <div className="qadaa-actions">
                     {item.isDismissedQadaa && (
-                      <button
-                        type="button"
-                        className="btn"
-                        data-testid={`qadaa-restore-${item.action.id}-${item.logDate}`}
-                        onClick={() => {
-                          void handleRestoreQadaa(
-                            item.action,
-                            item.logDate,
-                            item.targetVersion?.id ??
-                              item.log.target_version_id ??
-                              null,
-                            item.log.availability_override,
-                            item.log.note,
-                            item.log.note_updated_at,
-                          );
-                        }}
+                      <Tooltip
+                        content="إرجاع للقضاء"
+                        description="إعادة هذا العمل إلى قائمة القضاء المفتوحة لتتذكّر قضاءه"
                       >
-                        <IconQadaa size="sm" />
-                        <span>إرجاع للقضاء</span>
-                      </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          data-testid={`qadaa-restore-${item.action.id}-${item.logDate}`}
+                          onClick={() => {
+                            void handleRestoreQadaa(
+                              item.action,
+                              item.logDate,
+                              item.targetVersion?.id ??
+                                item.log.target_version_id ??
+                                null,
+                              item.log.availability_override,
+                              item.log.note,
+                              item.log.note_updated_at,
+                            );
+                          }}
+                        >
+                          <IconQadaa size="sm" />
+                          <span>إرجاع للقضاء</span>
+                        </button>
+                      </Tooltip>
                     )}
                     {onOpenCellEditor && (
-                      <button
-                        type="button"
-                        className="tap-btn tap-btn-more"
-                        aria-label={`تعديل تفاصيل ${item.action.title} ليوم ${formatArabicDateFull(item.logDate)}`}
-                        onClick={() =>
-                          onOpenCellEditor({
-                            action: item.action,
-                            logDate: item.logDate,
-                          })
-                        }
+                      <Tooltip
+                        content="تعديل تفاصيل الخلية"
+                        description="تعديل الحالة أو الملاحظة المسجلة لهذا اليوم"
                       >
-                        <IconMoreDots size="sm" />
-                      </button>
+                        <button
+                          type="button"
+                          className="tap-btn tap-btn-more"
+                          aria-label={`تعديل تفاصيل ${item.action.title} ليوم ${formatArabicDateFull(item.logDate)}`}
+                          onClick={() =>
+                            onOpenCellEditor({
+                              action: item.action,
+                              logDate: item.logDate,
+                            })
+                          }
+                        >
+                          <IconMoreDots size="sm" />
+                        </button>
+                      </Tooltip>
                     )}
                   </div>
                 </div>

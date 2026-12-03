@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { formatCountdownClock } from './cell-display';
+import { useMohasba } from '../store/mohasba-provider';
+import { formatCountdownClock, formatHhmmInTz } from './cell-display';
+import { Tooltip } from './tooltip';
 
 const SHOW_SECONDS_PREF_KEY = 'mohasba.countdown.showSeconds';
 const SHOW_SECONDS_EVENT = 'mohasba:countdown-show-seconds-change';
@@ -41,13 +43,28 @@ function subscribeShowSecondsPref(listener: () => void): () => void {
 interface PeriodCountdownProps {
   endInstant: number;
   isClosing: boolean;
+  ianaTimezone?: string;
+}
+
+function useOptionalIanaTimezone(): string | undefined {
+  try {
+    return useMohasba().settings?.iana_timezone;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
  * Live descending countdown to the end of the active period window.
  * Click toggles between `H:MM` and `H:MM:SS`; the choice persists on this device.
  */
-export function PeriodCountdown({ endInstant, isClosing }: PeriodCountdownProps) {
+export function PeriodCountdown({
+  endInstant,
+  isClosing,
+  ianaTimezone,
+}: PeriodCountdownProps) {
+  const ctxTimezone = useOptionalIanaTimezone();
+  const effectiveTimezone = ianaTimezone ?? ctxTimezone;
   const showSeconds = useSyncExternalStore(
     subscribeShowSecondsPref,
     getShowSecondsPrefSnapshot,
@@ -85,21 +102,32 @@ export function PeriodCountdown({ endInstant, isClosing }: PeriodCountdownProps)
   }
 
   const clock = formatCountdownClock(remainingMs, showSeconds);
+  const endTimeText = effectiveTimezone
+    ? formatHhmmInTz(endInstant, effectiveTimezone)
+    : new Date(endInstant).toLocaleTimeString('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      });
 
   return (
-    <button
-      type="button"
-      className={`window-countdown is-live-countdown ${isClosing ? 'closing' : ''}`}
-      data-testid="period-countdown"
-      aria-pressed={showSeconds}
-      aria-label={`الوقت المتبقي ${clock}، اضغط ${showSeconds ? 'لإخفاء' : 'لإظهار'} الثواني`}
-      title={showSeconds ? 'اضغط لإخفاء الثواني' : 'اضغط لإظهار الثواني'}
-      onClick={toggleSeconds}
+    <Tooltip
+      content={showSeconds ? 'إخفاء الثواني من العدّاد' : 'إظهار الثواني في العدّاد'}
+      description={`يتبقى ${clock} حتى نهاية الفترة (${endTimeText}) · اضغط لتبديل عرض الثواني`}
     >
-      <span>باقي</span>{' '}
-      <span dir="ltr" className="nums">
-        {clock}
-      </span>
-    </button>
+      <button
+        type="button"
+        className={`window-countdown is-live-countdown ${isClosing ? 'closing' : ''}`}
+        data-testid="period-countdown"
+        aria-pressed={showSeconds}
+        aria-label={`الوقت المتبقي ${clock}، اضغط ${showSeconds ? 'لإخفاء' : 'لإظهار'} الثواني`}
+        onClick={toggleSeconds}
+      >
+        <span>باقي</span>{' '}
+        <span dir="ltr" className="nums">
+          {clock}
+        </span>
+      </button>
+    </Tooltip>
   );
 }

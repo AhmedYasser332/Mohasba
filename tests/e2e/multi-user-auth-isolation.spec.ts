@@ -222,7 +222,7 @@ test.describe('Multi-User Auth Gate, Same-Browser Isolation, Offline Stay-Unlock
       .locator('.desktop-rail')
       .getByRole('button', { name: 'الإعدادات' })
       .click();
-    await page.getByTestId('accordion-toggle-backup').click();
+    await page.getByTestId('settings-nav-backup').click();
     await page.getByTestId('change-password-toggle-btn').click();
     await expect(page.getByTestId('change-password-form')).toBeVisible();
 

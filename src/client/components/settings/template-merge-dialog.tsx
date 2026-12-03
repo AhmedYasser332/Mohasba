@@ -24,6 +24,7 @@ import {
   IconPlus,
   IconX,
 } from '../icons';
+import { Tooltip } from '../tooltip';
 
 interface TemplateMergeDialogProps {
   open: boolean;
@@ -222,16 +223,18 @@ export function TemplateMergeDialog({
                 يُضيف الأعمال الجديدة فقط داخل فتراتك الحالية دون مسح أو تعديل أي سجل سابق.
               </p>
             </div>
-            <button
-              ref={closeBtnRef}
-              type="button"
-              className="btn btn-icon"
-              aria-label="إغلاق"
-              disabled={busy}
-              onClick={onClose}
-            >
-              <IconX size="sm" />
-            </button>
+            <Tooltip content="إغلاق" shortcut={['Esc']}>
+              <button
+                ref={closeBtnRef}
+                type="button"
+                className="btn btn-icon"
+                aria-label="إغلاق"
+                disabled={busy}
+                onClick={onClose}
+              >
+                <IconX size="sm" />
+              </button>
+            </Tooltip>
           </div>
 
           <div className="merge-dialog-body">
@@ -316,14 +319,19 @@ export function TemplateMergeDialog({
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    aria-expanded={allExpanded}
-                    onClick={handleToggleExpandAll}
+                  <Tooltip
+                    content={allExpanded ? 'طيّ جميع الفترات' : 'توسيع جميع الفترات'}
+                    description="يعرض أو يخفي الأعمال المقترحة داخل كل فترة."
                   >
-                    {allExpanded ? 'طيّ الكل' : 'توسيع الكل'}
-                  </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-expanded={allExpanded}
+                      onClick={handleToggleExpandAll}
+                    >
+                      {allExpanded ? 'طيّ الكل' : 'توسيع الكل'}
+                    </button>
+                  </Tooltip>
                 </div>
               </div>
 
@@ -474,37 +482,44 @@ export function TemplateMergeDialog({
           </div>
 
           <div className="dialog-foot">
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={onClose}
+            <Tooltip content="إلغاء وإغلاق النافذة" shortcut={['Esc']}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={onClose}
+              >
+                إلغاء
+              </button>
+            </Tooltip>
+            <Tooltip
+              content="دمج الأعمال المحددة"
+              description="يضيف الأعمال الجديدة المحددة فقط داخل فتراتك دون تعديل السجلات السابقة."
             >
-              إلغاء
-            </button>
-            <button
-              type="button"
-              className="btn btn-live"
-              data-testid="merge-confirm-btn"
-              disabled={busy || netNewCount === 0}
-              onClick={() => {
-                void onConfirmMerge({
-                  level: selectedLevel,
-                  active_from: activeFromIso,
-                  excluded_period_ids: excludedPeriodsByLevel[selectedLevel],
-                  excluded_action_ids: excludedActionsByLevel[selectedLevel],
-                });
-              }}
-            >
-              <IconPlus size="sm" />
-              <span>
-                {busy
-                  ? 'جاري الدمج...'
-                  : netNewCount === 0
-                    ? 'جميع أعمال هذا المستوى موجودة بالفعل'
-                    : `إضافة ${formatArabicCount(netNewCount, ARABIC_NOUN_FORMS.action)}`}
-              </span>
-            </button>
+              <button
+                type="button"
+                className="btn btn-live"
+                data-testid="merge-confirm-btn"
+                disabled={busy || netNewCount === 0}
+                onClick={() => {
+                  void onConfirmMerge({
+                    level: selectedLevel,
+                    active_from: activeFromIso,
+                    excluded_period_ids: excludedPeriodsByLevel[selectedLevel],
+                    excluded_action_ids: excludedActionsByLevel[selectedLevel],
+                  });
+                }}
+              >
+                <IconPlus size="sm" />
+                <span>
+                  {busy
+                    ? 'جاري الدمج...'
+                    : netNewCount === 0
+                      ? 'جميع أعمال هذا المستوى موجودة بالفعل'
+                      : `إضافة ${formatArabicCount(netNewCount, ARABIC_NOUN_FORMS.action)}`}
+                </span>
+              </button>
+            </Tooltip>
           </div>
         </div>
       )}

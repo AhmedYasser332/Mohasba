@@ -1,4 +1,9 @@
-import { addDaysIso, isPeriodArchivedOnDate, type Period } from '@/domain';
+import {
+  DAILY_WRAPUP_TAB_ID,
+  addDaysIso,
+  isPeriodArchivedOnDate,
+  type Period,
+} from '@/domain';
 
 export type SwipeDirection = 'next' | 'prev';
 
@@ -20,7 +25,11 @@ export function getOrderedPeriodIdsForDate(
       (p) => p.side === 'DAILY_GROUP' && !isPeriodArchivedOnDate(p, isoDate),
     )
     .sort((a, b) => a.sort_order - b.sort_order);
-  return [...timeBound.map((p) => p.id), ...dailyGroups.map((g) => g.id)];
+  return [
+    ...timeBound.map((p) => p.id),
+    ...(dailyGroups.length > 0 ? [DAILY_WRAPUP_TAB_ID] : []),
+    ...dailyGroups.map((g) => g.id),
+  ];
 }
 
 /**

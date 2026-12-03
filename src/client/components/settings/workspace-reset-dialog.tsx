@@ -13,6 +13,7 @@ import {
   IconTrash,
   IconX,
 } from '../icons';
+import { Tooltip } from '../tooltip';
 
 interface WorkspaceResetDialogProps {
   open: boolean;
@@ -80,15 +81,17 @@ export function WorkspaceResetDialog({
                 إجراء نهائي يعيد فتح شاشة القوالب الـ 3 من البداية
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label="إغلاق"
-              disabled={busy}
-              onClick={handleClose}
-            >
-              <IconX size="sm" />
-            </button>
+            <Tooltip content="إغلاق" shortcut={['Esc']}>
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="إغلاق"
+                disabled={busy}
+                onClick={handleClose}
+              >
+                <IconX size="sm" />
+              </button>
+            </Tooltip>
           </div>
 
           <div className="dialog-body" id={descId}>
@@ -128,27 +131,32 @@ export function WorkspaceResetDialog({
               <span className="pref-heading">
                 1. يُنصح بتنزيل نسخة احتياطية قبل التصفير:
               </span>
-              <button
-                ref={safeActionRef}
-                type="button"
-                className="btn"
-                data-testid="reset-backup-first-btn"
-                disabled={busy || exportBusy}
-                onClick={() => {
-                  void onDownloadBackup().then((ok) => {
-                    if (ok) setBackupSaved(true);
-                  });
-                }}
+              <Tooltip
+                content="تنزيل نسخة احتياطية JSON أولاً"
+                description="ينزّل نسخة كاملة من جدولك وسجلاتك قبل التصفير لتتمكن من استعادتها لاحقاً."
               >
-                {backupSaved ? <IconCheck size="sm" /> : <IconDownload size="sm" />}
-                <span>
-                  {exportBusy
-                    ? 'جاري تنزيل النسخة...'
-                    : backupSaved
-                      ? 'تم تنزيل النسخة الاحتياطية JSON'
-                      : 'تنزيل نسخة احتياطية JSON أولاً'}
-                </span>
-              </button>
+                <button
+                  ref={safeActionRef}
+                  type="button"
+                  className="btn"
+                  data-testid="reset-backup-first-btn"
+                  disabled={busy || exportBusy}
+                  onClick={() => {
+                    void onDownloadBackup().then((ok) => {
+                      if (ok) setBackupSaved(true);
+                    });
+                  }}
+                >
+                  {backupSaved ? <IconCheck size="sm" /> : <IconDownload size="sm" />}
+                  <span>
+                    {exportBusy
+                      ? 'جاري تنزيل النسخة...'
+                      : backupSaved
+                        ? 'تم تنزيل النسخة الاحتياطية JSON'
+                        : 'تنزيل نسخة احتياطية JSON أولاً'}
+                  </span>
+                </button>
+              </Tooltip>
             </div>
 
             <label className="field-label">
@@ -169,31 +177,38 @@ export function WorkspaceResetDialog({
           </div>
 
           <div className="dialog-foot">
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={handleClose}
+            <Tooltip content="إلغاء التصفير" shortcut={['Esc']}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={handleClose}
+              >
+                إلغاء
+              </button>
+            </Tooltip>
+            <Tooltip
+              content="تأكيد التصفير النهائي"
+              description="يمسح الفترات والأعمال والسجلات ويعيد فتح شاشة اختيار القالب من البداية."
             >
-              إلغاء
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger"
-              data-testid="reset-confirm-submit-btn"
-              disabled={busy || !confirmMatches}
-              onClick={() => {
-                void onConfirmReset().then(() => {
-                  setConfirmText('');
-                  setBackupSaved(false);
-                });
-              }}
-            >
-              <IconTrash size="sm" />
-              <span>
-                {busy ? 'جاري التصفير...' : 'تصفير والعودة لاختيار المستوى'}
-              </span>
-            </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                data-testid="reset-confirm-submit-btn"
+                disabled={busy || !confirmMatches}
+                onClick={() => {
+                  void onConfirmReset().then(() => {
+                    setConfirmText('');
+                    setBackupSaved(false);
+                  });
+                }}
+              >
+                <IconTrash size="sm" />
+                <span>
+                  {busy ? 'جاري التصفير...' : 'تصفير والعودة لاختيار المستوى'}
+                </span>
+              </button>
+            </Tooltip>
           </div>
         </div>
       )}

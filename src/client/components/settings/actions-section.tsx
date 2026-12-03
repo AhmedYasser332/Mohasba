@@ -560,57 +560,10 @@ export function ActionsSection() {
     : null;
 
   return (
-    <div>
-      <div className="settings-section-bar">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className="btn"
-            data-testid="actions-expand-all-btn"
-            disabled={visiblePeriods.length === 0 || allPeriodsExpanded}
-            onClick={expandAllPeriods}
-          >
-            توسيع الفترات
-          </button>
-          <button
-            type="button"
-            className="btn"
-            data-testid="actions-collapse-all-btn"
-            disabled={expandedPeriodIds.size === 0}
-            onClick={collapseAllPeriods}
-          >
-            طيّ الفترات
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {archivedCount > 0 && (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setShowArchived((prev) => !prev)}
-            >
-              {showArchived ? 'إخفاء المؤرشف' : `عرض المؤرشف (${archivedCount})`}
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-live"
-            data-testid="add-action-btn"
-            disabled={!isOnline || busy || periods.length === 0}
-            onClick={openCreateDialog}
-          >
-            <IconPlus size="sm" />
-            <span>إضافة عمل</span>
-          </button>
-        </div>
-      </div>
-
+    <div className="settings-sections-stack">
       {feedback && (
-        <div className="p-3 pb-0">
-          <div className={`status-note ${feedback.isError ? 'is-error' : ''}`}>
-            {feedback.text}
-          </div>
+        <div className={`status-note ${feedback.isError ? 'is-error' : ''}`}>
+          {feedback.text}
         </div>
       )}
 
@@ -618,230 +571,345 @@ export function ActionsSection() {
         {liveAnnouncement}
       </div>
 
-      <div>
-        {visiblePeriods.map((period) => {
-          const visibleInPeriod = visibleActionsByPeriod.get(period.id) ?? [];
-          if (
-            visibleInPeriod.length === 0 &&
-            period.archived_at !== null
-          ) {
-            return null;
-          }
-
-          const isPeriodOpen = expandedPeriodIds.has(period.id);
-          const groupDropProps = getGroupDropProps(period.id);
-          const isOverGroup = groupDropProps['data-dnd-group-over'] === 'true';
-
-          return (
-            <div
-              key={period.id}
-              className="nested-period-group"
-              {...groupDropProps}
+      <section className="settings-group" aria-labelledby="actions-group-title">
+        <div className="settings-group-header">
+          <div className="settings-group-heading">
+            <h3 id="actions-group-title" className="settings-group-title">
+              قائمة الأعمال حسب الفترات
+            </h3>
+            <p className="settings-group-desc">
+              اسحب من مقبض الترتيب لنقل العمل داخل الفترة أو بين الفترات؛ الأرشفة تحفظ السجل التاريخي بالكامل.
+            </p>
+          </div>
+          <div className="settings-group-actions">
+            <Tooltip
+              content="توسيع كل الفترات"
+              description="يفتح جميع مجموعات الفترات لعرض الأعمال بداخلها."
             >
-              <h4 className="nested-period-heading">
+              <button
+                type="button"
+                className="btn"
+                data-testid="actions-expand-all-btn"
+                disabled={visiblePeriods.length === 0 || allPeriodsExpanded}
+                onClick={expandAllPeriods}
+              >
+                توسيع الفترات
+              </button>
+            </Tooltip>
+            <Tooltip
+              content="طيّ كل الفترات"
+              description="يغلق جميع مجموعات الفترات للاختصار."
+            >
+              <button
+                type="button"
+                className="btn"
+                data-testid="actions-collapse-all-btn"
+                disabled={expandedPeriodIds.size === 0}
+                onClick={collapseAllPeriods}
+              >
+                طيّ الفترات
+              </button>
+            </Tooltip>
+            {archivedCount > 0 && (
+              <Tooltip
+                content={showArchived ? 'إخفاء الأعمال المؤرشفة' : 'عرض الأعمال المؤرشفة'}
+                description="يُظهر أو يخفي الأعمال المؤرشفة لإمكانية استعادتها أو حذفها نهائياً."
+              >
                 <button
                   type="button"
-                  id={`actions-period-trigger-${period.id}`}
-                  className={`nested-period-trigger ${isOverGroup ? 'is-drop-target' : ''}`}
-                  data-testid={`actions-period-toggle-${period.id}`}
-                  aria-expanded={isPeriodOpen}
-                  aria-controls={`actions-period-panel-${period.id}`}
-                  onClick={() => togglePeriodExpanded(period.id)}
+                  className="btn"
+                  onClick={() => setShowArchived((prev) => !prev)}
                 >
-                  <span className="accordion-title-group">
-                    <IconChevronDown
-                      size="sm"
-                      className={`accordion-chevron ${isPeriodOpen ? '' : 'is-closed'}`}
-                    />
-                    <span>{period.title}</span>
-                  </span>
-                  <span className="count-chip nums">
-                    {visibleInPeriod.length}
-                  </span>
+                  {showArchived ? 'إخفاء المؤرشف' : `عرض المؤرشف (${archivedCount})`}
                 </button>
-              </h4>
+              </Tooltip>
+            )}
+            <Tooltip
+              content="إضافة عمل جديد"
+              description={
+                isOnline
+                  ? 'ينشئ عملاً جديداً ضمن الفترة المختارة مع تحديد خصائص القضاء والنسبة والمسجد.'
+                  : 'إضافة الأعمال متاحة أثناء الاتصال بالإنترنت فقط.'
+              }
+            >
+              <button
+                type="button"
+                className="btn btn-live"
+                data-testid="add-action-btn"
+                disabled={!isOnline || busy || periods.length === 0}
+                onClick={openCreateDialog}
+              >
+                <IconPlus size="sm" />
+                <span>إضافة عمل</span>
+              </button>
+            </Tooltip>
+          </div>
+        </div>
 
-              {isPeriodOpen && (
-                <div
-                  id={`actions-period-panel-${period.id}`}
-                  role="region"
-                  aria-labelledby={`actions-period-trigger-${period.id}`}
-                  className={`nested-period-body ${isOverGroup ? 'is-drop-target' : ''}`}
-                >
-                  {visibleInPeriod.length === 0 ? (
-                    <div className="empty-state">
-                      <span>لا توجد أعمال في هذه الفترة؛ اسحب عملاً هنا لإضافته.</span>
-                    </div>
-                  ) : (
-                    visibleInPeriod.map((action) => {
-                      const activeTarget = resolveActiveTargetVersion(
-                        targetVersions,
-                        action.id,
-                        effectiveToday,
-                      );
-                      const isArchived = action.archived_at !== null;
-                      const itemProps = getItemProps(action.id);
-                      const isDragging =
-                        itemProps['data-dnd-dragging'] === 'true';
-                      const dropPos = itemProps['data-dnd-drop-position'];
+        <div className="settings-group-body">
+          {visiblePeriods.map((period) => {
+            const visibleInPeriod = visibleActionsByPeriod.get(period.id) ?? [];
+            if (
+              visibleInPeriod.length === 0 &&
+              period.archived_at !== null
+            ) {
+              return null;
+            }
 
-                      return (
-                        <div
-                          key={action.id}
-                          {...itemProps}
-                          className={[
-                            'schema-item-row',
-                            isArchived ? 'is-archived' : '',
-                            isDragging ? 'is-dragging' : '',
-                            dropPos === 'before' ? 'is-drop-before' : '',
-                            dropPos === 'after' ? 'is-drop-after' : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' ')}
-                          data-testid={`settings-action-${action.id}`}
-                        >
-                          <div className="schema-row-lead">
-                            <Tooltip
-                              content={
-                                isOnline
-                                  ? 'اسحب لإعادة الترتيب أو النقل لفترة أخرى (أو Alt مع الأسهم)'
-                                  : 'إعادة الترتيب متاحة عند الاتصال بالإنترنت فقط'
-                              }
-                            >
-                              <button
-                                type="button"
-                                className="drag-handle"
-                                data-testid={`action-drag-handle-${action.id}`}
-                                aria-label={`إعادة ترتيب ${action.title}`}
-                                {...getHandleProps(action.id)}
-                              >
-                                <IconGripVertical size="sm" />
-                              </button>
-                            </Tooltip>
+            const isPeriodOpen = expandedPeriodIds.has(period.id);
+            const groupDropProps = getGroupDropProps(period.id);
+            const isOverGroup = groupDropProps['data-dnd-group-over'] === 'true';
 
-                            <div className="schema-item-main">
-                              <div className="action-title-line">
-                                <span className="action-title">
-                                  {action.title}
-                                </span>
-                                {activeTarget && (
-                                  <span className="target-tag">
-                                    {activeTarget.target_label}
-                                  </span>
-                                )}
-                                {isArchived && (
-                                  <span className="target-tag">مؤرشف</span>
-                                )}
-                              </div>
-                              <div className="schema-item-meta">
-                                {action.is_qadaa_eligible && <span>يُقضى</span>}
-                                {action.supports_percentage && (
-                                  <span>نسبة مئوية</span>
-                                )}
-                                {action.is_mosque_action && <span>مسجد</span>}
-                                {action.analytics_role !== 'standard' && (
-                                  <span>
-                                    {ROLE_LABELS[action.analytics_role]}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
+            return (
+              <div
+                key={period.id}
+                className="nested-period-group"
+                {...groupDropProps}
+              >
+                <h4 className="nested-period-heading">
+                  <Tooltip
+                    content={isPeriodOpen ? `طيّ أعمال ${period.title}` : `عرض أعمال ${period.title}`}
+                    description="اضغط لفتح أو إغلاق قائمة الأعمال داخل هذه الفترة."
+                  >
+                    <button
+                      type="button"
+                      id={`actions-period-trigger-${period.id}`}
+                      className={`nested-period-trigger ${isOverGroup ? 'is-drop-target' : ''}`}
+                      data-testid={`actions-period-toggle-${period.id}`}
+                      aria-expanded={isPeriodOpen}
+                      aria-controls={`actions-period-panel-${period.id}`}
+                      onClick={() => togglePeriodExpanded(period.id)}
+                    >
+                      <span className="accordion-title-group">
+                        <IconChevronDown
+                          size="sm"
+                          className={`accordion-chevron ${isPeriodOpen ? '' : 'is-closed'}`}
+                        />
+                        <span>{period.title}</span>
+                      </span>
+                      <span className="count-chip nums">
+                        {visibleInPeriod.length}
+                      </span>
+                    </button>
+                  </Tooltip>
+                </h4>
 
-                          <div className="schema-item-actions">
-                            <div className="schema-action-cluster">
-                              <button
-                                type="button"
-                                className="btn"
-                                data-testid={`action-rename-${action.id}`}
-                                disabled={!isOnline || busy}
-                                onClick={() => {
-                                  setRenameTarget(action);
-                                  setRenameTitle(action.title);
-                                }}
-                              >
-                                <span>
-                                  {AR_STRINGS.settings.simpleRenameAction}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn"
-                                data-testid={`action-evolve-${action.id}`}
-                                disabled={!isOnline || busy}
-                                onClick={() => setEvolveAction(action)}
-                              >
-                                <IconTarget size="sm" />
-                                <span>
-                                  {AR_STRINGS.settings.evolveTargetAction}
-                                </span>
-                              </button>
-                            </div>
+                {isPeriodOpen && (
+                  <div
+                    id={`actions-period-panel-${period.id}`}
+                    role="region"
+                    aria-labelledby={`actions-period-trigger-${period.id}`}
+                    className={`nested-period-body ${isOverGroup ? 'is-drop-target' : ''}`}
+                  >
+                    {visibleInPeriod.length === 0 ? (
+                      <div className="empty-state">
+                        <span>لا توجد أعمال في هذه الفترة؛ اسحب عملاً هنا لإضافته.</span>
+                      </div>
+                    ) : (
+                      visibleInPeriod.map((action) => {
+                        const activeTarget = resolveActiveTargetVersion(
+                          targetVersions,
+                          action.id,
+                          effectiveToday,
+                        );
+                        const isArchived = action.archived_at !== null;
+                        const itemProps = getItemProps(action.id);
+                        const isDragging =
+                          itemProps['data-dnd-dragging'] === 'true';
+                        const dropPos = itemProps['data-dnd-drop-position'];
 
-                            <div className="schema-action-cluster">
-                              <button
-                                type="button"
-                                className="btn"
-                                data-testid={`action-edit-${action.id}`}
-                                disabled={!isOnline || busy}
-                                onClick={() => openEditDialog(action)}
-                              >
-                                <IconEdit size="sm" />
-                                <span>خصائص</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn"
-                                disabled={!isOnline || busy}
-                                onClick={() => {
-                                  void handleToggleArchive(action);
-                                }}
-                              >
-                                {isArchived ? (
-                                  <>
-                                    <IconRefresh size="sm" />
-                                    <span>
-                                      {AR_STRINGS.settings.restoreAction}
-                                    </span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <IconArchive size="sm" />
-                                    <span>
-                                      {AR_STRINGS.settings.archiveAction}
-                                    </span>
-                                  </>
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger"
-                                data-testid={`action-delete-${action.id}`}
-                                title={
+                        return (
+                          <div
+                            key={action.id}
+                            {...itemProps}
+                            className={[
+                              'schema-item-row',
+                              isArchived ? 'is-archived' : '',
+                              isDragging ? 'is-dragging' : '',
+                              dropPos === 'before' ? 'is-drop-before' : '',
+                              dropPos === 'after' ? 'is-drop-after' : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' ')}
+                            data-testid={`settings-action-${action.id}`}
+                          >
+                            <div className="schema-row-lead">
+                              <Tooltip
+                                content="إعادة ترتيب أو نقل العمل"
+                                description={
                                   isOnline
-                                    ? `حذف عمل ${action.title}`
-                                    : 'الحذف متاح عند الاتصال بالإنترنت فقط'
+                                    ? 'اسحب لإعادة الترتيب أو النقل لفترة أخرى.'
+                                    : 'إعادة الترتيب متاحة عند الاتصال بالإنترنت فقط.'
                                 }
-                                disabled={!isOnline || busy}
-                                onClick={() => {
-                                  void handleRequestDeleteAction(action);
-                                }}
+                                shortcut={['Alt', '↑ / ↓']}
                               >
-                                <IconTrash size="sm" />
-                                <span>حذف</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  className="drag-handle"
+                                  data-testid={`action-drag-handle-${action.id}`}
+                                  aria-label={`إعادة ترتيب ${action.title}`}
+                                  {...getHandleProps(action.id)}
+                                >
+                                  <IconGripVertical size="sm" />
+                                </button>
+                              </Tooltip>
+
+                              <div className="schema-item-main">
+                                <div className="action-title-line">
+                                  <span className="action-title">
+                                    {action.title}
+                                  </span>
+                                  {activeTarget && (
+                                    <span className="target-tag">
+                                      {activeTarget.target_label}
+                                    </span>
+                                  )}
+                                  {isArchived && (
+                                    <span className="target-tag">مؤرشف</span>
+                                  )}
+                                </div>
+                                <div className="schema-item-meta">
+                                  {action.is_qadaa_eligible && <span>يُقضى</span>}
+                                  {action.supports_percentage && (
+                                    <span>نسبة مئوية</span>
+                                  )}
+                                  {action.is_mosque_action && <span>مسجد</span>}
+                                  {action.analytics_role !== 'standard' && (
+                                    <span>
+                                      {ROLE_LABELS[action.analytics_role]}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="schema-item-actions">
+                              <div className="schema-action-cluster">
+                                <Tooltip
+                                  content="تعديل الاسم فقط"
+                                  description="يغيّر اسم العمل الظاهر دون فتح نسخة هدف جديدة أو التأثير على السجلات السابقة."
+                                >
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    data-testid={`action-rename-${action.id}`}
+                                    disabled={!isOnline || busy}
+                                    onClick={() => {
+                                      setRenameTarget(action);
+                                      setRenameTitle(action.title);
+                                    }}
+                                  >
+                                    <span>
+                                      {AR_STRINGS.settings.simpleRenameAction}
+                                    </span>
+                                  </button>
+                                </Tooltip>
+                                <Tooltip
+                                  content="تطوير الهدف"
+                                  description="يضيف نسخة هدف جديدة بتاريخ سريان محدد لحفظ تاريخ التدرّج ونتائج القضاء السابقة."
+                                >
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    data-testid={`action-evolve-${action.id}`}
+                                    disabled={!isOnline || busy}
+                                    onClick={() => setEvolveAction(action)}
+                                  >
+                                    <IconTarget size="sm" />
+                                    <span>
+                                      {AR_STRINGS.settings.evolveTargetAction}
+                                    </span>
+                                  </button>
+                                </Tooltip>
+                              </div>
+
+                              <div className="schema-action-cluster">
+                                <Tooltip
+                                  content="تعديل خصائص العمل"
+                                  description="ضبط الفترة، القضاء، النسبة المئوية، المسجد، أيام التعطيل، والدور التحليلي."
+                                >
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    data-testid={`action-edit-${action.id}`}
+                                    disabled={!isOnline || busy}
+                                    onClick={() => openEditDialog(action)}
+                                  >
+                                    <IconEdit size="sm" />
+                                    <span>خصائص</span>
+                                  </button>
+                                </Tooltip>
+                                <Tooltip
+                                  content={
+                                    isArchived
+                                      ? 'استعادة العمل المؤرشف'
+                                      : 'أرشفة العمل'
+                                  }
+                                  description={
+                                    isArchived
+                                      ? 'يُعيد العمل للظهور في الجدول اليومي والأسبوعي.'
+                                      : 'يُخفي العمل من الجداول الجديدة مع الحفاظ الكامل على تاريخه وإحصائياته.'
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    disabled={!isOnline || busy}
+                                    onClick={() => {
+                                      void handleToggleArchive(action);
+                                    }}
+                                  >
+                                    {isArchived ? (
+                                      <>
+                                        <IconRefresh size="sm" />
+                                        <span>
+                                          {AR_STRINGS.settings.restoreAction}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <IconArchive size="sm" />
+                                        <span>
+                                          {AR_STRINGS.settings.archiveAction}
+                                        </span>
+                                      </>
+                                    )}
+                                  </button>
+                                </Tooltip>
+                                <Tooltip
+                                  content={`حذف عمل ${action.title}`}
+                                  description={
+                                    isOnline
+                                      ? 'يحذف العمل نهائياً (أو يقترح الأرشفة أولاً إذا كان مرتبطاً بسجلات).'
+                                      : 'الحذف متاح عند الاتصال بالإنترنت فقط.'
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger"
+                                    data-testid={`action-delete-${action.id}`}
+                                    disabled={!isOnline || busy}
+                                    onClick={() => {
+                                      void handleRequestDeleteAction(action);
+                                    }}
+                                  >
+                                    <IconTrash size="sm" />
+                                    <span>حذف</span>
+                                  </button>
+                                </Tooltip>
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       <PointerDragGhost dragState={dragState} />
 
@@ -862,14 +930,16 @@ export function ActionsSection() {
               <h2 className="dialog-title" id="action-dialog-title">
                 {form.id ? `تعديل خصائص: ${form.title}` : 'إضافة عمل جديد'}
               </h2>
-              <button
-                type="button"
-                className="btn btn-icon"
-                aria-label="إغلاق"
-                onClick={() => setEditDialogOpen(false)}
-              >
-                <IconCross size="sm" />
-              </button>
+              <Tooltip content="إغلاق" shortcut={['Esc']}>
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  aria-label="إغلاق"
+                  onClick={() => setEditDialogOpen(false)}
+                >
+                  <IconCross size="sm" />
+                </button>
+              </Tooltip>
             </div>
 
             <div className="dialog-body dialog-body-scroll">
@@ -1124,14 +1194,16 @@ export function ActionsSection() {
               <h2 className="dialog-title" id="simple-rename-title">
                 {AR_STRINGS.settings.simpleRenameAction}
               </h2>
-              <button
-                type="button"
-                className="btn btn-icon"
-                aria-label="إغلاق"
-                onClick={() => setRenameTarget(null)}
-              >
-                <IconCross size="sm" />
-              </button>
+              <Tooltip content="إغلاق" shortcut={['Esc']}>
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  aria-label="إغلاق"
+                  onClick={() => setRenameTarget(null)}
+                >
+                  <IconCross size="sm" />
+                </button>
+              </Tooltip>
             </div>
             <div className="dialog-body">
               <span className="panel-meta">

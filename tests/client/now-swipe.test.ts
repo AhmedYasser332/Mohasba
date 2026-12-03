@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { resolveNowSwipeNavigation } from '@/client/utils/now-swipe';
+import {
+  getOrderedPeriodIdsForDate,
+  resolveNowSwipeNavigation,
+} from '@/client/utils/now-swipe';
+import { DAILY_WRAPUP_TAB_ID } from '@/domain';
 import { buildStarterPack } from '@/domain/starter-pack';
 
 describe('resolveNowSwipeNavigation (RTL book swipe across periods & days)', () => {
@@ -12,10 +16,19 @@ describe('resolveNowSwipeNavigation (RTL book swipe across periods & days)', () 
     .filter((p) => p.side === 'DAILY_GROUP')
     .sort((a, b) => a.sort_order - b.sort_order)
     .map((p) => p.id);
-  const allTabIds = [...timeIds, ...dailyIds];
+  const allTabIds = [...timeIds, DAILY_WRAPUP_TAB_ID, ...dailyIds];
 
-  it('moves forward through TIME_BOUND periods into DAILY_GROUP tabs on the same day', () => {
-    const res = resolveNowSwipeNavigation({
+  it('orders DAILY_WRAPUP_TAB_ID between TIME_BOUND periods and DAILY_GROUP tabs when daily groups exist', () => {
+    expect(getOrderedPeriodIdsForDate(periods, '2026-11-29')).toEqual(
+      allTabIds,
+    );
+
+    const timeOnly = periods.filter((p) => p.side === 'TIME_BOUND');
+    expect(getOrderedPeriodIdsForDate(timeOnly, '2026-11-29')).toEqual(timeIds);
+  });
+
+  it('moves forward from last TIME_BOUND period directly to DAILY_WRAPUP_TAB_ID and then to first DAILY_GROUP', () => {
+    const toWrapUp = resolveNowSwipeNavigation({
       selectedDate: '2026-11-29',
       currentTabId: timeIds[timeIds.length - 1]!,
       orderedTabIds: allTabIds,
@@ -24,9 +37,41 @@ describe('resolveNowSwipeNavigation (RTL book swipe across periods & days)', () 
       fullDayMode: false,
     });
 
-    expect(res).toEqual({
+    expect(toWrapUp).toEqual({
+      date: '2026-11-29',
+      periodId: DAILY_WRAPUP_TAB_ID,
+      crossedDay: false,
+    });
+
+    const toFirstDaily = resolveNowSwipeNavigation({
+      selectedDate: '2026-11-29',
+      currentTabId: DAILY_WRAPUP_TAB_ID,
+      orderedTabIds: allTabIds,
+      periods,
+      direction: 'next',
+      fullDayMode: false,
+    });
+
+    expect(toFirstDaily).toEqual({
       date: '2026-11-29',
       periodId: dailyIds[0],
+      crossedDay: false,
+    });
+  });
+
+  it('moves backward from DAILY_WRAPUP_TAB_ID to last TIME_BOUND period', () => {
+    const res = resolveNowSwipeNavigation({
+      selectedDate: '2026-11-29',
+      currentTabId: DAILY_WRAPUP_TAB_ID,
+      orderedTabIds: allTabIds,
+      periods,
+      direction: 'prev',
+      fullDayMode: false,
+    });
+
+    expect(res).toEqual({
+      date: '2026-11-29',
+      periodId: timeIds[timeIds.length - 1],
       crossedDay: false,
     });
   });

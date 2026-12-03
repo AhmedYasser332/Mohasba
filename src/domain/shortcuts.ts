@@ -13,16 +13,21 @@ export const SHORTCUT_ACTION_IDS = [
   'nav_settings',
   'jump_today',
   'undo',
+  'redo',
+  'toggle_theme',
+  'sync_now',
+  'toggle_now_mode',
   'open_shortcuts_help',
 ] as const;
 
 export type KnownShortcutActionId = (typeof SHORTCUT_ACTION_IDS)[number];
 
-export type ShortcutScope = 'global' | 'week' | 'now_or_week';
+export type ShortcutScope = 'global' | 'week' | 'now' | 'now_or_week';
 
 export interface ShortcutDefinition {
   id: KnownShortcutActionId;
   labelAr: string;
+  descriptionAr: string;
   scope: ShortcutScope;
   requiresModifier: boolean;
   defaultBinding: KeyboardShortcutBinding;
@@ -32,6 +37,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'toggle_sidebar',
     labelAr: 'إظهار / إخفاء الشريط الجانبي',
+    descriptionAr: 'يُظهر القائمة الجانبية أو يطويها لتوسيع مساحة العرض',
     scope: 'global',
     requiresModifier: true,
     defaultBinding: { code: 'KeyI', ctrl: true },
@@ -39,6 +45,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'toggle_one_glance',
     labelAr: 'تبديل وضع «نظرة واحدة»',
+    descriptionAr: 'يعرض الأسبوع كاملاً في شبكة مضغوطة لنظرة شاملة سريعة',
     scope: 'week',
     requiresModifier: true,
     defaultBinding: { code: 'KeyO', alt: true },
@@ -46,6 +53,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'nav_now',
     labelAr: 'الانتقال إلى «الآن»',
+    descriptionAr: 'يفتح شاشة «الآن» لمتابعة الفترة الحالية وأعمال اليوم',
     scope: 'global',
     requiresModifier: true,
     defaultBinding: { code: 'Digit1', alt: true },
@@ -53,6 +61,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'nav_week',
     labelAr: 'الانتقال إلى «الجدول الأسبوعي»',
+    descriptionAr: 'يفتح جدول المحاسبة الأسبوعي لتسجيل ومتابعة الأيام',
     scope: 'global',
     requiresModifier: true,
     defaultBinding: { code: 'Digit2', alt: true },
@@ -60,6 +69,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'nav_qadaa',
     labelAr: 'الانتقال إلى «القضاء»',
+    descriptionAr: 'يفتح سجل القضاء والاستدراك للأعمال الفائتة',
     scope: 'global',
     requiresModifier: true,
     defaultBinding: { code: 'Digit3', alt: true },
@@ -67,6 +77,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'nav_analytics',
     labelAr: 'الانتقال إلى «التحليلات»',
+    descriptionAr: 'يفتح لوحة التحليلات والإحصائيات الأسبوعية والالتزام',
     scope: 'global',
     requiresModifier: true,
     defaultBinding: { code: 'Digit4', alt: true },
@@ -74,6 +85,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'nav_settings',
     labelAr: 'الانتقال إلى «الإعدادات»',
+    descriptionAr: 'يفتح صفحة الإعدادات وإدارة الفترات والأعمال والاختصارات',
     scope: 'global',
     requiresModifier: true,
     defaultBinding: { code: 'Digit5', alt: true },
@@ -81,6 +93,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'jump_today',
     labelAr: 'القفز إلى اليوم الحالي',
+    descriptionAr: 'ينقل العرض مباشرة إلى تاريخ اليوم الإسلامي الحالي',
     scope: 'now_or_week',
     requiresModifier: true,
     defaultBinding: { code: 'KeyT', alt: true },
@@ -88,18 +101,57 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
     id: 'undo',
     labelAr: 'التراجع عن آخر تعديل',
+    descriptionAr: 'يتراجع عن آخر تعديل سُجّل في الخلايا',
     scope: 'global',
     requiresModifier: true,
     defaultBinding: { code: 'KeyZ', ctrl: true },
   },
   {
+    id: 'redo',
+    labelAr: 'إعادة آخر تعديل',
+    descriptionAr: 'يعيد تنفيذ آخر تعديل تم التراجع عنه في الجدول',
+    scope: 'week',
+    requiresModifier: true,
+    defaultBinding: { code: 'KeyZ', ctrl: true, shift: true },
+  },
+  {
+    id: 'toggle_theme',
+    labelAr: 'تبديل المظهر الفاتح / الداكن',
+    descriptionAr: 'يبدّل بين الوضع النهاري الفاتح والوضع الليلي الداكن',
+    scope: 'global',
+    requiresModifier: true,
+    defaultBinding: { code: 'KeyD', alt: true },
+  },
+  {
+    id: 'sync_now',
+    labelAr: 'مزامنة البيانات الآن',
+    descriptionAr: 'يُرسل التعديلات المعلّقة ويجلب أحدث البيانات من الخادم فوراً',
+    scope: 'global',
+    requiresModifier: true,
+    defaultBinding: { code: 'KeyS', alt: true },
+  },
+  {
+    id: 'toggle_now_mode',
+    labelAr: 'تبديل عرض شاشة «الآن»',
+    descriptionAr: 'يبدّل بين عرض الفترة المحددة وعرض اليوم الكامل في شاشة الآن',
+    scope: 'now',
+    requiresModifier: true,
+    defaultBinding: { code: 'KeyF', alt: true },
+  },
+  {
     id: 'open_shortcuts_help',
     labelAr: 'عرض خريطة الاختصارات',
+    descriptionAr: 'يعرض نافذة مرجع اختصارات لوحة المفاتيح المتاحة',
     scope: 'global',
     requiresModifier: false,
     defaultBinding: { code: 'Slash', shift: true },
   },
 ] as const;
+
+const SHORTCUT_DEFINITION_MAP = new Map<
+  KnownShortcutActionId,
+  ShortcutDefinition
+>(SHORTCUT_DEFINITIONS.map((def) => [def.id, def]));
 
 export const DEFAULT_KEYBOARD_SHORTCUTS: Record<
   KnownShortcutActionId,
@@ -166,6 +218,19 @@ const ARABIC_101_LETTER_LABELS: Record<string, string> = {
 };
 
 /**
+ * Returns the canonical shortcut definition for a known shortcut action ID.
+ */
+export function getShortcutDefinition(
+  id: KnownShortcutActionId,
+): ShortcutDefinition {
+  const def = SHORTCUT_DEFINITION_MAP.get(id);
+  if (!def) {
+    throw new Error(`Unknown shortcut action ID: ${String(id)}`);
+  }
+  return def;
+}
+
+/**
  * Normalizes a shortcut binding into a canonical chord key (`ctrl:alt:shift:code`).
  */
 export function normalizeShortcutChord(
@@ -208,6 +273,15 @@ export function formatShortcutKeycaps(
   if (binding.shift) caps.push('Shift');
   caps.push(formatCodeDualLegend(binding.code));
   return caps;
+}
+
+/**
+ * Formats a shortcut binding into a single human-readable keycap chord string (`' + '`).
+ */
+export function formatShortcutText(
+  binding: KeyboardShortcutBinding,
+): string {
+  return formatShortcutKeycaps(binding).join(' + ');
 }
 
 /**
@@ -265,7 +339,7 @@ export function hasValidShortcutModifiers(
   actionId: KnownShortcutActionId,
   binding: KeyboardShortcutBinding,
 ): boolean {
-  const def = SHORTCUT_DEFINITIONS.find((d) => d.id === actionId);
+  const def = SHORTCUT_DEFINITION_MAP.get(actionId);
   if (!def || !def.requiresModifier) {
     return true;
   }
@@ -293,6 +367,26 @@ export function resolveEffectiveShortcuts(
   }
 
   return resolved;
+}
+
+/**
+ * Returns true when the effective shortcut for `id` differs from its canonical default.
+ */
+export function isShortcutCustomized(
+  id: KnownShortcutActionId,
+  overrides?: KeyboardShortcutsMap | null,
+): boolean {
+  if (!overrides) {
+    return false;
+  }
+  const custom = overrides[id];
+  if (!custom || isBrowserReservedShortcut(custom)) {
+    return false;
+  }
+  return (
+    normalizeShortcutChord(custom) !==
+    normalizeShortcutChord(DEFAULT_KEYBOARD_SHORTCUTS[id])
+  );
 }
 
 /**

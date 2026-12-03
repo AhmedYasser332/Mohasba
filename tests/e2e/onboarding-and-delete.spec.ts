@@ -215,11 +215,11 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
 
     // 2. Navigate to Settings and verify Smart 2-Tier Delete for Actions & Periods
     await page.locator('.desktop-rail').getByRole('button', { name: 'الإعدادات' }).click();
-    await expect(page.getByTestId('accordion-toggle-periods')).toBeVisible();
+    await expect(page.getByTestId('settings-nav-periods')).toBeVisible();
 
-    // 2a. Open Actions accordion -> expand الليل -> instant delete unlogged custom action (صلاة التوبة)
-    await page.getByTestId('accordion-toggle-actions').click();
-    const actionsSection = page.locator('#settings-actions-panel');
+    // 2a. Open Actions tab -> expand الليل -> instant delete unlogged custom action (صلاة التوبة)
+    await page.getByTestId('settings-nav-actions').click();
+    const actionsSection = page.getByTestId('settings-actions-section');
     await actionsSection.getByRole('button', { name: /الليل/ }).click();
 
     const customActionRow = actionsSection.locator('.schema-item-row', {
@@ -263,9 +263,9 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
       timeout: 15_000,
     });
 
-    // 2c. Open Periods accordion -> create empty period -> instant delete without dialog
-    await page.getByTestId('accordion-toggle-periods').click();
-    const periodsSection = page.locator('#settings-periods-panel');
+    // 2c. Open Periods tab -> create empty period -> instant delete without dialog
+    await page.getByTestId('settings-nav-periods').click();
+    const periodsSection = page.getByTestId('settings-periods-section');
     await page.getByTestId('add-period-btn').click();
     const periodDialog = page.locator('dialog.app-dialog[open]');
     await periodDialog.getByRole('textbox').first().fill('مجموعة تجربة للحذف');
@@ -296,7 +296,7 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
     });
 
     // 2e. Verify ntfy global bulk buttons in Settings (since onboarding enabled all TIME_BOUND periods)
-    await page.getByTestId('accordion-toggle-ntfy').click();
+    await page.getByTestId('settings-nav-ntfy').click();
     await expect(page.getByTestId('ntfy-disable-all-periods')).toBeEnabled();
     await page.getByTestId('ntfy-disable-all-periods').click();
     await expect(page.getByTestId('ntfy-enable-all-periods')).toBeEnabled({
@@ -305,20 +305,15 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
 
     // Verify Dark Mode screenshot on Settings Periods
     await page.getByTestId('theme-toggle-btn').click();
-    if (
-      (await page
-        .getByTestId('accordion-toggle-periods')
-        .getAttribute('aria-expanded')) !== 'true'
-    ) {
-      await page.getByTestId('accordion-toggle-periods').click();
-    }
+    await page.getByTestId('settings-nav-periods').click();
+    await expect(page.getByTestId('settings-periods-section')).toBeVisible();
     await page.screenshot({
       path: `${SCREENSHOT_DIR}/desktop-settings-periods-dark.png`,
       fullPage: false,
     });
 
-    // 2f. Open Backup & Templates Lifecycle accordion -> TemplateMergeDialog (Level 2) -> WorkspaceResetDialog
-    await page.getByTestId('accordion-toggle-backup').click();
+    // 2f. Open Backup & Templates Lifecycle tab -> TemplateMergeDialog (Level 2) -> WorkspaceResetDialog
+    await page.getByTestId('settings-nav-backup').click();
     await page.getByTestId('open-template-merge-btn').click();
     const mergeDialog = page.locator('dialog[data-testid="template-merge-dialog"][open]');
     await expect(mergeDialog).toBeVisible({ timeout: 10_000 });

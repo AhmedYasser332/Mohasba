@@ -1,4 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  DAILY_WRAPUP_TAB_ID,
+  countUnloggedDailyGroupActions,
+} from '@/domain/daily-wrapup';
 import { AR_STRINGS } from '@/domain/i18n/ar';
 import {
   isActionActiveOnDate,
@@ -442,8 +446,20 @@ async function processUserCronTick(params: {
           settings,
           now: nowMs,
         });
+        const todayCatchUpActionIds = new Set(
+          catchUp
+            .filter((item) => item.logDate === todayIslamicDate)
+            .map((item) => item.action.id),
+        );
+        const unloggedDailyCount = countUnloggedDailyGroupActions({
+          actions,
+          periods,
+          logs,
+          dateIso: todayIslamicDate,
+          excludeActionIds: todayCatchUpActionIds,
+        });
 
-        if (catchUp.length > 0) {
+        if (catchUp.length > 0 || unloggedDailyCount > 0) {
           const claimId = await tryClaimDispatch({
             periodId: null,
             islamicDate: todayIslamicDate,
@@ -451,16 +467,34 @@ async function processUserCronTick(params: {
           });
 
           if (claimId) {
+            let body: string;
+            let clickUrl: string | undefined;
+
+            if (unloggedDailyCount > 0 && catchUp.length > 0) {
+              body = `متبقي ${unloggedDailyCount} أعمال يومية مرنة اليوم و ${catchUp.length} عناصر استدراك — راجع ختام اليوم.`;
+              clickUrl = appBaseUrl
+                ? `${appBaseUrl}/?view=now&period=${encodeURIComponent(DAILY_WRAPUP_TAB_ID)}&date=${encodeURIComponent(todayIslamicDate)}`
+                : undefined;
+            } else if (unloggedDailyCount > 0) {
+              body = `متبقي ${unloggedDailyCount} أعمال يومية مرنة غير مسجّلة اليوم — افتح ختام اليوم لإتمامها.`;
+              clickUrl = appBaseUrl
+                ? `${appBaseUrl}/?view=now&period=${encodeURIComponent(DAILY_WRAPUP_TAB_ID)}&date=${encodeURIComponent(todayIslamicDate)}`
+                : undefined;
+            } else {
+              body = `يوجد ${catchUp.length} عناصر منتهية غير مسجّلة في آخر 48 ساعة — راجع الاستدراك متى تيسر.`;
+              clickUrl = appBaseUrl
+                ? `${appBaseUrl}/?view=qadaa&tab=catchup`
+                : undefined;
+            }
+
             dispatchesToSend.push({
               claimId,
               periodId: null,
               islamicDate: todayIslamicDate,
               reminderKind: 'nightly_digest',
               titleAscii: 'Mohasba Tracker - Nightly Backlog Digest',
-              body: `يوجد ${catchUp.length} عناصر منتهية غير مسجّلة في آخر 48 ساعة — راجع الاستدراك متى تيسر.`,
-              clickUrl: appBaseUrl
-                ? `${appBaseUrl}/?view=qadaa&tab=catchup`
-                : undefined,
+              body,
+              clickUrl,
             });
           }
         }

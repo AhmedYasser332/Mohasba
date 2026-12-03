@@ -179,10 +179,10 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
 
     // 3. Settings: Test is_qadaa_eligible warning + Target Evolution (default D+1) + Period Reorder + ntfy
     await navDesktop('الإعدادات');
-    await expect(page.getByTestId('settings-periods-section')).toBeVisible();
+    await expect(page.getByTestId('settings-nav-periods')).toBeVisible();
 
-    // Expand Actions accordion & Quran group (accordions start collapsed by default)
-    await page.getByTestId('accordion-toggle-actions').click();
+    // Open Actions tab & Quran group
+    await page.getByTestId('settings-nav-actions').click();
     await page
       .getByTestId(`actions-period-toggle-${groupQuranId}`)
       .click();
@@ -207,7 +207,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     });
 
     // 3c. Reorder period via 6-dot handle Alt+Arrow (POST /api/schema/reorder)
-    await page.getByTestId('accordion-toggle-periods').click();
+    await page.getByTestId('settings-nav-periods').click();
     const reorderPromise = page.waitForResponse(
       (res) =>
         res.url().includes('/api/schema/reorder') &&
@@ -231,7 +231,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     expect(restoreReorderRes.status()).toBe(200);
 
     // 3d. ntfy settings update + test-ntfy button feedback
-    await page.getByTestId('accordion-toggle-ntfy').click();
+    await page.getByTestId('settings-nav-ntfy').click();
     const ntfyToggle = page.getByTestId('ntfy-master-toggle');
     await ntfyToggle.check();
     await page.getByTestId('ntfy-save-btn').click();
@@ -331,7 +331,7 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
 
     // 6. Settings: Online Export, Chunked JSON Import round-trip (setting active_from to D-2 for 48h catchup test!), Audit Logs & Screenshots
     await navDesktop('الإعدادات');
-    await page.getByTestId('accordion-toggle-backup').click();
+    await page.getByTestId('settings-nav-backup').click();
 
     const [exportDownload] = await Promise.all([
       page.waitForEvent('download'),
@@ -444,21 +444,9 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     }
 
     await expect(page.getByTestId('settings-offline-banner')).toBeVisible();
-    if (
-      (await page
-        .getByTestId('accordion-toggle-periods')
-        .getAttribute('aria-expanded')) !== 'true'
-    ) {
-      await page.getByTestId('accordion-toggle-periods').click();
-    }
+    await page.getByTestId('settings-nav-periods').click();
     await expect(page.getByTestId('add-period-btn')).toBeDisabled();
-    if (
-      (await page
-        .getByTestId('accordion-toggle-backup')
-        .getAttribute('aria-expanded')) !== 'true'
-    ) {
-      await page.getByTestId('accordion-toggle-backup').click();
-    }
+    await page.getByTestId('settings-nav-backup').click();
     await expect(page.getByTestId('export-full-btn')).toBeDisabled();
     await expect(page.getByTestId('export-emergency-btn')).toBeEnabled();
 

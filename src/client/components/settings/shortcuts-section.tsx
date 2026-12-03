@@ -19,10 +19,12 @@ import {
 } from '@/domain';
 import { useMohasba } from '../../store/mohasba-provider';
 import { IconCheck, IconCross, IconEdit, IconRefresh } from '../icons';
+import { Tooltip } from '../tooltip';
 
-const SCOPE_LABELS: Record<ShortcutScope, string> = {
+const SCOPE_LABELS: Record<ShortcutScope | 'now', string> = {
   global: 'عام',
   week: 'الجدول الأسبوعي',
+  now: 'الآن',
   now_or_week: 'الآن والجدول',
 };
 
@@ -166,7 +168,13 @@ export function ShortcutsSection() {
         return;
       }
 
-      if (e.code === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (
+        e.code === 'Escape' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
         setRecordingId(null);
         setConflictPrompt(null);
         return;
@@ -300,156 +308,207 @@ export function ShortcutsSection() {
   };
 
   return (
-    <div>
-      <div className="settings-section-bar">
-        <span className="panel-meta">
-          تُطابق الاختصارات موضع المفاتيح الفيزيائي فتعمل بالعربية والإنجليزية بالطريقة نفسها.
-        </span>
-        <button
-          type="button"
-          className="btn"
-          data-testid="shortcuts-reset-all-btn"
-          disabled={!isOnline || busy || customizedCount === 0}
-          onClick={() => {
-            setRecordingId(null);
-            setConflictPrompt(null);
-            void persistMap(
-              { ...DEFAULT_KEYBOARD_SHORTCUTS },
-              'تمت إعادة تعيين جميع الاختصارات إلى القيم الافتراضية.',
-            );
-          }}
-        >
-          <IconRefresh size="sm" />
-          <span>إعادة تعيين كل الاختصارات</span>
-        </button>
-      </div>
-
+    <div className="settings-sections-stack">
       {feedback && (
-        <div className="p-3 pb-0">
-          <div
-            className={`status-note ${feedback.isError ? 'is-error' : ''}`}
-            data-testid="shortcuts-feedback"
-            role="status"
-          >
-            {feedback.text}
-          </div>
+        <div
+          className={`status-note ${feedback.isError ? 'is-error' : ''}`}
+          data-testid="shortcuts-feedback"
+          role="status"
+        >
+          {feedback.text}
         </div>
       )}
 
-      <div>
-        {SHORTCUT_DEFINITIONS.map((def) => {
-          const currentBinding = effectiveMap[def.id];
-          const isCustom =
-            normalizeShortcutChord(currentBinding) !==
-            normalizeShortcutChord(def.defaultBinding);
-          const isRecording = recordingId === def.id;
-          const hasConflict = conflictPrompt?.targetActionId === def.id;
-
-          return (
-            <div
-              key={def.id}
-              className={`shortcut-row ${isRecording ? 'is-recording' : ''}`}
-              data-testid={`shortcut-row-${def.id}`}
+      {/* Group 1: Customizable Shortcuts */}
+      <section className="settings-group" aria-labelledby="shortcuts-custom-group">
+        <div className="settings-group-header">
+          <div className="settings-group-heading">
+            <h3 id="shortcuts-custom-group" className="settings-group-title">
+              الاختصارات القابلة للتخصيص
+            </h3>
+            <p className="settings-group-desc">
+              تُطابق الاختصارات موضع المفاتيح الفيزيائي فتعمل بالعربية والإنجليزية بالطريقة نفسها.
+            </p>
+          </div>
+          <div className="settings-group-actions">
+            <Tooltip
+              content="إعادة تعيين كل الاختصارات"
+              description="يستعيد جميع الاختصارات المخصصة إلى مفاتيحها الافتراضية دفعة واحدة."
             >
-              <div className="shortcut-row-top">
-                <div className="shortcut-info">
-                  <span className="shortcut-label">{def.labelAr}</span>
-                  <span className="target-tag">{SCOPE_LABELS[def.scope]}</span>
-                  {isCustom && <span className="target-tag">مخصص</span>}
+              <button
+                type="button"
+                className="btn"
+                data-testid="shortcuts-reset-all-btn"
+                disabled={!isOnline || busy || customizedCount === 0}
+                onClick={() => {
+                  setRecordingId(null);
+                  setConflictPrompt(null);
+                  void persistMap(
+                    { ...DEFAULT_KEYBOARD_SHORTCUTS },
+                    'تمت إعادة تعيين جميع الاختصارات إلى القيم الافتراضية.',
+                  );
+                }}
+              >
+                <IconRefresh size="sm" />
+                <span>إعادة تعيين كل الاختصارات</span>
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+
+        <div className="settings-group-body">
+          {SHORTCUT_DEFINITIONS.map((def) => {
+            const currentBinding = effectiveMap[def.id];
+            const isCustom =
+              normalizeShortcutChord(currentBinding) !==
+              normalizeShortcutChord(def.defaultBinding);
+            const isRecording = recordingId === def.id;
+            const hasConflict = conflictPrompt?.targetActionId === def.id;
+
+            return (
+              <div
+                key={def.id}
+                className={`shortcut-row ${isRecording ? 'is-recording' : ''}`}
+                data-testid={`shortcut-row-${def.id}`}
+              >
+                <div className="shortcut-row-top">
+                  <div className="shortcut-info">
+                    <div className="shortcut-info-head">
+                      <span className="shortcut-label">{def.labelAr}</span>
+                      <span className="target-tag">
+                        {SCOPE_LABELS[def.scope]}
+                      </span>
+                      {isCustom && <span className="target-tag">مخصص</span>}
+                    </div>
+                    <span className="shortcut-desc">{def.descriptionAr}</span>
+                  </div>
+
+                  <div className="shortcut-controls">
+                    {isRecording ? (
+                      <>
+                        <span
+                          className="shortcut-record-pill"
+                          data-testid={`shortcut-recording-${def.id}`}
+                        >
+                          اضغط الاختصار المطلوب... (Esc للإلغاء)
+                        </span>
+                        <Tooltip
+                          content="إلغاء تسجيل الاختصار"
+                          shortcut={['Esc']}
+                        >
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => setRecordingId(null)}
+                          >
+                            <IconCross size="sm" />
+                            <span>إلغاء</span>
+                          </button>
+                        </Tooltip>
+                      </>
+                    ) : (
+                      <>
+                        <ShortcutKeycaps binding={currentBinding} />
+                        <Tooltip
+                          content={`تعديل اختصار «${def.labelAr}»`}
+                          description="اضغط ثم أدخل تركيبة المفاتيح الجديدة؛ Esc للإلغاء."
+                          shortcutId={def.id}
+                        >
+                          <button
+                            type="button"
+                            className="btn"
+                            data-testid={`shortcut-edit-${def.id}`}
+                            disabled={!isOnline || busy}
+                            onClick={() => {
+                              setFeedback(null);
+                              setConflictPrompt(null);
+                              setRecordingId(def.id);
+                            }}
+                          >
+                            <IconEdit size="sm" />
+                            <span>تعديل</span>
+                          </button>
+                        </Tooltip>
+                        {isCustom && (
+                          <Tooltip
+                            content="استعادة الاختصار الافتراضي"
+                            description="يُعيد هذا الأمر إلى اختصاره القياسي الأصلي."
+                            shortcut={formatShortcutKeycaps(def.defaultBinding)}
+                          >
+                            <button
+                              type="button"
+                              className="btn"
+                              data-testid={`shortcut-reset-${def.id}`}
+                              disabled={!isOnline || busy}
+                              onClick={() => handleResetSingle(def.id)}
+                            >
+                              <IconRefresh size="sm" />
+                              <span>افتراضي</span>
+                            </button>
+                          </Tooltip>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
 
-                <div className="shortcut-controls">
-                  {isRecording ? (
-                    <>
-                      <span
-                        className="shortcut-record-pill"
-                        data-testid={`shortcut-recording-${def.id}`}
+                {hasConflict && conflictPrompt && (
+                  <div
+                    className="shortcut-conflict-bar"
+                    data-testid={`shortcut-conflict-${def.id}`}
+                    role="alert"
+                  >
+                    <span>
+                      هذا الاختصار مُستخدم حالياً لـ «
+                      {conflictPrompt.conflictingLabelAr}».
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Tooltip
+                        content="استبدال ونقل الاختصار"
+                        description={`يعيّن الاختصار الجديد لـ «${def.labelAr}» وينقل الاختصار السابق إلى «${conflictPrompt.conflictingLabelAr}».`}
                       >
-                        اضغط الاختصار المطلوب... (Esc للإلغاء)
-                      </span>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => setRecordingId(null)}
-                      >
-                        <IconCross size="sm" />
-                        <span>إلغاء</span>
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <ShortcutKeycaps binding={currentBinding} />
-                      <button
-                        type="button"
-                        className="btn"
-                        data-testid={`shortcut-edit-${def.id}`}
-                        disabled={!isOnline || busy}
-                        onClick={() => {
-                          setFeedback(null);
-                          setConflictPrompt(null);
-                          setRecordingId(def.id);
-                        }}
-                      >
-                        <IconEdit size="sm" />
-                        <span>تعديل</span>
-                      </button>
-                      {isCustom && (
+                        <button
+                          type="button"
+                          className="btn btn-live"
+                          data-testid={`shortcut-swap-${def.id}`}
+                          disabled={!isOnline || busy}
+                          onClick={handleConfirmSwap}
+                        >
+                          <IconCheck size="sm" />
+                          <span>استبدال ونقل الاختصار</span>
+                        </button>
+                      </Tooltip>
+                      <Tooltip content="إلغاء الاستبدال">
                         <button
                           type="button"
                           className="btn"
-                          data-testid={`shortcut-reset-${def.id}`}
-                          disabled={!isOnline || busy}
-                          onClick={() => handleResetSingle(def.id)}
+                          onClick={() => setConflictPrompt(null)}
                         >
-                          <IconRefresh size="sm" />
-                          <span>افتراضي</span>
+                          إلغاء
                         </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {hasConflict && conflictPrompt && (
-                <div
-                  className="shortcut-conflict-bar"
-                  data-testid={`shortcut-conflict-${def.id}`}
-                  role="alert"
-                >
-                  <span>
-                    هذا الاختصار مُستخدم حالياً لـ «{conflictPrompt.conflictingLabelAr}».
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      className="btn btn-live"
-                      data-testid={`shortcut-swap-${def.id}`}
-                      disabled={!isOnline || busy}
-                      onClick={handleConfirmSwap}
-                    >
-                      <IconCheck size="sm" />
-                      <span>استبدال ونقل الاختصار</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setConflictPrompt(null)}
-                    >
-                      إلغاء
-                    </button>
+                      </Tooltip>
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="settings-subpanel">
-        <div className="settings-subpanel-head">
-          <strong>اختصارات خلايا الجدول الأسبوعي (ثابتة داخل الجدول)</strong>
-          <span className="panel-meta">تعمل عند التركيز داخل الجدول</span>
+                )}
+              </div>
+            );
+          })}
         </div>
+      </section>
+
+      {/* Group 2: Matrix Grid Fixed Shortcuts */}
+      <section className="settings-group" aria-labelledby="shortcuts-matrix-group">
+        <div className="settings-group-header">
+          <div className="settings-group-heading">
+            <h3 id="shortcuts-matrix-group" className="settings-group-title">
+              اختصارات خلايا الجدول الأسبوعي (ثابتة)
+            </h3>
+            <p className="settings-group-desc">
+              تعمل مباشرة عند التركيز أو التحديد داخل خلايا الجدول الأسبوعي.
+            </p>
+          </div>
+        </div>
+
         <div className="shortcut-reference-grid">
           {MATRIX_GRID_SHORTCUTS.map((item) => (
             <div key={item.label} className="shortcut-ref-item">
@@ -465,7 +524,7 @@ export function ShortcutsSection() {
             </div>
           ))}
         </div>
-      </div>
+      </section>
     </div>
   );
 }

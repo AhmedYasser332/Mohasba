@@ -264,57 +264,20 @@ Every view must pass `document.documentElement.scrollWidth <= window.innerWidth`
 
 ## 3. Power-User Settings Architecture & Customizable Keyboard Shortcuts
 
-### 3.1 Collapsible Accordions & Progressive Disclosure in `SettingsView`
+### 3.1 Master-Detail Navigation & Grouped Settings Architecture in `SettingsView`
 
-#### The Problem Today
-Rendering `PeriodsSection`, `ActionsSection` (50 rows!), `RolloverLocationSection`, `NtfySection`, and `BackupAuditSection` fully expanded at once creates a 4,000px+ scroll wall on both desktop and mobile.
+#### The Problem Solved
+Rendering `PeriodsSection`, `ActionsSection` (50 rows!), `RolloverLocationSection`, `NtfySection`, and `BackupAuditSection` stacked vertically created long scroll walls, while collapsed accordions hid controls behind extra clicks on every visit.
 
-#### Target 1-Screen Scannable Settings Architecture
-Top of `SettingsView`: compact header row with **`توسيع الكل`** / **`طيّ الكل`** toggle button + offline guard banner (when `!isOnline`). Below it, **7 top-level ARIA Disclosure Accordions**, all **collapsed by default** (with an optional live summary pill in each header so users scan status without opening anything):
-
-| # | Accordion Section (Arabic Title) | Header Summary Pill (`.count-chip`) | Default State |
-| :--- | :--- | :--- | :--- |
-| 1 | **التفضيلات والعرض العام** *(General Preferences)* | `الافتراضية: الآن` | Collapsed |
-| 2 | **الفترات والمجموعات** *(Periods & Groups)* | `{N} نشطة` | Collapsed |
-| 3 | **الأعمال والأهداف** *(Actions & Targets)* | `{N} عمل` | Collapsed |
-| 4 | **بداية اليوم والموقع الجغرافي** *(Rollover & Location)* | `[الفجر]` `[Cairo]` *(clean chips, zero `·` middle-dots)* | Collapsed |
-| 5 | **التنبيهات الذكية (`ntfy`)** *(Smart Reminders)* | `[مُعدّ]` / `[غير مُهيّأ]` | Collapsed |
-| 6 | **اختصارات لوحة المفاتيح** *(Keyboard Shortcuts)* | `[الافتراضية]` / `[{N} مخصص]` | Collapsed |
-| 7 | **النسخ الاحتياطي وسجل الأحداث والجلسة** *(Backup, Audit & Session)* | `[JSON]` | Collapsed |
-
-#### Nested Period-Group Accordions Inside `ActionsSection`
-- Inside **الأعمال والأهداف**, group actions by their parent Period (`الصبح`, `الصباح`, `الظهر`, ..., `المجموعات اليومية`), each rendered as a nested collapsible disclosure (`aria-expanded`) showing `{N} أعمال` + a section-level **`توسيع الفترات` / `طيّ الفترات`** toggle.
-- Default state when opening `ActionsSection`: **all nested periods collapsed** (or first period expanded if `actions.length <= 12`). Expanding a single period reveals only 4–8 rows — instantaneous scanning!
-- **Drag-to-Collapsed-Period Auto-Open:** Hovering a dragged action over a collapsed period accordion header for `400ms` automatically expands it so cross-period dropping stays effortless.
-
-#### W3C APG Accordion Accessibility Contract
-```tsx
-<section className="panel accordion-panel">
-  <h3 className="accordion-heading">
-    <button
-      type="button"
-      id={`${id}-trigger`}
-      className="accordion-trigger"
-      aria-expanded={isOpen}
-      aria-controls={`${id}-panel`}
-      onClick={onToggle}
-    >
-      <span className="accordion-title-group">
-        <IconChevronDown className={isOpen ? 'chevron-open' : 'chevron-closed'} size="sm" />
-        <span>{title}</span>
-      </span>
-      <span className="accordion-meta">{summaryBadges}</span>
-    </button>
-  </h3>
-  {isOpen && (
-    <div id={`${id}-panel`} role="region" aria-labelledby={`${id}-trigger`} className="accordion-body">
-      {children}
-    </div>
-  )}
-</section>
-```
-- **RTL Chevron Convention:** Closed chevron points **leftward** (inline-end in RTL, `rotate(90deg)` on `IconChevronDown` or `IconChevronLeft`), rotating smoothly to downward (`rotate(0deg)`) on open in `150ms ease-out` (`transition: none` under `prefers-reduced-motion: reduce`).
-- Focus remains strictly on the `<button>` when toggled via `Enter`/`Space`.
+#### Master-Detail Settings Architecture (`src/app/ux-settings.css` + `settings-view.tsx`)
+`SettingsView` uses a **Master-Detail shell** (`.settings-shell`) that keeps one active detail pane focused at a time alongside persistent navigation and live search:
+- **Desktop (`>= 900px`):** Sticky `252px` inline-start RTL navigation rail (`.settings-rail`) containing a live search filter (`settings-search-input`, matching section titles, subtitles, and Arabic/English keywords, with `Esc` / clear button) and **3 grouped categories**:
+  1. **التطبيق والجدول:** `التفضيلات والعرض` (`general`), `الفترات والمجموعات` (`periods` — active count badge), `الأعمال والأهداف` (`actions` — active count badge).
+  2. **المواقيت والتنبيهات:** `المواقيت واليوم المحاسبي` (`rollover` — city/mode badge), `التنبيهات و ntfy` (`ntfy` — status dot).
+  3. **الإنتاجية والنظام:** `اختصارات لوحة المفاتيح` (`shortcuts` — customized count badge), `النسخ الاحتياطي والحساب` (`backup` — sync-attention count badge).
+- **Mobile (`<= 899px`, verified at `360px` & `390px`):** `.settings-rail` collapses cleanly into a sticky top search bar plus a horizontal scroll-snap row of `44px`-tall `.settings-nav-item` pills (`aria-current="page"`) with zero horizontal page overflow.
+- **Active Tab Persistence & Section Grammar:** Selected section persists per device in `localStorage` (`mohasba.ui.settings-active-section`, defaulting to `general`). Inside each pane, settings use uniform `.settings-group` / `.settings-group-header` / `.settings-row` cards, while `ActionsSection` keeps nested per-period collapsible disclosures (`actions-period-toggle-*` + `400ms` drag-hover auto-open) for fast scanning across ~50 actions.
+- **Period Schedule & Live Prayer Timetable UX (`src/app/ux-periods.css`):** `PeriodsSection` and `QuickPeriodEditDialog` share `PeriodScheduleFields` (`src/client/components/settings/period-schedule-fields.tsx`), pairing per-boundary `مرتبط بصلاة` vs `ساعة محددة` (`FIXED_TIME` 24h picker + 12h live pill) switches, explicit `بالضبط` / `قبل الصلاة` / `بعد الصلاة` offset direction buttons + quick-minute chips (`10..60 د`), live full-window & `ntfy` preview banners, and an unclipped `.period-ntfy-grid` (`minmax(0, 1.45fr) minmax(0, 1fr)`). `RolloverLocationSection` renders a 3-column Live Prayer Timetable (`.prayer-offsets-grid`) with `-`/`+` steppers and real-time 12h prayer previews.
 
 ---
 
@@ -338,20 +301,24 @@ export interface ShortcutBinding {
 - For letter keys (`KeyA`–`KeyZ`), render a crisp dual label showing the physical Latin cap and its standard Arabic-101 legend (e.g., `KeyI` → `I / ه`, `KeyO` → `O / خ`, `KeyZ` → `Z / ئ`, `KeyC` → `C / ؤ`, `KeyV` → `V / ر`).
 - Style `<kbd>` cleanly in *Al-Mizan Al-Ma'dani*: `background: var(--bg-subtle)`, `border: 1px solid var(--border-strong)`, `border-radius: var(--r-cell)` (`2px`), `font-size: 0.75rem`, `font-weight: 600`, `padding: 2px 6px`, `font-variant-numeric: tabular-nums` (never `font-family: monospace` on Arabic labels per `docs/02b-anti-ai-slop-guide.md`).
 
-#### B. Recommended Default Shortcut Map
+#### B. Canonical Default Shortcut Map (14 Customizable Actions)
 
 | Action ID | Arabic Label | Default Binding (`code`) | Display Keycaps | Scope |
 | :--- | :--- | :--- | :--- | :--- |
-| `toggleSidebar` | إظهار / إخفاء الشريط الجانبي | `Mod + KeyI` | `Ctrl` `I / ه` | Global (Desktop) |
-| `toggleOneGlance` | تبديل وضع «نظرة واحدة» | `Alt + KeyO` | `Alt` `O / خ` | Weekly Matrix |
-| `navNow` | الانتقال إلى «الآن» | `Alt + Digit1` | `Alt` `1` | Global |
-| `navWeek` | الانتقال إلى «الجدول الأسبوعي» | `Alt + Digit2` | `Alt` `2` | Global |
-| `navQadaa` | الانتقال إلى «القضاء» | `Alt + Digit3` | `Alt` `3` | Global |
-| `navAnalytics` | الانتقال إلى «التحليلات» | `Alt + Digit4` | `Alt` `4` | Global |
-| `navSettings` | الانتقال إلى «الإعدادات» | `Alt + Digit5` | `Alt` `5` | Global |
-| `jumpToday` | القفز إلى اليوم الحالي | `Alt + KeyT` | `Alt` `T / ف` | `الآن` & `الجدول` |
-| `undo` | التراجع عن آخر تعديل | `Mod + KeyZ` | `Ctrl` `Z / ئ` | Global (outside inputs) |
-| `openShortcutsHelp` | عرض خريطة الاختصارات | `Shift + Slash` (`?`) | `?` | Global (outside inputs) |
+| `toggle_sidebar` | إظهار / إخفاء الشريط الجانبي | `Ctrl + KeyI` | `Ctrl` `I / ه` | Global (Desktop) |
+| `toggle_one_glance` | تبديل وضع «نظرة واحدة» | `Alt + KeyO` | `Alt` `O / خ` | Weekly Matrix |
+| `nav_now` | الانتقال إلى «الآن» | `Alt + Digit1` | `Alt` `1` | Global |
+| `nav_week` | الانتقال إلى «الجدول الأسبوعي» | `Alt + Digit2` | `Alt` `2` | Global |
+| `nav_qadaa` | الانتقال إلى «القضاء» | `Alt + Digit3` | `Alt` `3` | Global |
+| `nav_analytics` | الانتقال إلى «التحليلات» | `Alt + Digit4` | `Alt` `4` | Global |
+| `nav_settings` | الانتقال إلى «الإعدادات» | `Alt + Digit5` | `Alt` `5` | Global |
+| `jump_today` | القفز إلى اليوم الحالي | `Alt + KeyT` | `Alt` `T / ف` | `الآن` & `الجدول` |
+| `undo` | التراجع عن آخر تعديل | `Ctrl + KeyZ` | `Ctrl` `Z / ئ` | Global (outside inputs) |
+| `redo` | إعادة آخر تعديل | `Ctrl + Shift + KeyZ` | `Ctrl` `Shift` `Z / ئ` | Weekly Matrix |
+| `toggle_theme` | تبديل المظهر الفاتح / الداكن | `Alt + KeyD` | `Alt` `D / ي` | Global |
+| `sync_now` | مزامنة البيانات الآن | `Alt + KeyS` | `Alt` `S / س` | Global |
+| `toggle_now_mode` | تبديل عرض شاشة «الآن» | `Alt + KeyF` | `Alt` `F / ب` | `الآن` & `الجدول` |
+| `open_shortcuts_help` | عرض خريطة الاختصارات | `Shift + Slash` (`?`) | `?` | Global (outside inputs) |
 
 *(Note: Single-key Matrix cell hotkeys `1/2/3/4/0/Space/Enter` activate only when DOM focus is inside `role="grid"`, so they never conflict with typing or global navigation!)*
 
@@ -378,7 +345,7 @@ export interface ShortcutBinding {
 
 ### 3.3 Configurable Default Home Screen, Enter-Key Mode, Catch-Up Toggle & GPU Crosshair
 
-Inside the **التفضيلات والعرض العام** (`GeneralPreferencesSection`) accordion (`src/client/components/settings/general-section.tsx`):
+Inside the **التفضيلات والعرض العام** (`GeneralPreferencesSection`) tab (`src/client/components/settings/general-section.tsx`):
 
 1. **الشاشة الافتراضية عند فتح التطبيق (`default_home_view`):**
    - Segmented radio control: **`الآن (تسجيل الشارع)`** *(default)* vs **`الجدول الأسبوعي`** *(with optional `القضاء` / `التحليلات` support matching `app_settings.default_home_view`)*.
@@ -410,7 +377,7 @@ Currently, self-hosters (especially friends deploying Mohasba via Docker or Clou
 
 #### 3-Step Arabic Guided Setup Inside `NtfySection`
 
-Place a crisp, numbered 3-step guide (`1`, `2`, `3` in small `22×22px` `--r-cell` bordered numeral badges — zero emojis, zero card-in-card nesting) directly at the top of the `التنبيهات الذكية (ntfy)` accordion:
+Place a crisp, numbered 3-step guide (`1`, `2`, `3` in small `22×22px` `--r-cell` bordered numeral badges — zero emojis, zero card-in-card nesting) directly at the top of the `التنبيهات و ntfy` section:
 
 1. **الخطوة 1 — اشترك في قناة خاصة على تطبيق `ntfy`:**
    - Clear copy: `حمّل تطبيق ntfy المجاني على هاتفك (Android / iOS)، ثم اختر اسم قناة عشوائي طويل لا يمكن تخمينه لأن قنوات ntfy.sh العامة تعتمد على سرية الاسم.`
@@ -428,7 +395,7 @@ Place a crisp, numbered 3-step guide (`1`, `2`, `3` in small `22×22px` `--r-cel
      - `401 / 403` → `--missed-ink`: `رفض الخادم الإرسال (401/403). تحقق من رمز الوصول (Access Token) وصلاحية الكتابة للقناة.`
      - `400 / 404` → `--missed-ink`: `رابط القناة غير صالح. تأكد أن الرابط ينتهي باسم القناة مثل https://ntfy.sh/your-topic.`
      - Network / `5s` timeout → `--missed-ink`: `تعذر الاتصال بخادم ntfy خلال 5 ثوانٍ. تحقق من الرابط واتصال الخادم بالإنترنت.`
-- **Clean Separation Below Setup:** Keep the existing Per-Period `ntfy` schedule table, Quiet Hours, Nightly Backlog Digest, and Offline-Aware Arabic Preview right below the 3-step setup inside the same accordion.
+- **Clean Separation Below Setup:** Keep the existing Per-Period `ntfy` schedule table, Quiet Hours, Nightly Backlog Digest, and Offline-Aware Arabic Preview right below the 3-step setup inside the same pane.
 
 ---
 
@@ -443,22 +410,23 @@ Currently:
 - Inside RTL, the sidebar collapse button sits at the `inline-end` (left edge) of `.brand-block`, so `inset-inline-start: 0` grows **leftward past `.desktop-rail`'s edge**, getting clipped cleanly in half by `overflow: hidden`!
 - Additionally, CSS `::after` tooltips fail **WCAG 1.4.13**: they cannot be dismissed with `Escape`, cannot be hovered over, and are invisible to `aria-describedby` screen readers.
 
-#### Authoritative Solution: Zero-Dependency React Portal `<Tooltip>` Component
-Replace `.has-tip::after` with a reusable `<Tooltip content={...} shortcut={...}>` component (`src/client/components/tooltip.tsx`):
-1. **Portal Escape:** Render the tooltip via `createPortal(..., document.body)` with `position: fixed; z-index: 90;` — completely immune to `overflow: hidden` in `.desktop-rail`, sticky headers, or scrollable modals.
-2. **RTL Viewport-Clamped Geometry (`computeTooltipPosition`):**
-   - Measure `triggerRect = trigger.getBoundingClientRect()` and `tipRect = tooltip.getBoundingClientRect()` in `useLayoutEffect`.
-   - Default placement: **below** the trigger (`top = triggerRect.bottom + 6`), horizontally aligned to trigger center, then **clamped strictly inside `[8px, window.innerWidth - tipRect.width - 8px]`**. If near viewport bottom (`top + tipRect.height > window.innerHeight - 8`), auto-flip above (`triggerRect.top - tipRect.height - 6`).
-   - Recalculate or hide immediately on window `scroll` (capture) / `resize`.
-3. **WCAG 1.4.13 Compliance:**
-   - **Triggered on both `onMouseEnter` and `onFocus`** (only `:focus-visible` or keyboard focus, never lingering after mouse click).
+#### Authoritative Solution: Enterprise React Portal `<Tooltip>` Engine
+Replace `.has-tip::after` with a reusable `<Tooltip content={...} description={...} shortcutId={...} shortcut={...}>` component (`src/client/components/tooltip.tsx` + `src/app/ux-tooltips.css`):
+1. **Portal Escape & Single Active Tooltip:** Render via `createPortal(..., document.body)` with `position: fixed; z-index: 120;` — completely immune to `overflow: hidden` in `.desktop-rail`, sticky headers, or scrollable modals, ensuring at most one `.portal-tooltip` is open at a time.
+2. **Warm-Up Group Timing:** First cold hover opens after `OPEN_DELAY_COLD_MS` (`240ms`); moving between buttons within `WARM_WINDOW_MS` (`450ms`) of the last tooltip closing opens instantaneously (`0ms`), while `HOVER_CLOSE_GRACE_MS` (`100ms`) keeps the tooltip hoverable.
+3. **Live `shortcutId` Reflection & Description:** Passing `shortcutId` (such as `nav_now`..`nav_settings`, `toggle_theme`, `sync_now`, `toggle_now_mode`, `toggle_sidebar`, `undo`, `redo`) reads the user's live `settings.keyboard_shortcuts` via `resolveEffectiveShortcuts`, rendering `.portal-tooltip-kbd` keycaps (`dir="ltr"`, `tabular-nums`), optional `.portal-tooltip-custom-tag` (`مخصص`) when overridden, and concise `.portal-tooltip-desc` helper text.
+4. **RTL Viewport-Clamped Geometry (`computeTooltipCoords`):**
+   - Measure `triggerRect` and `tipRect` in `useLayoutEffect`.
+   - Default placement: **below** the trigger (`top = triggerRect.bottom + 6`), horizontally centered, clamped inside `[8px, window.innerWidth - tipRect.width - 8px]`. If near viewport bottom, auto-flip above (`triggerRect.top - tipRect.height - 6`).
+   - Hide immediately on window `scroll` (capture) / `resize` / click.
+5. **WCAG 1.4.13 Compliance:**
+   - **Triggered on both `onMouseEnter` and `:focus-visible` `onFocus`** (never lingering after click).
    - **Dismissible:** Pressing `Escape` hides tooltip immediately without moving focus.
    - **Hoverable:** `100ms` close grace timer cleared if pointer enters the tooltip element itself.
    - **Accessible:** Trigger carries `aria-describedby={open ? tooltipId : undefined}`; tooltip carries `id={tooltipId} role="tooltip"`.
-   - **Touch Guard:** Do NOT show hover tooltips on `pointerType === 'touch'` (prevents sticky hover tooltips after mobile taps!).
-4. **Visual Styling (*Al-Mizan Al-Ma'dani*):**
-   - `background: var(--ink-primary)`, `color: var(--ink-inverse)`, `border-radius: var(--r-control)` (`6px`), `padding: 5px 9px`, `font-size: 0.75rem`, `box-shadow: var(--shadow-overlay)`, `150ms` opacity transition (instant under `prefers-reduced-motion`).
-   - Supports optional inline `<kbd>` shortcut chip inside tooltip (e.g., `إخفاء الشريط الجانبي` + `Ctrl` `I / ه` in `dir="ltr"`).
+   - **Touch Guard:** Suppresses tooltips on `pointerType === 'touch'` (prevents sticky hover tooltips after mobile taps).
+6. **Visual Styling (*Al-Mizan Al-Ma'dani*):**
+   - `background: var(--ink-primary)` (`#2C2C2C` in Dark Mode), `color: var(--ink-inverse)` (`var(--ink-primary)` in Dark Mode), `border-radius: var(--r-control)` (`6px`), `max-width: min(320px, calc(100vw - 16px))`, `padding: 7px 10px`, `font-size: 0.75rem`, `transition: opacity var(--t-fast)` (`none` under `prefers-reduced-motion`).
 
 ### 4.2 Clean Sticky Headers & Z-Index Layering Architecture (RTL Tables)
 
@@ -473,7 +441,7 @@ Define one explicit `z-index` ladder in `src/app/globals.css` so sticky headers,
 | Sync Status Popover & Floating Bulk Action Bar | `45` | `.sync-popover`, `.bulk-selection-bar` |
 | Drag-and-Drop Floating Row Ghost | `60` | `.dnd-drag-ghost` (`pointer-events: none`) |
 | 5-Second Undo Toast | `70` | `.undo-toast` |
-| React Portal `<Tooltip>` | `90` | `.portal-tooltip` |
+| React Portal `<Tooltip>` | `120` | `.portal-tooltip` |
 | Native `<dialog>` Top Layer | Browser Top Layer | `<CellEditorDialog>`, `<TargetEvolutionDialog>`, `<ShortcutsHelpDialog>` |
 
 **RTL Sticky Polish Rules:**
@@ -484,7 +452,7 @@ Define one explicit `z-index` ladder in `src/app/globals.css` so sticky headers,
 ### 4.3 *Al-Mizan Al-Ma'dani* Anti-AI-Slop Verification Checklist for All New Features
 
 Before any new interaction ships in Phase 7/8 polish commits, verify every box:
-- [ ] **Zero Middle-Dots (`·`) / Em-Dash Titles / Trailing `→` Arrows:** All legend strips, accordion summary pills, and shortcut labels use clean borders, spacing, or `.count-chip` badges — zero `·` separators.
+- [ ] **Zero Middle-Dots (`·`) / Em-Dash Titles / Trailing `→` Arrows:** All legend strips, Settings summary pills, and shortcut labels use clean borders, spacing, or `.count-chip` badges — zero `·` separators (except compact pill counts like `أعمال اليوم · N متبقي` where explicitly designed).
 - [ ] **Zero Raw Emojis:** All new glyphs (`IconGripVertical`, `IconKeyboard`, `IconCopy`, `IconCheck`, `IconInfo`) use uniform `1.5px` stroke SVGs in `src/client/components/icons.tsx`.
 - [ ] **Zero Wave-1/Wave-2 Colors:** Selection tints strictly use `--accent-live-soft` (`#E3F0F1` Light / `rgba(88,164,170,0.13)` Dark); conflicts use `--percent-ink` (Harvest Ochre); browser-reserved blocks use `--missed-ink` (Muted Carmine). Zero purple/indigo, zero cream/beige, zero neon glow.
 - [ ] **Zero Audio / Music:** Long-press confirmation, drag drop, copy/paste, and `ntfy` test feedback are 100% silent visually driven UI transitions (`150–180ms`, `prefers-reduced-motion` compliant).
@@ -496,10 +464,11 @@ Before any new interaction ships in Phase 7/8 polish commits, verify every box:
 
 | Feature Area | Primary Target Files | Key Contracts / Invariants |
 | :--- | :--- | :--- |
-| **Portal `<Tooltip>` + `IconGripVertical`** | `src/client/components/tooltip.tsx` (new), `src/client/components/icons.tsx`, `src/client/components/app-shell.tsx`, `src/app/globals.css` | Replace `.has-tip::after`; Portal to `document.body`; WCAG 1.4.13 (`Escape`, hoverable, `aria-describedby`); RTL viewport clamping. |
-| **1-Click Cycle + Long-Press + Right-Click** | `src/client/hooks/use-long-press.ts` (new), `src/client/components/views/week-view.tsx` | 3-step binary / 4-step percent cycle; protect `QADAA_DONE` & `DISABLED`; `450ms` touch timer with `>10px` scroll cancel; `-webkit-touch-callout: none`; `touch-action: manipulation`. |
+| **Enterprise Portal `<Tooltip>` + `IconGripVertical`** | `src/client/components/tooltip.tsx`, `src/app/ux-tooltips.css`, `src/client/components/icons.tsx`, `src/client/components/app-shell.tsx` | Portal to `document.body` (`z-index: 120`); `240ms` cold / `450ms` warm-up; live `shortcutId` keycaps + `مخصص` badge; WCAG 1.4.13 (`Escape`, hoverable, `aria-describedby`); RTL viewport clamping. |
+| **1-Click Cycle + Long-Press + Right-Click** | `src/client/hooks/use-long-press.ts`, `src/client/components/views/week-view.tsx` | 3-step binary / 4-step percent cycle; protect `QADAA_DONE` & `DISABLED`; `450ms` touch timer with `>10px` scroll cancel; `-webkit-touch-callout: none`; `touch-action: manipulation`. |
 | **Grid Navigation, Multi-Select, Copy/Paste, Crosshair & Undo Stack** | `src/client/components/views/week-view.tsx`, `src/client/components/views/table-crosshair-stage.tsx`, `src/client/utils/crosshair-prefs.ts`, `src/client/store/mohasba-provider.tsx` | W3C APG roving `tabindex`; RTL `ArrowLeft = col+1`; `Shift+Click`, drag-select, column-header click; TSV + internal clipboard; skip incompatible `QADAA`/`PERCENT`; GPU Crosshair overlay; atomic `undoBatch` + `Ctrl+Z` stack. |
 | **6-Dot Drag-and-Drop (Same & Cross-Period)** | `src/client/hooks/use-pointer-dnd.ts`, `src/client/components/settings/periods-section.tsx`, `src/client/components/settings/actions-section.tsx`, `src/client/components/views/week-view.tsx` | `touch-action: none` strictly on `.drag-handle`; online-only guard; `2px` drop line; `400ms` auto-expand collapsed period; `Alt+ArrowUp/Down` + `aria-live="assertive"`. |
-| **Collapsible Settings Accordions** | `src/client/components/views/settings-view.tsx`, `src/client/components/settings/actions-section.tsx`, `src/client/components/settings/backup-audit-section.tsx` | Default-collapsed 7 categories + `توسيع الكل` / `طيّ الكل`; nested period accordions inside `ActionsSection`; Template Merge & Safe Reset dialogs. |
-| **General Preferences + Shortcut Recorder** | `src/client/components/settings/general-section.tsx`, `src/client/components/settings/shortcuts-section.tsx`, `src/domain/shortcuts.ts`, `src/client/components/app-shell.tsx`, `src/client/components/views/now-view.tsx` | Physical `KeyboardEvent.code`; dual `I / ه` keycaps (`dir="ltr"`); browser-reserved hard block; inline conflict swap; `default_home_view`, `default_week_mode`, `show_catchup_banner`, `enter_key_mode`, Crosshair prefs. |
+| **Master-Detail Settings + Period Schedule & Live Timetable** | `src/client/components/views/settings-view.tsx`, `src/app/ux-settings.css`, `src/client/components/settings/period-schedule-fields.tsx`, `src/app/ux-periods.css`, `src/client/components/settings/actions-section.tsx`, `src/client/components/settings/backup-audit-section.tsx` | `252px` sticky RTL rail + live search + mobile `44px` pills + persisted tab; `.settings-group`/`.settings-row`; `PeriodScheduleFields` (`FIXED_TIME` + explicit direction + preview); nested period accordions in `ActionsSection`; Template Merge & Safe Reset dialogs. |
+| **Daily Wrap-Up (`أعمال اليوم`)** | `src/domain/daily-wrapup.ts`, `src/client/components/views/now-view.tsx`, `src/app/ux-tooltips.css`, `src/server/services/ntfy-dispatcher.ts` | Persistent `now-daily-wrapup-btn` counter; unified `DAILY_WRAPUP_TAB_ID` panel (`المتبقي فقط` / `الكل`); `now-eod-wrapup-banner` on last `TIME_BOUND` period; `nightly_digest` deep link. |
+| **General Preferences + 14-Shortcut Recorder** | `src/client/components/settings/general-section.tsx`, `src/client/components/settings/shortcuts-section.tsx`, `src/domain/shortcuts.ts`, `src/client/components/app-shell.tsx`, `src/client/components/views/now-view.tsx` | Physical `KeyboardEvent.code`; 14 customizable shortcuts; dual `I / ه` keycaps (`dir="ltr"`); browser-reserved hard block; inline conflict swap; `default_home_view`, `default_week_mode`, `show_catchup_banner`, `enter_key_mode`, Crosshair prefs. |
 | **In-App Self-Hoster `ntfy` Setup** | `src/client/components/settings/ntfy-section.tsx`, `src/app/api/settings/route.ts`, `src/server/services/ntfy-dispatcher.ts`, `supabase/migrations/0002_ux_preferences.sql` | 3-step Arabic guide; random topic generator + copy; HTTPS + SSRF validation; write-only masked Access Token (never in GET/exports); actionable HTTP error copy on `تجربة التنبيه`. |

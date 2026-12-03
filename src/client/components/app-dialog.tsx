@@ -68,9 +68,13 @@ export const AppDialog = React.forwardRef<HTMLDialogElement, AppDialogProps>(
       }
     }, [open, initialFocusRef]);
 
+    const isInTooltip = (target: EventTarget | null): boolean =>
+      target instanceof Element && target.closest('.portal-tooltip') !== null;
+
     const isOutsideDialog = (
       e: React.PointerEvent<HTMLDialogElement>,
     ): boolean => {
+      if (isInTooltip(e.target)) return false;
       const dialog = dialogRef.current;
       if (!dialog) return false;
       const r = dialog.getBoundingClientRect();
@@ -104,7 +108,12 @@ export const AppDialog = React.forwardRef<HTMLDialogElement, AppDialogProps>(
         onPointerUp={(e) => {
           const startedOutside = pointerDownOutsideRef.current;
           pointerDownOutsideRef.current = false;
-          if (startedOutside && isOutsideDialog(e) && canDismiss) {
+          if (
+            startedOutside &&
+            !isInTooltip(e.target) &&
+            isOutsideDialog(e) &&
+            canDismiss
+          ) {
             onRequestClose();
           }
         }}

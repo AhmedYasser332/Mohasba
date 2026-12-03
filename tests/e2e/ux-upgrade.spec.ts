@@ -1459,14 +1459,14 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       await page.getByRole('button', { name: 'اليوم', exact: true }).click();
     }
 
-    // 7. Settings: Accordions, 6-Dot DnD (zero arrow buttons), In-App ntfy, Keyboard Shortcuts, General Preferences
+    // 7. Settings: Master-Detail Rail, 6-Dot DnD (zero arrow buttons), In-App ntfy, Keyboard Shortcuts, General Preferences
     await page.getByRole('button', { name: 'فتح القائمة الجانبية' }).click();
     await page
       .locator('.desktop-rail')
       .getByRole('button', { name: 'الإعدادات' })
       .click();
 
-    const accordionKeys = [
+    const settingsSectionKeys = [
       'general',
       'periods',
       'actions',
@@ -1475,23 +1475,23 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       'shortcuts',
       'backup',
     ] as const;
-    for (const key of accordionKeys) {
-      await expect(page.getByTestId(`accordion-toggle-${key}`)).toHaveAttribute(
-        'aria-expanded',
-        'false',
-      );
+    for (const key of settingsSectionKeys) {
+      await expect(page.getByTestId(`settings-nav-${key}`)).toBeVisible();
     }
-    await expect(page.locator('.accordion-body')).toHaveCount(0);
+    await expect(page.getByTestId('settings-nav-general')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(page.getByTestId('settings-general-section')).toBeVisible();
 
     await page.screenshot({
       path: `${SCREENSHOT_DIR}/desktop-settings-collapsed-light.png`,
       fullPage: false,
     });
 
-    // Click توسيع الكل -> all 7 accordions expand, zero arrow reorder buttons exist, 6-dot drag handles exist
-    await page.getByTestId('settings-expand-all-btn').click();
-    await expect(page.locator('.accordion-body')).toHaveCount(7);
-
+    // Switch to Periods & Actions -> zero arrow reorder buttons exist, 6-dot drag handles exist
+    await page.getByTestId('settings-nav-periods').click();
+    await expect(page.getByTestId('settings-periods-section')).toBeVisible();
     await expect(
       page.locator('[data-testid*="move-up"], [data-testid*="move-down"]'),
     ).toHaveCount(0);
@@ -1500,6 +1500,9 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
         .getByTestId('settings-periods-section')
         .getByTestId(`period-drag-handle-${STARTER_PACK_PERIOD_IDS.FAJR}`),
     ).toBeVisible();
+
+    await page.getByTestId('settings-nav-actions').click();
+    await expect(page.getByTestId('settings-actions-section')).toBeVisible();
     await page
       .getByTestId(`actions-period-toggle-${STARTER_PACK_PERIOD_IDS.FAJR}`)
       .click();
@@ -1509,10 +1512,9 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
         .getByTestId(`action-drag-handle-${STARTER_PACK_ACTION_IDS.FAJR_FARD}`),
     ).toBeVisible();
 
-    // Collapse everything first, then open only ntfy & shortcuts for clean screenshot & focused testing
-    await page.getByTestId('settings-collapse-all-btn').click();
-    await page.getByTestId('accordion-toggle-ntfy').click();
-    await page.getByTestId('accordion-toggle-shortcuts').click();
+    // Switch to ntfy & shortcuts tabs for focused testing
+    await page.getByTestId('settings-nav-ntfy').click();
+    await expect(page.getByTestId('settings-ntfy-section')).toBeVisible();
 
     // 7a. In-app ntfy: generate secure topic URL -> save -> verify masked hint & zero secret leaks
     await page.getByTestId('ntfy-generate-btn').click();
@@ -1527,6 +1529,8 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
     );
 
     // 7b. Keyboard Shortcuts: verify dual dir="ltr" <kbd> caps, capture screenshot, then record custom shortcut
+    await page.getByTestId('settings-nav-shortcuts').click();
+    await expect(page.getByTestId('settings-shortcuts-section')).toBeVisible();
     const navAnalyticsRow = page.getByTestId('shortcut-row-nav_analytics');
     const kbdGroup = navAnalyticsRow.locator('.kbd-group');
     await expect(kbdGroup).toHaveAttribute('dir', 'ltr');
@@ -1550,12 +1554,17 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       'A / ش',
     );
 
-    // Reload and verify ntfy/shortcuts accordion state persisted + ntfy masking + secret absence from /api/bootstrap & /api/export + shortcut persistence
+    // Reload and verify active Settings tab persisted + ntfy masking + secret absence from /api/bootstrap & /api/export + shortcut persistence
     await page.reload({ waitUntil: 'networkidle' });
-    await expect(page.getByTestId('accordion-toggle-ntfy')).toHaveAttribute(
-      'aria-expanded',
-      'true',
+    await expect(page.getByTestId('settings-nav-shortcuts')).toHaveAttribute(
+      'aria-current',
+      'page',
     );
+    await expect(page.getByTestId('shortcut-row-nav_analytics')).toContainText(
+      'مخصص',
+    );
+
+    await page.getByTestId('settings-nav-ntfy').click();
     await expect(page.getByTestId('ntfy-topic-hint')).toContainText('••••');
 
     const secretLeakCheck = await page.evaluate(async (rawSecret) => {
@@ -1572,14 +1581,6 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
     }, generatedUrl);
     expect(secretLeakCheck.bootHasRaw).toBe(false);
     expect(secretLeakCheck.expHasRaw).toBe(false);
-
-    await expect(page.getByTestId('accordion-toggle-shortcuts')).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
-    await expect(page.getByTestId('shortcut-row-nav_analytics')).toContainText(
-      'مخصص',
-    );
 
     // Test newly persisted custom shortcut Alt+KeyA -> navigates to التحليلات
     await page.keyboard.press('Alt+KeyA');
@@ -1607,7 +1608,7 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       .locator('.desktop-rail')
       .getByRole('button', { name: 'الإعدادات' })
       .click();
-    await page.getByTestId('accordion-toggle-general').click();
+    await page.getByTestId('settings-nav-general').click();
     const catchupToggle = page.getByTestId('pref-show-catchup-banner');
     await expect(catchupToggle).toBeChecked();
     await catchupToggle.uncheck();
@@ -1628,9 +1629,9 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       .locator('.desktop-rail')
       .getByRole('button', { name: 'الإعدادات' })
       .click();
-    await expect(page.getByTestId('accordion-toggle-general')).toHaveAttribute(
-      'aria-expanded',
-      'true',
+    await expect(page.getByTestId('settings-nav-general')).toHaveAttribute(
+      'aria-current',
+      'page',
     );
     await page
       .getByTestId('pref-enter-key-mode')
@@ -1712,13 +1713,8 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       .locator('.mobile-nav')
       .getByRole('button', { name: 'الإعدادات' })
       .click();
-    if (
-      (await page
-        .getByTestId('accordion-toggle-ntfy')
-        .getAttribute('aria-expanded')) !== 'true'
-    ) {
-      await page.getByTestId('accordion-toggle-ntfy').click();
-    }
+    await page.getByTestId('settings-nav-ntfy').click();
+    await expect(page.getByTestId('settings-ntfy-section')).toBeVisible();
     await assertTopBarInsideViewport(page, 390, 844);
     await page.waitForTimeout(200);
     await page.screenshot({
@@ -1727,13 +1723,8 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
     });
 
     // Reset Crosshair preferences back to defaults
-    if (
-      (await page
-        .getByTestId('accordion-toggle-general')
-        .getAttribute('aria-expanded')) !== 'true'
-    ) {
-      await page.getByTestId('accordion-toggle-general').click();
-    }
+    await page.getByTestId('settings-nav-general').click();
+    await expect(page.getByTestId('settings-general-section')).toBeVisible();
     await page.getByTestId('pref-crosshair-reset').click();
     await expect(page.getByTestId('pref-crosshair-mode-both')).toHaveAttribute(
       'aria-checked',

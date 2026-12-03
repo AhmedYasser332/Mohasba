@@ -17,6 +17,7 @@ import { useMohasba } from '../store/mohasba-provider';
 import { formatArabicDateFull } from './cell-display';
 import { AppDialog } from './app-dialog';
 import { IconCheck, IconCross, IconDash, IconQadaa } from './icons';
+import { Tooltip } from './tooltip';
 
 export interface CellEditorTarget {
   action: Action;
@@ -422,14 +423,20 @@ function CellEditorContent({
         <h2 className="dialog-title" id="cell-editor-title">
           {target.action.title} ({formatArabicDateFull(target.logDate)})
         </h2>
-        <button
-          type="button"
-          className="btn btn-icon"
-          aria-label="إغلاق"
-          onClick={handleRequestClose}
+        <Tooltip
+          content="إغلاق النافذة"
+          description="إغلاق المحرر (ينبّهك إذا كانت هناك تعديلات غير محفوظة)"
+          shortcut="Esc"
         >
-          <IconCross size="sm" />
-        </button>
+          <button
+            type="button"
+            className="btn btn-icon"
+            aria-label="إغلاق"
+            onClick={handleRequestClose}
+          >
+            <IconCross size="sm" />
+          </button>
+        </Tooltip>
       </div>
 
       <div className="dialog-body">
@@ -441,118 +448,165 @@ function CellEditorContent({
         )}
 
         <div className="state-grid" role="group" aria-label="حالة الخلية">
-          <button
-            ref={assignStateButtonRef(0, 'DONE')}
-            type="button"
-            tabIndex={activeStateTabChoice === 'DONE' ? 0 : -1}
-            className={`btn ${choice === 'DONE' ? 'btn-live' : ''}`}
-            aria-pressed={choice === 'DONE'}
-            disabled={saving}
-            onClick={() => handleQuickCommitChip('DONE')}
-            onKeyDown={(e) => handleStateButtonKeyDown(e, 0)}
+          <Tooltip
+            content={AR_STRINGS.statuses.DONE}
+            description="تسجيل إنجاز العمل بالكامل في وقته"
+            shortcut="1"
           >
-            <IconCheck size="sm" />
-            <span>{AR_STRINGS.statuses.DONE}</span>
-          </button>
+            <button
+              ref={assignStateButtonRef(0, 'DONE')}
+              type="button"
+              tabIndex={activeStateTabChoice === 'DONE' ? 0 : -1}
+              className={`btn ${choice === 'DONE' ? 'btn-live' : ''}`}
+              aria-pressed={choice === 'DONE'}
+              disabled={saving}
+              onClick={() => handleQuickCommitChip('DONE')}
+              onKeyDown={(e) => handleStateButtonKeyDown(e, 0)}
+            >
+              <IconCheck size="sm" />
+              <span>{AR_STRINGS.statuses.DONE}</span>
+            </button>
+          </Tooltip>
 
-          <button
-            ref={assignStateButtonRef(1, 'MISSED')}
-            type="button"
-            tabIndex={activeStateTabChoice === 'MISSED' ? 0 : -1}
-            className={`btn ${choice === 'MISSED' ? 'btn-danger' : ''}`}
-            aria-pressed={choice === 'MISSED'}
-            disabled={saving}
-            onClick={() => handleQuickCommitChip('MISSED')}
-            onKeyDown={(e) => handleStateButtonKeyDown(e, 1)}
+          <Tooltip
+            content={AR_STRINGS.statuses.MISSED}
+            description="تسجيل فوات العمل (يدخل في القضاء إن كان قابلاً للقضاء)"
+            shortcut="2"
           >
-            <IconCross size="sm" />
-            <span>{AR_STRINGS.statuses.MISSED}</span>
-          </button>
+            <button
+              ref={assignStateButtonRef(1, 'MISSED')}
+              type="button"
+              tabIndex={activeStateTabChoice === 'MISSED' ? 0 : -1}
+              className={`btn ${choice === 'MISSED' ? 'btn-danger' : ''}`}
+              aria-pressed={choice === 'MISSED'}
+              disabled={saving}
+              onClick={() => handleQuickCommitChip('MISSED')}
+              onKeyDown={(e) => handleStateButtonKeyDown(e, 1)}
+            >
+              <IconCross size="sm" />
+              <span>{AR_STRINGS.statuses.MISSED}</span>
+            </button>
+          </Tooltip>
 
           {target.action.is_qadaa_eligible && (
-            <button
-              ref={assignStateButtonRef(2, 'QADAA_DONE')}
-              type="button"
-              tabIndex={activeStateTabChoice === 'QADAA_DONE' ? 0 : -1}
-              className={`btn ${choice === 'QADAA_DONE' ? 'btn-live' : ''}`}
-              aria-pressed={choice === 'QADAA_DONE'}
-              disabled={saving}
-              onClick={() => handleQuickCommitChip('QADAA_DONE')}
-              onKeyDown={(e) => handleStateButtonKeyDown(e, 2)}
+            <Tooltip
+              content={AR_STRINGS.statuses.QADAA_DONE}
+              description="تسجيل قضاء العمل بعد فوات وقته الأصلي"
+              shortcut="3"
             >
-              <IconQadaa size="sm" />
-              <span>{AR_STRINGS.statuses.QADAA_DONE}</span>
-            </button>
+              <button
+                ref={assignStateButtonRef(2, 'QADAA_DONE')}
+                type="button"
+                tabIndex={activeStateTabChoice === 'QADAA_DONE' ? 0 : -1}
+                className={`btn ${choice === 'QADAA_DONE' ? 'btn-live' : ''}`}
+                aria-pressed={choice === 'QADAA_DONE'}
+                disabled={saving}
+                onClick={() => handleQuickCommitChip('QADAA_DONE')}
+                onKeyDown={(e) => handleStateButtonKeyDown(e, 2)}
+              >
+                <IconQadaa size="sm" />
+                <span>{AR_STRINGS.statuses.QADAA_DONE}</span>
+              </button>
+            </Tooltip>
           )}
 
-          <button
-            ref={assignStateButtonRef(
-              target.action.is_qadaa_eligible ? 3 : 2,
-              'DISABLED',
-            )}
-            type="button"
-            tabIndex={activeStateTabChoice === 'DISABLED' ? 0 : -1}
-            className={`btn ${choice === 'DISABLED' ? 'btn-primary' : ''}`}
-            aria-pressed={choice === 'DISABLED'}
-            disabled={saving}
-            onClick={() => handleQuickCommitChip('DISABLED')}
-            onKeyDown={(e) =>
-              handleStateButtonKeyDown(
-                e,
+          <Tooltip
+            content="معذور / تعطيل اليوم"
+            description="استبعاد هذا اليوم من المحاسبة والإحصائيات لعذر شرعي أو طارئ"
+            shortcut="X"
+          >
+            <button
+              ref={assignStateButtonRef(
                 target.action.is_qadaa_eligible ? 3 : 2,
-              )
-            }
-          >
-            <IconDash size="sm" />
-            <span>معذور / تعطيل اليوم</span>
-          </button>
+                'DISABLED',
+              )}
+              type="button"
+              tabIndex={activeStateTabChoice === 'DISABLED' ? 0 : -1}
+              className={`btn ${choice === 'DISABLED' ? 'btn-primary' : ''}`}
+              aria-pressed={choice === 'DISABLED'}
+              disabled={saving}
+              onClick={() => handleQuickCommitChip('DISABLED')}
+              onKeyDown={(e) =>
+                handleStateButtonKeyDown(
+                  e,
+                  target.action.is_qadaa_eligible ? 3 : 2,
+                )
+              }
+            >
+              <IconDash size="sm" />
+              <span>معذور / تعطيل اليوم</span>
+            </button>
+          </Tooltip>
 
-          <button
-            ref={assignStateButtonRef(
-              target.action.is_qadaa_eligible ? 4 : 3,
-              'EMPTY',
-            )}
-            type="button"
-            tabIndex={activeStateTabChoice === 'EMPTY' ? 0 : -1}
-            className={`btn ${choice === 'EMPTY' ? 'btn-primary' : ''}`}
-            aria-pressed={choice === 'EMPTY'}
-            disabled={saving}
-            onClick={() => handleQuickCommitChip('EMPTY')}
-            onKeyDown={(e) =>
-              handleStateButtonKeyDown(
-                e,
-                target.action.is_qadaa_eligible ? 4 : 3,
-              )
+          <Tooltip
+            content={
+              isDefaultOff ? 'تفعيل هذا اليوم (فارغ)' : 'مسح الحالة (فارغ)'
             }
+            description={
+              isDefaultOff
+                ? 'تفعيل العمل في يوم معطّل افتراضياً دون تسجيل حالة بعد'
+                : 'مسح الحالة المسجلة وإرجاع الخانة فارغة'
+            }
+            shortcut="0"
           >
-            <span>
-              {isDefaultOff
-                ? 'تفعيل هذا اليوم (فارغ)'
-                : 'مسح الحالة (فارغ)'}
-            </span>
-          </button>
+            <button
+              ref={assignStateButtonRef(
+                target.action.is_qadaa_eligible ? 4 : 3,
+                'EMPTY',
+              )}
+              type="button"
+              tabIndex={activeStateTabChoice === 'EMPTY' ? 0 : -1}
+              className={`btn ${choice === 'EMPTY' ? 'btn-primary' : ''}`}
+              aria-pressed={choice === 'EMPTY'}
+              disabled={saving}
+              onClick={() => handleQuickCommitChip('EMPTY')}
+              onKeyDown={(e) =>
+                handleStateButtonKeyDown(
+                  e,
+                  target.action.is_qadaa_eligible ? 4 : 3,
+                )
+              }
+            >
+              <span>
+                {isDefaultOff
+                  ? 'تفعيل هذا اليوم (فارغ)'
+                  : 'مسح الحالة (فارغ)'}
+              </span>
+            </button>
+          </Tooltip>
         </div>
 
         {choice === 'MISSED' && target.action.is_qadaa_eligible && (
-          <label className="pref-toggle-card" data-testid="cell-editor-dismiss-qadaa-wrap">
-            <input
-              type="checkbox"
-              data-testid="cell-editor-dismiss-qadaa"
-              checked={dismissQadaa}
-              disabled={saving}
-              onChange={(e) => {
-                setDismissQadaa(e.target.checked);
-                setConfirmDiscardOpen(false);
-              }}
-              onKeyDown={handleFieldEnter}
-            />
-            <span className="pref-toggle-text">
-              <span className="pref-heading">تجاوز القضاء هذه المرة (فائت بدون قضاء)</span>
-              <span className="pref-helper">
-                يبقى محسوباً فائتاً في الجدول والتحليلات، ولا يظهر في قائمة القضاء.
+          <Tooltip
+            content="تجاوز القضاء هذه المرة"
+            description="يبقى محسوباً فائتاً في الجدول والتحليلات ولا يظهر في قائمة القضاء"
+          >
+            <label
+              className="pref-toggle-card"
+              data-testid="cell-editor-dismiss-qadaa-wrap"
+            >
+              <input
+                type="checkbox"
+                data-testid="cell-editor-dismiss-qadaa"
+                checked={dismissQadaa}
+                disabled={saving}
+                onChange={(e) => {
+                  setDismissQadaa(e.target.checked);
+                  setConfirmDiscardOpen(false);
+                }}
+                onKeyDown={handleFieldEnter}
+              />
+              <span className="pref-toggle-text">
+                <span className="pref-heading">
+                  تجاوز القضاء هذه المرة (فائت بدون قضاء)
+                </span>
+                <span className="pref-helper">
+                  يبقى محسوباً فائتاً في الجدول والتحليلات، ولا يظهر في قائمة
+                  القضاء.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          </Tooltip>
         )}
 
         {target.action.supports_percentage && (
@@ -570,95 +624,112 @@ function CellEditorContent({
               </strong>
             </div>
 
-            <input
-              ref={(el) => {
-                pctSliderRef.current = el;
-                if (
-                  initialState.choice === 'PERCENT' &&
-                  target.action.supports_percentage &&
-                  (PERCENT_STEPS as readonly number[]).indexOf(
-                    initialState.percentVal,
-                  ) < 0
-                ) {
-                  initialFocusRef.current = el;
+            <Tooltip
+              content="شريط تحديد النسبة"
+              description="اسحب لاختيار نسبة إنجاز مئوية من 0% إلى 100% بخطوات 10%"
+            >
+              <input
+                ref={(el) => {
+                  pctSliderRef.current = el;
+                  if (
+                    initialState.choice === 'PERCENT' &&
+                    target.action.supports_percentage &&
+                    (PERCENT_STEPS as readonly number[]).indexOf(
+                      initialState.percentVal,
+                    ) < 0
+                  ) {
+                    initialFocusRef.current = el;
+                  }
+                }}
+                type="range"
+                min={0}
+                max={100}
+                step={10}
+                aria-label="نسبة الإنجاز"
+                value={
+                  choice === 'DONE'
+                    ? 100
+                    : choice === 'MISSED'
+                      ? 0
+                      : choice === 'PERCENT'
+                        ? percentVal
+                        : 50
                 }
-              }}
-              type="range"
-              min={0}
-              max={100}
-              step={10}
-              aria-label="نسبة الإنجاز"
-              value={
-                choice === 'DONE'
-                  ? 100
-                  : choice === 'MISSED'
-                    ? 0
-                    : choice === 'PERCENT'
-                      ? percentVal
-                      : 50
-              }
-              onChange={(e) => {
-                const next = Number(e.target.value);
-                if (next >= 100) {
-                  handleSelectChoice('DONE');
-                } else if (next <= 0) {
-                  handleSelectChoice('MISSED');
-                } else {
-                  setPercentVal(next);
-                  handleSelectChoice('PERCENT');
-                }
-              }}
-              onKeyDown={handleFieldEnter}
-              style={{ accentColor: 'var(--accent-live)' }}
-            />
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  if (next >= 100) {
+                    handleSelectChoice('DONE');
+                  } else if (next <= 0) {
+                    handleSelectChoice('MISSED');
+                  } else {
+                    setPercentVal(next);
+                    handleSelectChoice('PERCENT');
+                  }
+                }}
+                onKeyDown={handleFieldEnter}
+                style={{ accentColor: 'var(--accent-live)' }}
+              />
+            </Tooltip>
 
             <div className="pct-steps-grid">
               {PERCENT_STEPS.map((step, stepIdx) => {
                 const isSelected =
                   choice === 'PERCENT' && percentVal === step;
                 return (
-                  <button
+                  <Tooltip
                     key={step}
-                    ref={(el) => {
-                      pctButtonsRef.current[stepIdx] = el;
-                      if (
-                        initialState.choice === 'PERCENT' &&
-                        target.action.supports_percentage &&
-                        initialState.percentVal === step
-                      ) {
-                        initialFocusRef.current = el;
-                      }
-                    }}
-                    type="button"
-                    tabIndex={activePctTabIndex === stepIdx ? 0 : -1}
-                    className={`pct-chip nums ${isSelected ? 'selected-pct' : ''}`}
-                    aria-pressed={isSelected}
-                    disabled={saving}
-                    onClick={() => handleQuickCommitChip('PERCENT', step)}
-                    onKeyDown={(e) => handlePctChipKeyDown(e, stepIdx)}
+                    content={`تسجيل ${step}%`}
+                    description={`حفظ نسبة إنجاز ${step}% من الهدف اليومي`}
+                    shortcut="Enter"
                   >
-                    {step}%
-                  </button>
+                    <button
+                      ref={(el) => {
+                        pctButtonsRef.current[stepIdx] = el;
+                        if (
+                          initialState.choice === 'PERCENT' &&
+                          target.action.supports_percentage &&
+                          initialState.percentVal === step
+                        ) {
+                          initialFocusRef.current = el;
+                        }
+                      }}
+                      type="button"
+                      tabIndex={activePctTabIndex === stepIdx ? 0 : -1}
+                      className={`pct-chip nums ${isSelected ? 'selected-pct' : ''}`}
+                      aria-pressed={isSelected}
+                      disabled={saving}
+                      onClick={() => handleQuickCommitChip('PERCENT', step)}
+                      onKeyDown={(e) => handlePctChipKeyDown(e, stepIdx)}
+                    >
+                      {step}%
+                    </button>
+                  </Tooltip>
                 );
               })}
-              <button
-                ref={(el) => {
-                  pctButtonsRef.current[PERCENT_STEPS.length] = el;
-                }}
-                type="button"
-                tabIndex={
-                  activePctTabIndex === PERCENT_STEPS.length ? 0 : -1
-                }
-                className={`pct-chip nums ${choice === 'DONE' ? 'selected-done' : ''}`}
-                aria-pressed={choice === 'DONE'}
-                disabled={saving}
-                onClick={() => handleQuickCommitChip('DONE')}
-                onKeyDown={(e) =>
-                  handlePctChipKeyDown(e, PERCENT_STEPS.length)
-                }
+              <Tooltip
+                content="إكمال 100% (تم)"
+                description="تسجيل إنجاز العمل بالكامل لهذه الخانة"
+                shortcut="Enter"
               >
-                100%
-              </button>
+                <button
+                  ref={(el) => {
+                    pctButtonsRef.current[PERCENT_STEPS.length] = el;
+                  }}
+                  type="button"
+                  tabIndex={
+                    activePctTabIndex === PERCENT_STEPS.length ? 0 : -1
+                  }
+                  className={`pct-chip nums ${choice === 'DONE' ? 'selected-done' : ''}`}
+                  aria-pressed={choice === 'DONE'}
+                  disabled={saving}
+                  onClick={() => handleQuickCommitChip('DONE')}
+                  onKeyDown={(e) =>
+                    handlePctChipKeyDown(e, PERCENT_STEPS.length)
+                  }
+                >
+                  100%
+                </button>
+              </Tooltip>
             </div>
           </div>
         )}
@@ -670,26 +741,36 @@ function CellEditorContent({
               ويستبعد الخلية من الإحصائيات.
             </span>
             <div className="flex gap-2">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  void commitSave({
-                    choice: 'DISABLED',
-                    confirmedDisable: true,
-                  });
-                }}
-                disabled={saving}
+              <Tooltip
+                content="تأكيد تعطيل اليوم"
+                description="مسح الحالة السابقة وتعطيل هذا اليوم"
               >
-                تأكيد التعطيل
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setConfirmDisableOpen(false)}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    void commitSave({
+                      choice: 'DISABLED',
+                      confirmedDisable: true,
+                    });
+                  }}
+                  disabled={saving}
+                >
+                  تأكيد التعطيل
+                </button>
+              </Tooltip>
+              <Tooltip
+                content="تراجع عن التعطيل"
+                description="الرجوع دون تعطيل الخانة"
               >
-                تراجع عن التعطيل
-              </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setConfirmDisableOpen(false)}
+                >
+                  تراجع عن التعطيل
+                </button>
+              </Tooltip>
             </div>
           </div>
         )}
@@ -731,60 +812,87 @@ function CellEditorContent({
           >
             <span>لديك تعديلات غير محفوظة</span>
             <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="btn btn-live"
-                data-testid="cell-editor-save-and-close"
-                disabled={saving}
-                onClick={() => {
-                  void commitSave();
-                }}
+              <Tooltip
+                content="حفظ وإغلاق"
+                description="حفظ التغييرات الحالية وإغلاق المحرر"
               >
-                حفظ وإغلاق
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                data-testid="cell-editor-discard"
-                disabled={saving}
-                onClick={onClose}
+                <button
+                  type="button"
+                  className="btn btn-live"
+                  data-testid="cell-editor-save-and-close"
+                  disabled={saving}
+                  onClick={() => {
+                    void commitSave();
+                  }}
+                >
+                  حفظ وإغلاق
+                </button>
+              </Tooltip>
+              <Tooltip
+                content="تجاهل التغييرات"
+                description="إغلاق المحرر دون حفظ التعديلات"
               >
-                تجاهل التغييرات
-              </button>
-              <button
-                type="button"
-                className="btn"
-                data-testid="cell-editor-continue"
-                disabled={saving}
-                onClick={() => setConfirmDiscardOpen(false)}
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  data-testid="cell-editor-discard"
+                  disabled={saving}
+                  onClick={onClose}
+                >
+                  تجاهل التغييرات
+                </button>
+              </Tooltip>
+              <Tooltip
+                content="متابعة التعديل"
+                description="البقاء في المحرر لاستكمال التعديل"
               >
-                متابعة التعديل
-              </button>
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="cell-editor-continue"
+                  disabled={saving}
+                  onClick={() => setConfirmDiscardOpen(false)}
+                >
+                  متابعة التعديل
+                </button>
+              </Tooltip>
             </div>
           </div>
         )}
       </div>
 
       <div className="dialog-foot">
-        <button
-          type="button"
-          className="btn"
-          onClick={handleRequestClose}
-          disabled={saving}
+        <Tooltip
+          content="إلغاء وإغلاق"
+          description="إلغاء التعديلات والعودة للشاشة السابقة"
+          shortcut="Esc"
         >
-          {AR_STRINGS.week.cancel}
-        </button>
-        <button
-          type="button"
-          className="btn btn-live"
-          data-testid="cell-editor-save"
-          onClick={() => {
-            void commitSave();
-          }}
-          disabled={saving}
+          <button
+            type="button"
+            className="btn"
+            onClick={handleRequestClose}
+            disabled={saving}
+          >
+            {AR_STRINGS.week.cancel}
+          </button>
+        </Tooltip>
+        <Tooltip
+          content="حفظ التغييرات"
+          description="اعتماد الحالة والنسبة والملاحظة في السجل"
+          shortcut="Enter"
         >
-          {AR_STRINGS.week.saveChanges}
-        </button>
+          <button
+            type="button"
+            className="btn btn-live"
+            data-testid="cell-editor-save"
+            onClick={() => {
+              void commitSave();
+            }}
+            disabled={saving}
+          >
+            {AR_STRINGS.week.saveChanges}
+          </button>
+        </Tooltip>
       </div>
     </>
   );

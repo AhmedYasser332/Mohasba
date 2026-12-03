@@ -2,10 +2,8 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  type NtfyMode,
   type Period,
   type PeriodSide,
-  type PrayerAnchor,
 } from '@/domain';
 import {
   PointerDragGhost,
@@ -29,49 +27,21 @@ import {
   DeleteConfirmDialog,
   type DeleteConfirmState,
 } from './delete-confirm-dialog';
-
-const ANCHOR_LABELS: ReadonlyArray<{ value: PrayerAnchor; label: string }> = [
-  { value: 'FAJR', label: 'الفجر' },
-  { value: 'SUNRISE', label: 'الشروق' },
-  { value: 'DHUHR', label: 'الظهر' },
-  { value: 'ASR', label: 'العصر' },
-  { value: 'MAGHRIB', label: 'المغرب' },
-  { value: 'ISHA', label: 'العشاء' },
-  { value: 'FIXED_TIME', label: 'وقت ثابت' },
-];
+import {
+  formatAnchorSummaryAr,
+  PeriodScheduleFields,
+  type PeriodScheduleValue,
+} from './period-schedule-fields';
 
 const SIDE_SECTIONS: ReadonlyArray<{ side: PeriodSide; label: string }> = [
   { side: 'TIME_BOUND', label: 'الفترات الموقوتة' },
   { side: 'DAILY_GROUP', label: 'المجموعات اليومية' },
 ];
 
-function formatAnchorSummary(period: Period): string {
-  if (period.side === 'DAILY_GROUP') return 'مجموعة يومية';
-  const startLabel =
-    period.start_anchor === 'FIXED_TIME'
-      ? (period.start_fixed_hhmm ?? '00:00')
-      : (ANCHOR_LABELS.find((a) => a.value === period.start_anchor)?.label ??
-          '');
-  const endLabel =
-    period.end_anchor === 'FIXED_TIME'
-      ? (period.end_fixed_hhmm ?? '00:00')
-      : (ANCHOR_LABELS.find((a) => a.value === period.end_anchor)?.label ?? '');
-  return `من ${startLabel} إلى ${endLabel}`;
-}
-
-interface PeriodFormState {
+interface PeriodFormState extends PeriodScheduleValue {
   id: string | null;
   title: string;
   side: PeriodSide;
-  start_anchor: PrayerAnchor;
-  start_offset_min: number;
-  start_fixed_hhmm: string;
-  end_anchor: PrayerAnchor;
-  end_offset_min: number;
-  end_fixed_hhmm: string;
-  ntfy_enabled: boolean;
-  ntfy_mode: NtfyMode;
-  ntfy_offset_min: number;
 }
 
 const DEFAULT_FORM: PeriodFormState = {
@@ -91,6 +61,7 @@ const DEFAULT_FORM: PeriodFormState = {
 
 export function PeriodsSection() {
   const {
+    settings,
     periods,
     isOnline,
     todayIslamicDate,
@@ -375,40 +346,13 @@ export function PeriodsSection() {
   };
 
   return (
-    <div>
-      <div className="settings-section-bar">
-        <span className="panel-meta">
-          اسحب مقبض النقاط الست أو استخدم Alt مع الأسهم لإعادة ترتيب كل جانب
-        </span>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {archivedCount > 0 && (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setShowArchived((prev) => !prev)}
-            >
-              {showArchived ? 'إخفاء المؤرشف' : `عرض المؤرشف (${archivedCount})`}
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-live"
-            data-testid="add-period-btn"
-            disabled={!isOnline || busy}
-            onClick={openCreateDialog}
-          >
-            <IconPlus size="sm" />
-            <span>إضافة فترة</span>
-          </button>
-        </div>
-      </div>
-
+    <div className="settings-sections-stack">
       {feedback && (
-        <div className="p-3 pb-0">
-          <div className={`status-note ${feedback.isError ? 'is-error' : ''}`}>
-            {feedback.text}
-          </div>
+        <div
+          className={`status-note ${feedback.isError ? 'is-error' : ''}`}
+          role="status"
+        >
+          {feedback.text}
         </div>
       )}
 
@@ -416,8 +360,62 @@ export function PeriodsSection() {
         {liveAnnouncement}
       </div>
 
-      <div>
-        {SIDE_SECTIONS.map((sideMeta) => {
+      <section className="settings-group" aria-labelledby="periods-group-title">
+        <div className="settings-group-header">
+          <div className="settings-group-heading">
+            <h3 id="periods-group-title" className="settings-group-title">
+              الفترات الموقوتة والمجموعات اليومية
+            </h3>
+            <p className="settings-group-desc">
+              اسحب مقبض النقاط الست أو استخدم Alt مع الأسهم لإعادة ترتيب كل جانب؛ يمكنك ربط أي فترة بأوقات الصلاة أو بساعة محددة.
+            </p>
+          </div>
+
+          <div className="settings-group-actions">
+            {archivedCount > 0 && (
+              <Tooltip
+                content={
+                  showArchived
+                    ? 'إخفاء الفترات المؤرشفة'
+                    : 'إظهار الفترات المؤرشفة'
+                }
+                description="يعرض الفترات التي أرشفتها سابقاً لإمكانية استعادتها أو حذفها."
+              >
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setShowArchived((prev) => !prev)}
+                >
+                  {showArchived
+                    ? 'إخفاء المؤرشف'
+                    : `عرض المؤرشف (${archivedCount})`}
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip
+              content={
+                isOnline
+                  ? 'إضافة فترة زمنية أو مجموعة يومية جديدة'
+                  : 'إضافة الفترات متاحة عند الاتصال بالإنترنت فقط'
+              }
+              description="يمكن ربط الفترة بأوقات الصلاة أو تحديد ساعة دقيقة ثابتة للبداية أو النهاية."
+            >
+              <button
+                type="button"
+                className="btn btn-live"
+                data-testid="add-period-btn"
+                disabled={!isOnline || busy}
+                onClick={openCreateDialog}
+              >
+                <IconPlus size="sm" />
+                <span>إضافة فترة</span>
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+
+        <div className="settings-group-body">
+          {SIDE_SECTIONS.map((sideMeta) => {
           const sidePeriods = visiblePeriods.filter(
             (p) => p.side === sideMeta.side,
           );
@@ -455,9 +453,15 @@ export function PeriodsSection() {
                         <Tooltip
                           content={
                             isOnline
-                              ? 'اسحب لإعادة الترتيب أو استخدم Alt مع الأسهم'
+                              ? 'إعادة ترتيب الفترة'
                               : 'إعادة الترتيب متاحة عند الاتصال بالإنترنت فقط'
                           }
+                          description={
+                            isOnline
+                              ? 'اسحب المقبض أو اضغط Alt مع السهمين للأعلى والأسفل لتغيير الترتيب داخل نفس القسم.'
+                              : undefined
+                          }
+                          shortcut={isOnline ? ['Alt', '↑ / ↓'] : undefined}
                         >
                           <button
                             type="button"
@@ -478,7 +482,7 @@ export function PeriodsSection() {
                             )}
                           </div>
                           <div className="schema-item-meta nums">
-                            <span>{formatAnchorSummary(period)}</span>
+                            <span>{formatAnchorSummaryAr(period)}</span>
                             {period.side === 'TIME_BOUND' && (
                               <span>
                                 التنبيه:{' '}
@@ -492,52 +496,80 @@ export function PeriodsSection() {
                       </div>
 
                       <div className="schema-item-actions">
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={!isOnline || busy}
-                          onClick={() => openEditDialog(period)}
+                        <Tooltip
+                          content={
+                            isOnline
+                              ? `تعديل فترة ${period.title}`
+                              : 'التعديل متاح عند الاتصال بالإنترنت فقط'
+                          }
+                          description="تغيير الاسم أو أوقات البداية والنهاية أو إعدادات التذكير."
                         >
-                          <IconEdit size="sm" />
-                          <span>تعديل</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={!isOnline || busy}
-                          onClick={() => {
-                            void handleToggleArchive(period);
-                          }}
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!isOnline || busy}
+                            onClick={() => openEditDialog(period)}
+                          >
+                            <IconEdit size="sm" />
+                            <span>تعديل</span>
+                          </button>
+                        </Tooltip>
+                        <Tooltip
+                          content={
+                            isOnline
+                              ? isArchived
+                                ? `استعادة فترة ${period.title}`
+                                : `أرشفة فترة ${period.title}`
+                              : 'تغيير الأرشفة متاح عند الاتصال بالإنترنت فقط'
+                          }
+                          description={
+                            isArchived
+                              ? 'إعادة تفعيل الفترة في شاشات اليوم والأسبوع مع حفظ سجلها.'
+                              : 'إخفاء الفترة من الأيام القادمة مع الحفاظ على جميع سجلاتها السابقة.'
+                          }
                         >
-                          {isArchived ? (
-                            <>
-                              <IconRefresh size="sm" />
-                              <span>استعادة</span>
-                            </>
-                          ) : (
-                            <>
-                              <IconArchive size="sm" />
-                              <span>أرشفة</span>
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger"
-                          data-testid={`period-delete-${period.id}`}
-                          title={
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!isOnline || busy}
+                            onClick={() => {
+                              void handleToggleArchive(period);
+                            }}
+                          >
+                            {isArchived ? (
+                              <>
+                                <IconRefresh size="sm" />
+                                <span>استعادة</span>
+                              </>
+                            ) : (
+                              <>
+                                <IconArchive size="sm" />
+                                <span>أرشفة</span>
+                              </>
+                            )}
+                          </button>
+                        </Tooltip>
+                        <Tooltip
+                          content={
                             isOnline
                               ? `حذف فترة ${period.title}`
                               : 'الحذف متاح عند الاتصال بالإنترنت فقط'
                           }
-                          disabled={!isOnline || busy}
-                          onClick={() => {
-                            void handleRequestDelete(period);
-                          }}
+                          description="يحذف الفترة مباشرة إذا كانت فارغة، أو يعرض تأكيداً قبل حذف السجلات المرتبطة."
                         >
-                          <IconTrash size="sm" />
-                          <span>حذف</span>
-                        </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            data-testid={`period-delete-${period.id}`}
+                            disabled={!isOnline || busy}
+                            onClick={() => {
+                              void handleRequestDelete(period);
+                            }}
+                          >
+                            <IconTrash size="sm" />
+                            <span>حذف</span>
+                          </button>
+                        </Tooltip>
                       </div>
                     </div>
                   );
@@ -546,7 +578,8 @@ export function PeriodsSection() {
             </div>
           );
         })}
-      </div>
+        </div>
+      </section>
 
       <PointerDragGhost dragState={dragState} />
 
@@ -567,14 +600,16 @@ export function PeriodsSection() {
               <h2 className="dialog-title" id="period-dialog-title">
                 {form.id ? `تعديل فترة: ${form.title}` : 'إضافة فترة جديدة'}
               </h2>
-              <button
-                type="button"
-                className="btn btn-icon"
-                aria-label="إغلاق"
-                onClick={() => setDialogOpen(false)}
-              >
-                <IconCross size="sm" />
-              </button>
+              <Tooltip content="إغلاق النافذة" shortcut="Esc">
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  aria-label="إغلاق"
+                  onClick={() => setDialogOpen(false)}
+                >
+                  <IconCross size="sm" />
+                </button>
+              </Tooltip>
             </div>
 
             <div className="dialog-body dialog-body-scroll">
@@ -595,201 +630,65 @@ export function PeriodsSection() {
 
                 <label className="field-label">
                   <span>النوع</span>
-                  <select
-                    className="field-select"
-                    disabled={form.id !== null}
-                    value={form.side}
-                    onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        side: e.target.value as PeriodSide,
-                      }))
-                    }
+                  <Tooltip
+                    content="نوع الفترة"
+                    description="«فترة صلاة موقوتة» لها وقت بداية ونهاية محدد وتنبيه ntfy، بينما «مجموعة يومية» مفتوحة طوال اليوم."
                   >
-                    <option value="TIME_BOUND">فترة صلاة موقوتة</option>
-                    <option value="DAILY_GROUP">مجموعة يومية</option>
-                  </select>
+                    <select
+                      className="field-select"
+                      disabled={form.id !== null}
+                      value={form.side}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          side: e.target.value as PeriodSide,
+                        }))
+                      }
+                    >
+                      <option value="TIME_BOUND">فترة صلاة موقوتة</option>
+                      <option value="DAILY_GROUP">مجموعة يومية</option>
+                    </select>
+                  </Tooltip>
                 </label>
               </div>
 
               {form.side === 'TIME_BOUND' && (
-                <>
-                  <div className="field-grid-3">
-                    <label className="field-label">
-                      <span>مرجع البداية</span>
-                      <select
-                        className="field-select"
-                        value={form.start_anchor}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            start_anchor: e.target.value as PrayerAnchor,
-                          }))
-                        }
-                      >
-                        {ANCHOR_LABELS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="field-label">
-                      <span>إزاحة البداية (دقيقة)</span>
-                      <input
-                        type="number"
-                        className="field-input nums"
-                        min={-360}
-                        max={360}
-                        value={form.start_offset_min}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            start_offset_min: Number(e.target.value),
-                          }))
-                        }
-                      />
-                    </label>
-
-                    {form.start_anchor === 'FIXED_TIME' && (
-                      <label className="field-label">
-                        <span>وقت البداية الثابت</span>
-                        <input
-                          type="time"
-                          className="field-input nums"
-                          required
-                          value={form.start_fixed_hhmm}
-                          onChange={(e) =>
-                            setForm((prev) => ({
-                              ...prev,
-                              start_fixed_hhmm: e.target.value,
-                            }))
-                          }
-                        />
-                      </label>
-                    )}
-                  </div>
-
-                  <div className="field-grid-3">
-                    <label className="field-label">
-                      <span>مرجع النهاية</span>
-                      <select
-                        className="field-select"
-                        value={form.end_anchor}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            end_anchor: e.target.value as PrayerAnchor,
-                          }))
-                        }
-                      >
-                        {ANCHOR_LABELS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="field-label">
-                      <span>إزاحة النهاية (دقيقة)</span>
-                      <input
-                        type="number"
-                        className="field-input nums"
-                        min={-360}
-                        max={360}
-                        value={form.end_offset_min}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            end_offset_min: Number(e.target.value),
-                          }))
-                        }
-                      />
-                    </label>
-
-                    {form.end_anchor === 'FIXED_TIME' && (
-                      <label className="field-label">
-                        <span>وقت النهاية الثابت</span>
-                        <input
-                          type="time"
-                          className="field-input nums"
-                          required
-                          value={form.end_fixed_hhmm}
-                          onChange={(e) =>
-                            setForm((prev) => ({
-                              ...prev,
-                              end_fixed_hhmm: e.target.value,
-                            }))
-                          }
-                        />
-                      </label>
-                    )}
-                  </div>
-
-                  <div className="field-grid-3">
-                    <label className="check-row">
-                      <input
-                        type="checkbox"
-                        checked={form.ntfy_enabled}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            ntfy_enabled: e.target.checked,
-                          }))
-                        }
-                      />
-                      <span>تفعيل تذكير ntfy</span>
-                    </label>
-
-                    <label className="field-label">
-                      <span>نمط التذكير</span>
-                      <select
-                        className="field-select"
-                        value={form.ntfy_mode}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            ntfy_mode: e.target.value as NtfyMode,
-                          }))
-                        }
-                      >
-                        <option value="pre_expiry">قبل انتهاء الوقت</option>
-                        <option value="post_start">بعد دخول الوقت</option>
-                      </select>
-                    </label>
-
-                    <label className="field-label">
-                      <span>المدة (دقيقة)</span>
-                      <input
-                        type="number"
-                        className="field-input nums"
-                        min={1}
-                        max={180}
-                        value={form.ntfy_offset_min}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            ntfy_offset_min: Number(e.target.value),
-                          }))
-                        }
-                      />
-                    </label>
-                  </div>
-                </>
+                <PeriodScheduleFields
+                  value={{
+                    start_anchor: form.start_anchor,
+                    start_offset_min: form.start_offset_min,
+                    start_fixed_hhmm: form.start_fixed_hhmm,
+                    end_anchor: form.end_anchor,
+                    end_offset_min: form.end_offset_min,
+                    end_fixed_hhmm: form.end_fixed_hhmm,
+                    ntfy_enabled: form.ntfy_enabled,
+                    ntfy_mode: form.ntfy_mode,
+                    ntfy_offset_min: form.ntfy_offset_min,
+                  }}
+                  onChange={(next) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      ...next,
+                    }))
+                  }
+                  disabled={!isOnline || busy}
+                  settings={settings}
+                  todayIslamicDate={todayIslamicDate}
+                />
               )}
             </div>
 
             <div className="dialog-foot">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setDialogOpen(false)}
-                disabled={busy}
-              >
-                إلغاء
-              </button>
+              <Tooltip content="إلغاء التعديلات والرجوع" shortcut="Esc">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setDialogOpen(false)}
+                  disabled={busy}
+                >
+                  إلغاء
+                </button>
+              </Tooltip>
               <button
                 type="submit"
                 className="btn btn-live"

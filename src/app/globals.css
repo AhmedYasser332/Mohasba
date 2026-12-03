@@ -274,48 +274,6 @@
   }
 }
 
-/* Portal Tooltip (WCAG 1.4.13, z-index 90) */
-.portal-tooltip {
-  position: fixed;
-  z-index: 90;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: min(300px, calc(100vw - 16px));
-  padding-block: 5px;
-  padding-inline: 9px;
-  border-radius: var(--r-control);
-  background: var(--ink-primary);
-  color: var(--ink-inverse);
-  font-size: 0.75rem;
-  font-weight: 500;
-  box-shadow: var(--shadow-overlay);
-  pointer-events: auto;
-  opacity: 0;
-  transition: opacity var(--t-fast);
-}
-
-.portal-tooltip.is-ready {
-  opacity: 1;
-}
-
-.portal-tooltip-kbd {
-  display: inline-flex;
-  align-items: center;
-  padding-block: 1px;
-  padding-inline: 5px;
-  border-radius: var(--r-cell);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-[data-theme="dark"] .portal-tooltip-kbd {
-  border-color: rgba(20, 23, 27, 0.28);
-}
-
 .brand-title {
   display: block;
   margin: 0;

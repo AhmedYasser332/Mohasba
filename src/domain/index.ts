@@ -2,6 +2,7 @@ export * from './types';
 export * from './auth-rules';
 export * from './uuid-scope';
 export * from './shortcuts';
+export * from './daily-wrapup';
 export * from './prayer-engine';
 export * from './targets';
 export * from './lifecycle';

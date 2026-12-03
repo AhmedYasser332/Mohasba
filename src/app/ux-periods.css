@@ -1,0 +1,611 @@
+/* Exact Clock Time, Period Schedule & Live Prayer Timetable — Al-Mizan Al-Ma'dani */
+
+.period-schedule-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.period-boundary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  min-width: 0;
+}
+
+.period-boundary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.period-boundary-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  letter-spacing: 0;
+}
+
+/* Mode Segmented Switch (Prayer Anchor vs Exact Clock Time) */
+.period-mode-seg {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-control);
+  max-width: 100%;
+}
+
+.period-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding-block: 6px;
+  padding-inline: 12px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+
+.period-mode-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
+}
+
+.period-mode-btn[aria-checked="true"] {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--accent-live);
+  font-weight: 700;
+}
+
+.period-mode-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Exact Clock Time Controls */
+.period-fixed-time-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.period-fixed-time-input-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.period-time-input {
+  width: 152px;
+  max-width: 100%;
+  min-height: 40px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.period-time-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding-block: 4px;
+  padding-inline: 12px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--accent-live);
+  background: var(--accent-live-soft);
+  color: var(--accent-live);
+  font-size: 0.875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.period-boundary-helper {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+
+/* Prayer Anchor & Offset Direction Controls */
+.period-prayer-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.period-offset-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+.period-offset-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.period-offset-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  letter-spacing: 0;
+}
+
+.period-direction-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-control);
+  width: 100%;
+}
+
+.period-direction-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding-block: 5px;
+  padding-inline: 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  cursor: pointer;
+  text-align: center;
+  transition: background-color var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+
+.period-direction-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
+}
+
+.period-direction-btn[aria-checked="true"] {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+  font-weight: 700;
+}
+
+.period-direction-btn[data-direction="before"][aria-checked="true"] {
+  color: var(--qadaa-ink);
+  border-color: var(--qadaa-border);
+  background: var(--qadaa-fill);
+}
+
+.period-direction-btn[data-direction="after"][aria-checked="true"] {
+  color: var(--percent-ink);
+  border-color: var(--percent-border);
+  background: var(--percent-fill);
+}
+
+.period-direction-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.period-offset-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.period-offset-input-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.period-offset-min-input {
+  width: 84px;
+  min-height: 38px;
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.period-offset-unit {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.period-minute-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.period-minute-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+}
+
+.period-minute-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+  background: var(--bg-subtle);
+}
+
+.period-minute-chip.is-active {
+  background: var(--accent-live-soft);
+  border-color: var(--accent-live);
+  color: var(--accent-live);
+}
+
+.period-minute-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.period-offset-explain {
+  margin: 0;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border-radius: var(--r-cell);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Live Full-Window Preview Banner */
+.period-preview-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 10px;
+  padding-inline: 12px;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--accent-live);
+  background: var(--accent-live-soft);
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.period-preview-banner.is-muted {
+  border-color: var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.period-preview-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.period-preview-duration {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 3px;
+  padding-inline: 9px;
+  border-radius: var(--r-cell);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--accent-live);
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Spacious, Unclipped ntfy Reminder Block */
+.period-ntfy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  min-width: 0;
+}
+
+.period-ntfy-toggle {
+  min-height: 40px;
+  font-weight: 600;
+}
+
+.period-ntfy-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.period-ntfy-grid .field-select,
+.period-ntfy-grid .field-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.period-ntfy-fire-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rollover & Location Settings Groups + Live Prayer Offsets Timetable */
+.rollover-groups-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.prayer-offset-rule-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding-block: 9px;
+  padding-inline: 12px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+
+.prayer-offset-rule-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prayer-offset-rule-badge {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: 6px;
+  border-radius: var(--r-cell);
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.prayer-offset-rule-badge.is-earlier {
+  background: var(--qadaa-fill);
+  border: 1px solid var(--qadaa-border);
+  color: var(--qadaa-ink);
+}
+
+.prayer-offset-rule-badge.is-later {
+  background: var(--percent-fill);
+  border: 1px solid var(--percent-border);
+  color: var(--percent-ink);
+}
+
+.prayer-offsets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.prayer-offset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  min-width: 0;
+}
+
+.prayer-offset-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.prayer-offset-name {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  letter-spacing: 0;
+}
+
+.prayer-live-time {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 2px;
+  padding-inline: 8px;
+  border-radius: var(--r-cell);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--accent-live);
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.prayer-offset-stepper {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 38px;
+  align-items: center;
+  gap: 6px;
+}
+
+.prayer-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+}
+
+.prayer-step-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.prayer-step-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.prayer-offset-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.prayer-offset-status-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.75rem;
+  letter-spacing: 0;
+}
+
+.prayer-offset-signed {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
+}
+
+.prayer-offset-tag {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.prayer-offset-tag.is-earlier {
+  color: var(--qadaa-ink);
+}
+
+.prayer-offset-tag.is-later {
+  color: var(--percent-ink);
+}
+
+@media (max-width: 900px) {
+  .prayer-offsets-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .period-boundary-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .period-mode-seg {
+    width: 100%;
+  }
+
+  .period-mode-btn,
+  .period-direction-btn,
+  .period-minute-chip,
+  .period-ntfy-toggle,
+  .period-time-input,
+  .period-offset-min-input {
+    min-height: 44px;
+  }
+
+  .period-ntfy-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .prayer-offsets-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .prayer-offset-stepper {
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+  }
+
+  .prayer-step-btn,
+  .prayer-offset-input {
+    width: 44px;
+    min-height: 44px;
+  }
+
+  .prayer-offset-input {
+    width: 100%;
+  }
+}

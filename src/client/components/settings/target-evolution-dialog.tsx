@@ -13,6 +13,7 @@ import {
 import { useMohasba } from '../../store/mohasba-provider';
 import { AppDialog } from '../app-dialog';
 import { IconCross, IconEdit, IconTrash } from '../icons';
+import { Tooltip } from '../tooltip';
 
 interface TargetEvolutionDialogProps {
   action: Action | null;
@@ -182,14 +183,16 @@ function TargetEvolutionContent({
         <h2 className="dialog-title" id="evolve-target-title">
           {AR_STRINGS.settings.evolveTargetModalTitle}: {action.title}
         </h2>
-        <button
-          type="button"
-          className="btn btn-icon"
-          aria-label="إغلاق"
-          onClick={onClose}
-        >
-          <IconCross size="sm" />
-        </button>
+        <Tooltip content="إغلاق" shortcut={['Esc']}>
+          <button
+            type="button"
+            className="btn btn-icon"
+            aria-label="إغلاق"
+            onClick={onClose}
+          >
+            <IconCross size="sm" />
+          </button>
+        </Tooltip>
       </div>
 
       <div className="dialog-body dialog-body-scroll">
@@ -333,26 +336,36 @@ function TargetEvolutionContent({
 
                     {!referenced && (
                       <div className="schema-item-actions">
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={!isOnline || busy}
-                          onClick={() => startEditVersion(ver)}
+                        <Tooltip
+                          content="تعديل نسخة الهدف"
+                          description="تعديل بيانات هذه النسخة لأنها غير مرتبطة بسجلات يومية بعد."
                         >
-                          <IconEdit size="sm" />
-                          <span>تعديل</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger"
-                          disabled={!isOnline || busy}
-                          onClick={() => {
-                            void handleDelete(ver);
-                          }}
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!isOnline || busy}
+                            onClick={() => startEditVersion(ver)}
+                          >
+                            <IconEdit size="sm" />
+                            <span>تعديل</span>
+                          </button>
+                        </Tooltip>
+                        <Tooltip
+                          content="حذف نسخة الهدف"
+                          description="حذف هذه النسخة لأنها غير مرتبطة بسجلات يومية."
                         >
-                          <IconTrash size="sm" />
-                          <span>حذف</span>
-                        </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            disabled={!isOnline || busy}
+                            onClick={() => {
+                              void handleDelete(ver);
+                            }}
+                          >
+                            <IconTrash size="sm" />
+                            <span>حذف</span>
+                          </button>
+                        </Tooltip>
                       </div>
                     )}
                   </div>
@@ -364,22 +377,29 @@ function TargetEvolutionContent({
       </div>
 
       <div className="dialog-foot">
-        <button
-          type="button"
-          className="btn"
-          onClick={onClose}
-          disabled={busy}
+        <Tooltip content="إلغاء وإغلاق النافذة" shortcut={['Esc']}>
+          <button
+            type="button"
+            className="btn"
+            onClick={onClose}
+            disabled={busy}
+          >
+            إلغاء
+          </button>
+        </Tooltip>
+        <Tooltip
+          content={editingVersionId ? 'حفظ تعديل النسخة' : 'حفظ الهدف الجديد'}
+          description="يحفظ نسخة الهدف بتاريخ السريان المحدد دون تعديل السجلات السابقة."
         >
-          إلغاء
-        </button>
-        <button
-          type="submit"
-          className="btn btn-live"
-          data-testid="evolve-target-save"
-          disabled={!isOnline || busy}
-        >
-          {editingVersionId ? 'حفظ تعديل النسخة' : 'حفظ الهدف الجديد'}
-        </button>
+          <button
+            type="submit"
+            className="btn btn-live"
+            data-testid="evolve-target-save"
+            disabled={!isOnline || busy}
+          >
+            {editingVersionId ? 'حفظ تعديل النسخة' : 'حفظ الهدف الجديد'}
+          </button>
+        </Tooltip>
       </div>
     </form>
   );

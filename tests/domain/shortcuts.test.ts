@@ -6,8 +6,11 @@ import {
   findShortcutConflict,
   formatCodeDualLegend,
   formatShortcutKeycaps,
+  formatShortcutText,
+  getShortcutDefinition,
   hasValidShortcutModifiers,
   isBrowserReservedShortcut,
+  isShortcutCustomized,
   matchesShortcutEvent,
   normalizeShortcutChord,
   resolveEffectiveShortcuts,
@@ -20,7 +23,13 @@ import {
 
 describe('domain/shortcuts & AppSettings UX preferences', () => {
   it('validates canonical default shortcuts cleanly with zero duplicates or browser-reserved chords', () => {
+    expect(SHORTCUT_ACTION_IDS).toHaveLength(14);
     expect(SHORTCUT_DEFINITIONS.length).toBe(SHORTCUT_ACTION_IDS.length);
+
+    expect(SHORTCUT_ACTION_IDS).toContain('redo');
+    expect(SHORTCUT_ACTION_IDS).toContain('toggle_theme');
+    expect(SHORTCUT_ACTION_IDS).toContain('sync_now');
+    expect(SHORTCUT_ACTION_IDS).toContain('toggle_now_mode');
 
     const parsed = KeyboardShortcutsMapSchema.safeParse(
       DEFAULT_KEYBOARD_SHORTCUTS,
@@ -28,9 +37,65 @@ describe('domain/shortcuts & AppSettings UX preferences', () => {
     expect(parsed.success).toBe(true);
 
     for (const def of SHORTCUT_DEFINITIONS) {
+      expect(def.labelAr.trim().length).toBeGreaterThan(0);
+      expect(def.descriptionAr.trim().length).toBeGreaterThan(0);
       expect(isBrowserReservedShortcut(def.defaultBinding)).toBe(false);
       expect(hasValidShortcutModifiers(def.id, def.defaultBinding)).toBe(true);
+      expect(getShortcutDefinition(def.id)).toEqual(def);
     }
+  });
+
+  it('provides expected defaults and matching for new shortcut actions', () => {
+    expect(getShortcutDefinition('redo')).toMatchObject({
+      id: 'redo',
+      scope: 'week',
+      requiresModifier: true,
+      defaultBinding: { code: 'KeyZ', ctrl: true, shift: true },
+    });
+    expect(getShortcutDefinition('toggle_theme')).toMatchObject({
+      id: 'toggle_theme',
+      scope: 'global',
+      requiresModifier: true,
+      defaultBinding: { code: 'KeyD', alt: true },
+    });
+    expect(getShortcutDefinition('sync_now')).toMatchObject({
+      id: 'sync_now',
+      scope: 'global',
+      requiresModifier: true,
+      defaultBinding: { code: 'KeyS', alt: true },
+    });
+    expect(getShortcutDefinition('toggle_now_mode')).toMatchObject({
+      id: 'toggle_now_mode',
+      scope: 'now',
+      requiresModifier: true,
+      defaultBinding: { code: 'KeyF', alt: true },
+    });
+
+    expect(
+      matchesShortcutEvent(
+        {
+          code: 'KeyZ',
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+        DEFAULT_KEYBOARD_SHORTCUTS.redo,
+      ),
+    ).toBe(true);
+
+    expect(
+      matchesShortcutEvent(
+        {
+          code: 'KeyD',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: true,
+          shiftKey: false,
+        },
+        DEFAULT_KEYBOARD_SHORTCUTS.toggle_theme,
+      ),
+    ).toBe(true);
   });
 
   it('rejects duplicate chords, invalid codes, >32 entries, and prototype/constructor action IDs', () => {
@@ -70,6 +135,9 @@ describe('domain/shortcuts & AppSettings UX preferences', () => {
 
     expect(isBrowserReservedShortcut({ code: 'KeyI', ctrl: true })).toBe(false);
     expect(isBrowserReservedShortcut({ code: 'KeyO', alt: true })).toBe(false);
+    expect(isBrowserReservedShortcut({ code: 'KeyZ', ctrl: true, shift: true })).toBe(
+      false,
+    );
 
     const effective = resolveEffectiveShortcuts({
       nav_now: { code: 'KeyM', alt: true },
@@ -85,7 +153,31 @@ describe('domain/shortcuts & AppSettings UX preferences', () => {
     expect(conflict?.conflictingActionId).toBe('nav_now');
   });
 
-  it('formats Arabic-101 / Latin dual legend keycaps and matches KeyboardEvent.code layout-independently', () => {
+  it('detects customized shortcuts via isShortcutCustomized and ignores defaults or reserved overrides', () => {
+    expect(isShortcutCustomized('toggle_theme', undefined)).toBe(false);
+    expect(isShortcutCustomized('toggle_theme', null)).toBe(false);
+    expect(isShortcutCustomized('toggle_theme', {})).toBe(false);
+
+    expect(
+      isShortcutCustomized('toggle_theme', {
+        toggle_theme: { code: 'KeyD', alt: true },
+      }),
+    ).toBe(false);
+
+    expect(
+      isShortcutCustomized('toggle_theme', {
+        toggle_theme: { code: 'KeyW', ctrl: true },
+      }),
+    ).toBe(false);
+
+    expect(
+      isShortcutCustomized('toggle_theme', {
+        toggle_theme: { code: 'KeyM', alt: true },
+      }),
+    ).toBe(true);
+  });
+
+  it('formats Arabic-101 / Latin dual legend keycaps, formatShortcutText, and matches KeyboardEvent.code layout-independently', () => {
     expect(formatCodeDualLegend('KeyI')).toBe('I / ه');
     expect(formatCodeDualLegend('KeyO')).toBe('O / خ');
     expect(formatCodeDualLegend('Digit2')).toBe('2');
@@ -94,7 +186,14 @@ describe('domain/shortcuts & AppSettings UX preferences', () => {
       'Ctrl',
       'I / ه',
     ]);
+    expect(formatShortcutText({ code: 'KeyI', ctrl: true })).toBe(
+      'Ctrl + I / ه',
+    );
+    expect(
+      formatShortcutText({ code: 'KeyZ', ctrl: true, shift: true }),
+    ).toBe('Ctrl + Shift + Z / ئ');
     expect(formatShortcutKeycaps({ code: 'Slash', shift: true })).toEqual(['?']);
+    expect(formatShortcutText({ code: 'Slash', shift: true })).toBe('?');
 
     // Arabic layout produces event.key='ه', event.code='KeyI'
     expect(

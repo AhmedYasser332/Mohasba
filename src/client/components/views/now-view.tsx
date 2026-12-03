@@ -3,7 +3,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AR_STRINGS,
+  DAILY_WRAPUP_TAB_ID,
   addDaysIso,
+  getDailyGroupWrapUpSummary,
   getIsoDayOfWeek,
   getWeekDates,
   isActionArchivedOnDate,
@@ -49,6 +51,7 @@ import {
   IconQadaa,
 } from '../icons';
 import { PeriodCountdown } from '../period-countdown';
+import { Tooltip } from '../tooltip';
 
 interface NowViewProps {
   selectedDate: string;
@@ -132,6 +135,8 @@ export function NowView({
   const [editingActionId, setEditingActionId] = useState<string | null>(null);
   const [editingPeriodId, setEditingPeriodId] = useState<string | null>(null);
   const [entityMenu, setEntityMenu] = useState<EntityMenuState | null>(null);
+  const [wrapUpRemainingOnly, setWrapUpRemainingOnly] = useState(true);
+  const prevSelectedPeriodIdRef = useRef<string | null>(null);
 
   const periodsById = useMemo(
     () => new Map(periods.map((p) => [p.id, p])),
@@ -157,6 +162,38 @@ export function NowView({
         .sort((a, b) => a.sort_order - b.sort_order),
     [periods, selectedDate],
   );
+
+  const dailyWrapUp = useMemo(
+    () =>
+      getDailyGroupWrapUpSummary({
+        actions,
+        periods,
+        logs: logsByKey,
+        dateIso: selectedDate,
+      }),
+    [actions, logsByKey, periods, selectedDate],
+  );
+
+  useEffect(() => {
+    const onToggleMode = () => {
+      setFullDayMode((prev) => !prev);
+    };
+    window.addEventListener('mohasba:toggle-now-mode', onToggleMode);
+    return () => {
+      window.removeEventListener('mohasba:toggle-now-mode', onToggleMode);
+    };
+  }, [setFullDayMode]);
+
+  useEffect(() => {
+    if (
+      prevSelectedPeriodIdRef.current !== DAILY_WRAPUP_TAB_ID &&
+      selectedPeriodId === DAILY_WRAPUP_TAB_ID &&
+      fullDayMode
+    ) {
+      setFullDayMode(false);
+    }
+    prevSelectedPeriodIdRef.current = selectedPeriodId;
+  }, [fullDayMode, selectedPeriodId, setFullDayMode]);
 
   const liveOpenEntries = useMemo(() => {
     if (
@@ -191,6 +228,10 @@ export function NowView({
   const hasMultiLiveTab =
     selectedDate === todayIslamicDate && liveOpenEntries.length > 1;
   const isMultiLiveView = hasMultiLiveTab && selectedPeriodId === null;
+  const isDailyWrapUpView =
+    !fullDayMode &&
+    selectedPeriodId === DAILY_WRAPUP_TAB_ID &&
+    activeDailyGroups.length > 0;
 
   const activePeriod: Period | null = useMemo(() => {
     const allActive = [...activeTimePeriods, ...activeDailyGroups];
@@ -247,6 +288,7 @@ export function NowView({
     () => [
       ...(hasMultiLiveTab ? [null] : []),
       ...activeTimePeriods.map((p) => p.id),
+      ...(activeDailyGroups.length > 0 ? [DAILY_WRAPUP_TAB_ID] : []),
       ...activeDailyGroups.map((g) => g.id),
     ],
     [activeDailyGroups, activeTimePeriods, hasMultiLiveTab],
@@ -443,7 +485,11 @@ export function NowView({
 
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
-        const currentTabId = isMultiLiveView ? null : (activePeriod?.id ?? null);
+        const currentTabId = isMultiLiveView
+          ? null
+          : isDailyWrapUpView
+            ? DAILY_WRAPUP_TAB_ID
+            : (activePeriod?.id ?? null);
         const foundIndex = orderedTabIds.indexOf(currentTabId);
         const currentIndex = foundIndex >= 0 ? foundIndex : 0;
         const delta = e.key === 'ArrowLeft' ? 1 : -1;
@@ -461,6 +507,7 @@ export function NowView({
     activePeriod?.id,
     entityMenu,
     fullDayMode,
+    isDailyWrapUpView,
     isMultiLiveView,
     onSelectDate,
     onSelectPeriodId,
@@ -522,7 +569,7 @@ export function NowView({
     } else {
       strip.scrollLeft += delta;
     }
-  }, [activePeriod?.id, fullDayMode, isMultiLiveView, selectedDate]);
+  }, [activePeriod?.id, fullDayMode, isDailyWrapUpView, isMultiLiveView, selectedDate]);
 
   useEffect(() => {
     if (!swipeFeedback) return;
@@ -602,7 +649,11 @@ export function NowView({
 
       // RTL book direction: dragging right (dx > 0) reveals next period; dragging left (dx < 0) reveals previous
       const direction: SwipeDirection = dx > 0 ? 'next' : 'prev';
-      const currentTabId = isMultiLiveView ? null : (activePeriod?.id ?? null);
+      const currentTabId = isMultiLiveView
+        ? null
+        : isDailyWrapUpView
+          ? DAILY_WRAPUP_TAB_ID
+          : (activePeriod?.id ?? null);
       const next = resolveNowSwipeNavigation({
         selectedDate,
         currentTabId,
@@ -626,6 +677,7 @@ export function NowView({
     [
       activePeriod?.id,
       fullDayMode,
+      isDailyWrapUpView,
       isMultiLiveView,
       onSelectDateAndPeriod,
       orderedTabIds,
@@ -876,10 +928,25 @@ export function NowView({
       else if (dayDisplay.state === 'PERCENT') percentCount += 1;
       else if (dayDisplay.state === 'MISSED') missedCount += 1;
       else if (dayDisplay.state === 'UNLOGGED_EXPIRED') expiredCount += 1;
+      const dotStateLabel =
+        dayDisplay.state === 'DONE'
+          ? AR_STRINGS.statuses.DONE
+          : dayDisplay.state === 'QADAA_DONE'
+            ? AR_STRINGS.statuses.QADAA_DONE
+            : dayDisplay.state === 'PERCENT'
+              ? `${dayDisplay.percentValue ?? 0}%`
+              : dayDisplay.state === 'MISSED'
+                ? AR_STRINGS.statuses.MISSED
+                : dayDisplay.state === 'DISABLED'
+                  ? 'معذور'
+                  : dayDisplay.state === 'UNLOGGED_EXPIRED'
+                    ? 'غير مسجل (انتهى وقته)'
+                    : 'فارغ';
       return {
         date: d,
         dotCls: getWeekDotClass(dayDisplay.state),
         dowName: AR_STRINGS.week.weekdaysAr[getIsoDayOfWeek(d)] ?? d,
+        stateLabel: dotStateLabel,
       };
     });
     const summaryParts: string[] = [];
@@ -935,35 +1002,43 @@ export function NowView({
                   )}
                 </span>
               ) : (
-                <span
-                  className="action-title is-editable-title"
-                  title="انقر مرتين لإعادة التسمية، أو بزر الفأرة الأيمن للخيارات"
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    startRename('action', action.id, action.title);
-                  }}
-                  onContextMenu={(e) => openActionContextMenu(e, action)}
+                <Tooltip
+                  content="إعادة تسمية أو تعديل العمل"
+                  description="انقر مرتين لإعادة التسمية، أو بزر الفأرة الأيمن للخيارات"
                 >
-                  {action.title}
-                </span>
+                  <span
+                    className="action-title is-editable-title"
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      startRename('action', action.id, action.title);
+                    }}
+                    onContextMenu={(e) => openActionContextMenu(e, action)}
+                  >
+                    {action.title}
+                  </span>
+                </Tooltip>
               )}
               {!isRenamingAction && (
-                <button
-                  type="button"
-                  className="window-edit-btn now-action-menu-btn"
-                  aria-label={`تعديل وإعادة تسمية ${action.title}`}
-                  title="تعديل العمل أو إعادة تسميته"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    openActionContextMenuAt(
-                      { x: rect.left + rect.width / 2, y: rect.bottom + 4 },
-                      action,
-                    );
-                  }}
+                <Tooltip
+                  content="خيارات العمل"
+                  description="تعديل تفاصيل العمل أو إعادة تسميته أو فتح محرر الخلية"
                 >
-                  <IconMoreDots size="sm" />
-                </button>
+                  <button
+                    type="button"
+                    className="window-edit-btn now-action-menu-btn"
+                    aria-label={`تعديل وإعادة تسمية ${action.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      openActionContextMenuAt(
+                        { x: rect.left + rect.width / 2, y: rect.bottom + 4 },
+                        action,
+                      );
+                    }}
+                  >
+                    <IconMoreDots size="sm" />
+                  </button>
+                </Tooltip>
               )}
               {info.targetVersion && (
                 <span className="target-tag nums">
@@ -988,81 +1063,117 @@ export function NowView({
                 aria-label={weekDotsAriaLabel}
               >
                 {weekDotItems.map((dot) => (
-                  <span
+                  <Tooltip
                     key={dot.date}
-                    className={`w-dot ${dot.dotCls}`}
-                    title={dot.dowName}
-                  />
+                    content={dot.dowName}
+                    description={`${formatArabicDateFull(dot.date)} · ${dot.stateLabel}`}
+                  >
+                    <span className={`w-dot ${dot.dotCls}`} />
+                  </Tooltip>
                 ))}
               </span>
               {info.note && (
-                <span className="row-note-preview" title={info.note}>
-                  {info.note}
-                </span>
+                <Tooltip content="ملاحظة اليوم" description={info.note}>
+                  <span className="row-note-preview">{info.note}</span>
+                </Tooltip>
               )}
             </div>
           </div>
 
           <div className="action-controls">
             {info.state === 'PERCENT' && (
-              <button
-                type="button"
-                className="tap-pct-badge nums"
-                aria-label={`تعديل نسبة الإنجاز (${info.percentValue ?? 0}%) للعمل ${action.title}`}
-                title="تعديل النسبة المئوية"
-                onClick={() => onOpenCellEditor({ action, logDate: selectedDate })}
+              <Tooltip
+                content={`نسبة الإنجاز: ${info.percentValue ?? 0}%`}
+                description="اضغط لتعديل النسبة المئوية أو الملاحظة"
               >
-                {info.percentValue ?? 0}%
-              </button>
+                <button
+                  type="button"
+                  className="tap-pct-badge nums"
+                  aria-label={`تعديل نسبة الإنجاز (${info.percentValue ?? 0}%) للعمل ${action.title}`}
+                  onClick={() => onOpenCellEditor({ action, logDate: selectedDate })}
+                >
+                  {info.percentValue ?? 0}%
+                </button>
+              </Tooltip>
             )}
 
-            <button
-              type="button"
-              className={`tap-btn ${
+            <Tooltip
+              content={
                 info.state === 'DONE'
-                  ? 'active-done'
+                  ? 'إلغاء تسجيل «تم»'
                   : info.state === 'QADAA_DONE'
-                    ? 'active-qadaa'
-                    : ''
-              }`}
-              aria-label={`تسجيل تم للعمل ${action.title}`}
-              aria-pressed={info.state === 'DONE' || info.state === 'QADAA_DONE'}
-              onClick={() => {
-                void handleToggleDone(action);
-              }}
-            >
-              {info.state === 'QADAA_DONE' ? <IconQadaa /> : <IconCheck />}
-            </button>
-
-            <button
-              type="button"
-              className={`tap-btn ${info.state === 'MISSED' ? 'active-missed' : ''}`}
-              aria-label={`تسجيل فات للعمل ${action.title}`}
-              aria-pressed={info.state === 'MISSED'}
-              onClick={() => {
-                void handleToggleMissed(action);
-              }}
-            >
-              <IconCross />
-            </button>
-
-            <button
-              type="button"
-              className="tap-btn tap-btn-more"
-              aria-label={
-                action.supports_percentage
-                  ? `تحديد نسبة مئوية أو خيارات إضافية للعمل ${action.title}`
-                  : `خيارات إضافية للعمل ${action.title}`
+                    ? 'تعديل حالة القضاء'
+                    : 'تسجيل «تم»'
               }
-              title={
-                action.supports_percentage
-                  ? 'تحديد نسبة مئوية، ملاحظة، أو تعطيل'
-                  : 'ملاحظة أو تعطيل اليوم'
+              description={
+                info.state === 'DONE'
+                  ? `مسح تسجيل «${action.title}» لهذا اليوم`
+                  : `تسجيل إنجاز «${action.title}» في وقته`
               }
-              onClick={() => onOpenCellEditor({ action, logDate: selectedDate })}
             >
-              <IconMoreDots />
-            </button>
+              <button
+                type="button"
+                className={`tap-btn ${
+                  info.state === 'DONE'
+                    ? 'active-done'
+                    : info.state === 'QADAA_DONE'
+                      ? 'active-qadaa'
+                      : ''
+                }`}
+                aria-label={`تسجيل تم للعمل ${action.title}`}
+                aria-pressed={info.state === 'DONE' || info.state === 'QADAA_DONE'}
+                onClick={() => {
+                  void handleToggleDone(action);
+                }}
+              >
+                {info.state === 'QADAA_DONE' ? <IconQadaa /> : <IconCheck />}
+              </button>
+            </Tooltip>
+
+            <Tooltip
+              content={
+                info.state === 'MISSED' ? 'إلغاء تسجيل «فات»' : 'تسجيل «فات»'
+              }
+              description={
+                info.state === 'MISSED'
+                  ? `مسح تسجيل الفوات لعمل «${action.title}»`
+                  : `تسجيل فوات «${action.title}» وإضافته للقضاء إن كان قابلاً`
+              }
+            >
+              <button
+                type="button"
+                className={`tap-btn ${info.state === 'MISSED' ? 'active-missed' : ''}`}
+                aria-label={`تسجيل فات للعمل ${action.title}`}
+                aria-pressed={info.state === 'MISSED'}
+                onClick={() => {
+                  void handleToggleMissed(action);
+                }}
+              >
+                <IconCross />
+              </button>
+            </Tooltip>
+
+            <Tooltip
+              content={
+                action.supports_percentage
+                  ? 'تحديد نسبة مئوية أو ملاحظة أو تعطيل'
+                  : 'ملاحظة أو قضاء أو تعطيل اليوم'
+              }
+              description="فتح محرر الخلية للخيارات المتقدمة وتفاصيل اليوم"
+            >
+              <button
+                type="button"
+                className="tap-btn tap-btn-more"
+                aria-label={
+                  action.supports_percentage
+                    ? `تحديد نسبة مئوية أو خيارات إضافية للعمل ${action.title}`
+                    : `خيارات إضافية للعمل ${action.title}`
+                }
+                onClick={() => onOpenCellEditor({ action, logDate: selectedDate })}
+              >
+                <IconMoreDots />
+              </button>
+            </Tooltip>
           </div>
         </div>
       </div>
@@ -1224,19 +1335,23 @@ export function NowView({
                 )}
               </span>
             ) : (
-              <h2
-                className="window-title is-editable-title"
-                title="انقر مرتين لإعادة التسمية، أو بزر الفأرة الأيمن للخيارات"
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  startRename('period', period.id, period.title);
-                }}
-                onContextMenu={(e) => openPeriodContextMenu(e, period)}
+              <Tooltip
+                content="إعادة تسمية أو تعديل الفترة"
+                description="انقر مرتين لإعادة التسمية، أو بزر الفأرة الأيمن للخيارات"
               >
-                {period.side === 'TIME_BOUND'
-                  ? `فترة ${period.title}`
-                  : period.title}
-              </h2>
+                <h2
+                  className="window-title is-editable-title"
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    startRename('period', period.id, period.title);
+                  }}
+                  onContextMenu={(e) => openPeriodContextMenu(e, period)}
+                >
+                  {period.side === 'TIME_BOUND'
+                    ? `فترة ${period.title}`
+                    : period.title}
+                </h2>
+              </Tooltip>
             )}
             {isLivePeriod && showFullDayHighlight && (
               <span
@@ -1275,6 +1390,7 @@ export function NowView({
                   <PeriodCountdown
                     endInstant={periodWindow.endInstant}
                     isClosing={isClosing}
+                    ianaTimezone={settings.iana_timezone}
                   />
                 ) : (
                   <span className="window-countdown">{timeStatusText}</span>
@@ -1286,22 +1402,26 @@ export function NowView({
               </span>
             )}
 
-            <button
-              type="button"
-              className="window-edit-btn"
-              aria-label={`خيارات الفترة ${period.title}`}
-              title={`خيارات الفترة ${period.title}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                const rect = e.currentTarget.getBoundingClientRect();
-                openPeriodContextMenuAt(
-                  { x: rect.left + rect.width / 2, y: rect.bottom + 6 },
-                  period,
-                );
-              }}
+            <Tooltip
+              content={`خيارات ${period.title}`}
+              description="تعديل اسم الفترة أو أوقاتها وتنبيهاتها"
             >
-              <IconMoreDots size="sm" />
-            </button>
+              <button
+                type="button"
+                className="window-edit-btn"
+                aria-label={`خيارات الفترة ${period.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  openPeriodContextMenuAt(
+                    { x: rect.left + rect.width / 2, y: rect.bottom + 6 },
+                    period,
+                  );
+                }}
+              >
+                <IconMoreDots size="sm" />
+              </button>
+            </Tooltip>
           </div>
 
           {period.side === 'TIME_BOUND' && (
@@ -1319,56 +1439,66 @@ export function NowView({
             className={`quick-split ${hasMosqueActions ? '' : 'quick-split-single'}`}
           >
             {hasMosqueActions && (
-              <button
-                type="button"
-                className="btn btn-live"
-                data-testid="btn-mosque-done"
-                data-period-id={period.id}
-                aria-busy={isMosqueBusy}
-                disabled={eligibleMosqueCount === 0 || bulkBusyKey !== null}
-                onClick={() => {
-                  void handleBulkMosque(period.id);
-                }}
+              <Tooltip
+                content={AR_STRINGS.street.mosqueDoneButton}
+                description="تسجيل أعمال المسجد غير المسجلة في هذه الفترة دفعة واحدة بضغطة"
               >
-                {isMosqueBusy ? (
-                  <span className="btn-spinner" aria-hidden="true" />
-                ) : (
-                  <IconMosque size="sm" />
-                )}
-                <span>
-                  {isMosqueBusy
-                    ? 'جاري التسجيل...'
-                    : eligibleMosqueCount > 0
-                      ? `${AR_STRINGS.street.mosqueDoneButton} (${eligibleMosqueCount})`
-                      : 'تم تسجيل أعمال المسجد'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  className="btn btn-live"
+                  data-testid="btn-mosque-done"
+                  data-period-id={period.id}
+                  aria-busy={isMosqueBusy}
+                  disabled={eligibleMosqueCount === 0 || bulkBusyKey !== null}
+                  onClick={() => {
+                    void handleBulkMosque(period.id);
+                  }}
+                >
+                  {isMosqueBusy ? (
+                    <span className="btn-spinner" aria-hidden="true" />
+                  ) : (
+                    <IconMosque size="sm" />
+                  )}
+                  <span>
+                    {isMosqueBusy
+                      ? 'جاري التسجيل...'
+                      : eligibleMosqueCount > 0
+                        ? `${AR_STRINGS.street.mosqueDoneButton} (${eligibleMosqueCount})`
+                        : 'تم تسجيل أعمال المسجد'}
+                  </span>
+                </button>
+              </Tooltip>
             )}
 
-            <button
-              type="button"
-              className={`btn ${hasMosqueActions ? '' : 'btn-live'}`}
-              data-testid="btn-period-done"
-              data-period-id={period.id}
-              aria-busy={isPeriodBusy}
-              disabled={eligiblePeriodCount === 0 || bulkBusyKey !== null}
-              onClick={() => {
-                void handleBulkPeriod(period.id);
-              }}
+            <Tooltip
+              content={AR_STRINGS.street.periodDoneButton}
+              description="تسجيل جميع الأعمال المتبقية في هذه الفترة بضغطة واحدة"
             >
-              {isPeriodBusy ? (
-                <span className="btn-spinner" aria-hidden="true" />
-              ) : (
-                <IconCheckAll size="sm" />
-              )}
-              <span>
-                {isPeriodBusy
-                  ? 'جاري التسجيل...'
-                  : eligiblePeriodCount > 0
-                    ? `${AR_STRINGS.street.periodDoneButton} (${eligiblePeriodCount})`
-                    : 'تم تسجيل الفترة بالكامل'}
-              </span>
-            </button>
+              <button
+                type="button"
+                className={`btn ${hasMosqueActions ? '' : 'btn-live'}`}
+                data-testid="btn-period-done"
+                data-period-id={period.id}
+                aria-busy={isPeriodBusy}
+                disabled={eligiblePeriodCount === 0 || bulkBusyKey !== null}
+                onClick={() => {
+                  void handleBulkPeriod(period.id);
+                }}
+              >
+                {isPeriodBusy ? (
+                  <span className="btn-spinner" aria-hidden="true" />
+                ) : (
+                  <IconCheckAll size="sm" />
+                )}
+                <span>
+                  {isPeriodBusy
+                    ? 'جاري التسجيل...'
+                    : eligiblePeriodCount > 0
+                      ? `${AR_STRINGS.street.periodDoneButton} (${eligiblePeriodCount})`
+                      : 'تم تسجيل الفترة بالكامل'}
+                </span>
+              </button>
+            </Tooltip>
           </div>
         )}
 
@@ -1409,11 +1539,54 @@ export function NowView({
     ((hasMultiLiveTab && selectedPeriodId !== null) ||
       (!hasMultiLiveTab &&
         primaryLivePeriodId !== null &&
-        activePeriod?.id !== primaryLivePeriodId));
+        (isDailyWrapUpView || activePeriod?.id !== primaryLivePeriodId)));
   const isAwayFromLiveNow = isStaleDate || isAwayFromLivePeriod;
   const showReturnToLiveBtn =
     Boolean(todayIslamicDate) &&
     (isAwayFromLiveNow || (fullDayMode && liveOpenEntries.length > 0));
+
+  const lastTimePeriod =
+    activeTimePeriods.length > 0
+      ? activeTimePeriods[activeTimePeriods.length - 1]!
+      : null;
+  const isViewingLastTimePeriod =
+    !fullDayMode &&
+    !isMultiLiveView &&
+    !isDailyWrapUpView &&
+    lastTimePeriod !== null &&
+    activePeriod?.id === lastTimePeriod.id;
+  const isLastTimePeriodAllLogged = (() => {
+    if (!isViewingLastTimePeriod || !lastTimePeriod) return false;
+    const periodActions = actions.filter(
+      (a) =>
+        a.period_id === lastTimePeriod.id &&
+        !isActionArchivedOnDate(a, selectedDate),
+    );
+    if (periodActions.length === 0) return false;
+    return periodActions.every((act) => {
+      const display = resolveCellDisplay({
+        action: act,
+        logDate: selectedDate,
+        logsByKey,
+        periodsById,
+        periods,
+        targetVersions,
+        targetVersionsById,
+        settings,
+        nowMs,
+        windowCache,
+      });
+      return display.state !== 'PENDING' && display.state !== 'UNLOGGED_EXPIRED';
+    });
+  })();
+
+  const handleOpenDailyWrapUp = (remainingOnly?: boolean) => {
+    if (remainingOnly !== undefined) {
+      setWrapUpRemainingOnly(remainingOnly);
+    }
+    setFullDayMode(false);
+    onSelectPeriodId(DAILY_WRAPUP_TAB_ID);
+  };
 
   const handleReturnToLiveNow = () => {
     if (fullDayMode) {
@@ -1447,26 +1620,37 @@ export function NowView({
           <span className="stale-date-text">
             أنت تسجّل ليوم <strong>{formatArabicDateFull(selectedDate)}</strong>
           </span>
-          <button
-            type="button"
-            className="btn btn-live"
-            data-testid="stale-date-reset-btn"
-            onClick={handleReturnToLiveNow}
+          <Tooltip
+            content="العودة لليوم"
+            description="الانتقال مباشرة إلى تاريخ اليوم والفترة المفتوحة الآن"
+            shortcutId="jump_today"
           >
-            العودة لليوم
-          </button>
+            <button
+              type="button"
+              className="btn btn-live"
+              data-testid="stale-date-reset-btn"
+              onClick={handleReturnToLiveNow}
+            >
+              العودة لليوم
+            </button>
+          </Tooltip>
         </div>
       )}
 
       <div className="day-strip-bar">
-        <button
-          type="button"
-          className="day-strip-nav-btn"
-          aria-label={AR_STRINGS.week.previousWeek}
-          onClick={() => onSelectDate(addDaysIso(selectedDate, -7))}
+        <Tooltip
+          content={AR_STRINGS.week.previousWeek}
+          description="الانتقال لعرض أيام الأسبوع السابق"
         >
-          <IconChevronRight size="sm" />
-        </button>
+          <button
+            type="button"
+            className="day-strip-nav-btn"
+            aria-label={AR_STRINGS.week.previousWeek}
+            onClick={() => onSelectDate(addDaysIso(selectedDate, -7))}
+          >
+            <IconChevronRight size="sm" />
+          </button>
+        </Tooltip>
 
         <section className="day-strip" aria-label="أيام الأسبوع">
           {weekDates.map((d) => {
@@ -1475,35 +1659,49 @@ export function NowView({
             const isSelected = d === selectedDate;
             const isToday = d === todayIslamicDate;
             return (
-              <button
+              <Tooltip
                 key={d}
-                type="button"
-                className="day-tile"
-                aria-pressed={isSelected}
-                onClick={() => onSelectDate(d)}
+                content={formatArabicDateFull(d)}
+                description={
+                  isToday
+                    ? 'اليوم الإسلامي الحالي — اضغط للعرض'
+                    : 'اضغط لعرض والتسجيل لهذا اليوم'
+                }
               >
-                <span className="day-tile-name">
-                  {AR_STRINGS.week.weekdaysAr[dow]}
-                </span>
-                <span className="day-tile-num nums">{day}</span>
-                {isToday ? (
-                  <span className="day-tile-dot" title="اليوم" />
-                ) : (
-                  <span className="day-tile-spacer" />
-                )}
-              </button>
+                <button
+                  type="button"
+                  className="day-tile"
+                  aria-pressed={isSelected}
+                  onClick={() => onSelectDate(d)}
+                >
+                  <span className="day-tile-name">
+                    {AR_STRINGS.week.weekdaysAr[dow]}
+                  </span>
+                  <span className="day-tile-num nums">{day}</span>
+                  {isToday ? (
+                    <span className="day-tile-dot" aria-hidden="true" />
+                  ) : (
+                    <span className="day-tile-spacer" />
+                  )}
+                </button>
+              </Tooltip>
             );
           })}
         </section>
 
-        <button
-          type="button"
-          className="day-strip-nav-btn"
-          aria-label={AR_STRINGS.week.nextWeek}
-          onClick={() => onSelectDate(addDaysIso(selectedDate, 7))}
+        <Tooltip
+          content={AR_STRINGS.week.nextWeek}
+          description="الانتقال لعرض أيام الأسبوع التالي"
         >
-          <IconChevronLeft size="sm" />
-        </button>
+          <button
+            type="button"
+            className="day-strip-nav-btn"
+            aria-label={AR_STRINGS.week.nextWeek}
+            onClick={() => onSelectDate(addDaysIso(selectedDate, 7))}
+          >
+            <IconChevronLeft size="sm" />
+          </button>
+        </Tooltip>
       </div>
 
       {catchUp48hItems.length > 0 && settings.show_catchup_banner !== false && (
@@ -1522,13 +1720,18 @@ export function NowView({
               منتهية غير مسجلة خلال آخر 48 ساعة
             </span>
           </span>
-          <button
-            type="button"
-            className="btn"
-            onClick={onNavigateToCatchUp}
+          <Tooltip
+            content={AR_STRINGS.street.catchUpBannerCta}
+            description="فتح شاشة القضاء والاستدراك لإكمال الخانات المنتهية"
           >
-            {AR_STRINGS.street.catchUpBannerCta}
-          </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={onNavigateToCatchUp}
+            >
+              {AR_STRINGS.street.catchUpBannerCta}
+            </button>
+          </Tooltip>
         </div>
       )}
 
@@ -1540,36 +1743,83 @@ export function NowView({
             aria-label="طريقة عرض فترات اليوم"
             data-testid="now-mode-toggle"
           >
-            <button
-              type="button"
-              className={`now-mode-btn ${!fullDayMode ? 'is-active' : ''}`}
-              data-testid="now-mode-single"
-              aria-pressed={!fullDayMode}
-              onClick={() => setFullDayMode(false)}
+            <Tooltip
+              content="عرض فترة محددة"
+              description="عرض فترة واحدة أو الفترات المفتوحة حالياً فقط"
+              shortcutId="toggle_now_mode"
             >
-              فترة محددة
-            </button>
-            <button
-              type="button"
-              className={`now-mode-btn ${fullDayMode ? 'is-active' : ''}`}
-              data-testid="now-mode-fullday"
-              aria-pressed={fullDayMode}
-              onClick={() => setFullDayMode(true)}
+              <button
+                type="button"
+                className={`now-mode-btn ${!fullDayMode ? 'is-active' : ''}`}
+                data-testid="now-mode-single"
+                aria-pressed={!fullDayMode}
+                onClick={() => setFullDayMode(false)}
+              >
+                فترة محددة
+              </button>
+            </Tooltip>
+            <Tooltip
+              content="عرض اليوم كامل"
+              description="عرض جميع فترات اليوم ومجموعاته في شاشة واحدة"
+              shortcutId="toggle_now_mode"
             >
-              اليوم كامل
-            </button>
+              <button
+                type="button"
+                className={`now-mode-btn ${fullDayMode ? 'is-active' : ''}`}
+                data-testid="now-mode-fullday"
+                aria-pressed={fullDayMode}
+                onClick={() => setFullDayMode(true)}
+              >
+                اليوم كامل
+              </button>
+            </Tooltip>
           </div>
 
-          {showReturnToLiveBtn && (
-            <button
-              type="button"
-              className="btn now-return-live-btn"
-              data-testid="now-return-live-btn"
-              onClick={handleReturnToLiveNow}
+          {dailyWrapUp.totalCount > 0 && (
+            <Tooltip
+              content="أعمال اليوم المرنة (ختام اليوم)"
+              description="الانتقال السريع لجميع الأعمال غير المقيدة بوقت لإتمام المتبقي منها"
             >
-              <span className="live-indicator" aria-hidden="true" />
-              <span>{isAwayFromLiveNow ? 'العودة للآن' : 'الفترة الحالية'}</span>
-            </button>
+              <button
+                type="button"
+                className="now-wrapup-pill"
+                data-testid="now-daily-wrapup-btn"
+                aria-pressed={isDailyWrapUpView}
+                onClick={() => handleOpenDailyWrapUp()}
+              >
+                {dailyWrapUp.remainingCount > 0 ? (
+                  <>
+                    <span className="live-indicator" aria-hidden="true" />
+                    <span className="nums">
+                      أعمال اليوم · {dailyWrapUp.remainingCount} متبقي
+                    </span>
+                  </>
+                ) : (
+                  <span className="nums">
+                    ✓ أعمال اليوم ({dailyWrapUp.totalCount}/
+                    {dailyWrapUp.totalCount})
+                  </span>
+                )}
+              </button>
+            </Tooltip>
+          )}
+
+          {showReturnToLiveBtn && (
+            <Tooltip
+              content={isAwayFromLiveNow ? 'العودة للآن' : 'الفترة الحالية'}
+              description="الانتقال مباشرة إلى تاريخ اليوم والفترة المفتوحة الآن"
+              shortcutId="jump_today"
+            >
+              <button
+                type="button"
+                className="btn now-return-live-btn"
+                data-testid="now-return-live-btn"
+                onClick={handleReturnToLiveNow}
+              >
+                <span className="live-indicator" aria-hidden="true" />
+                <span>{isAwayFromLiveNow ? 'العودة للآن' : 'الفترة الحالية'}</span>
+              </button>
+            </Tooltip>
           )}
         </div>
 
@@ -1586,42 +1836,55 @@ export function NowView({
             onScroll={updateStripFade}
           >
             {!fullDayMode && hasMultiLiveTab && (
-              <button
-                type="button"
-                role="tab"
-                data-testid="period-pill-live-all"
-                className="period-pill period-pill-live-all"
-                aria-selected={selectedPeriodId === null}
-                onClick={() => onSelectPeriodId(null)}
+              <Tooltip
+                content="الفترات المفتوحة الآن"
+                description="عرض جميع الفترات المتداخلة المفتوحة حالياً في وقت واحد"
               >
-                <span className="live-indicator" />
-                <span className="nums">الآن ({liveOpenEntries.length})</span>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="period-pill-live-all"
+                  className="period-pill period-pill-live-all"
+                  aria-selected={selectedPeriodId === null}
+                  onClick={() => onSelectPeriodId(null)}
+                >
+                  <span className="live-indicator" />
+                  <span className="nums">الآن ({liveOpenEntries.length})</span>
+                </button>
+              </Tooltip>
             )}
 
             {activeTimePeriods.map((p) => {
               const isSelected =
-                !fullDayMode && !isMultiLiveView && activePeriod?.id === p.id;
+                !fullDayMode &&
+                !isMultiLiveView &&
+                !isDailyWrapUpView &&
+                activePeriod?.id === p.id;
               const isLive =
                 selectedDate === todayIslamicDate && openLivePeriodIds.has(p.id);
+              const win = dayWindowsByPeriodId.get(p.id);
+              const winDesc = win
+                ? `النافذة: ${formatHhmmInTz(win.startInstant, settings.iana_timezone)} - ${formatHhmmInTz(win.endInstant, settings.iana_timezone)}`
+                : 'فترة موقوتة';
               return (
-                <button
-                  key={p.id}
-                  type="button"
-                  role="tab"
-                  className="period-pill"
-                  aria-selected={isSelected}
-                  onClick={() => {
-                    onSelectPeriodId(p.id);
-                    if (fullDayMode) {
-                      scrollToFullDayPeriod(p.id);
-                    }
-                  }}
-                  onContextMenu={(e) => openPeriodContextMenu(e, p)}
-                >
-                  {isLive && <span className="live-indicator" />}
-                  <span>{p.title}</span>
-                </button>
+                <Tooltip key={p.id} content={p.title} description={winDesc}>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="period-pill"
+                    aria-selected={isSelected}
+                    onClick={() => {
+                      onSelectPeriodId(p.id);
+                      if (fullDayMode) {
+                        scrollToFullDayPeriod(p.id);
+                      }
+                    }}
+                    onContextMenu={(e) => openPeriodContextMenu(e, p)}
+                  >
+                    {isLive && <span className="live-indicator" />}
+                    <span>{p.title}</span>
+                  </button>
+                </Tooltip>
               );
             })}
 
@@ -1629,26 +1892,63 @@ export function NowView({
               <span className="period-divider" aria-hidden="true" />
             )}
 
-            {activeDailyGroups.map((g) => {
-              const isSelected =
-                !fullDayMode && !isMultiLiveView && activePeriod?.id === g.id;
-              return (
+            {activeDailyGroups.length > 0 && (
+              <Tooltip
+                content="أعمال اليوم (ختام اليوم)"
+                description="قائمة موحدة لجميع المجموعات اليومية المرنة غير المقيدة بوقت"
+              >
                 <button
-                  key={g.id}
                   type="button"
                   role="tab"
-                  className="period-pill"
-                  aria-selected={isSelected}
-                  onClick={() => {
-                    onSelectPeriodId(g.id);
-                    if (fullDayMode) {
-                      scrollToFullDayPeriod(g.id);
-                    }
-                  }}
-                  onContextMenu={(e) => openPeriodContextMenu(e, g)}
+                  data-testid="period-pill-daily-wrapup"
+                  className="period-pill now-wrapup-pill"
+                  aria-selected={isDailyWrapUpView}
+                  onClick={() => handleOpenDailyWrapUp()}
                 >
-                  <span>{g.title}</span>
+                  <span>أعمال اليوم</span>
+                  {dailyWrapUp.totalCount > 0 && (
+                    <span
+                      className={`now-wrapup-pill-count nums ${
+                        dailyWrapUp.remainingCount === 0 ? 'is-done' : ''
+                      }`}
+                    >
+                      {dailyWrapUp.remainingCount > 0
+                        ? dailyWrapUp.remainingCount
+                        : '✓'}
+                    </span>
+                  )}
                 </button>
+              </Tooltip>
+            )}
+
+            {activeDailyGroups.map((g) => {
+              const isSelected =
+                !fullDayMode &&
+                !isMultiLiveView &&
+                !isDailyWrapUpView &&
+                activePeriod?.id === g.id;
+              return (
+                <Tooltip
+                  key={g.id}
+                  content={g.title}
+                  description="مجموعة أعمال يومية غير مقيدة بوقت محدد"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    className="period-pill"
+                    aria-selected={isSelected}
+                    onClick={() => {
+                      onSelectPeriodId(g.id);
+                      if (fullDayMode) {
+                        scrollToFullDayPeriod(g.id);
+                      }
+                    }}
+                    onContextMenu={(e) => openPeriodContextMenu(e, g)}
+                  >
+                    <span>{g.title}</span>
+                  </button>
+                </Tooltip>
               );
             })}
           </div>
@@ -1693,6 +1993,125 @@ export function NowView({
               </>
             )}
           </div>
+        ) : isDailyWrapUpView ? (
+          <section
+            className="panel"
+            data-testid="now-daily-wrapup-panel"
+            aria-label="أعمال اليوم المرنة (ختام اليوم)"
+          >
+            <div className="now-wrapup-header">
+              <div className="flex flex-col gap-1">
+                <h2 className="window-title">أعمال اليوم المرنة (ختام اليوم)</h2>
+                <div className="now-wrapup-progress">
+                  <span className="nums">
+                    تم {dailyWrapUp.loggedCount} من {dailyWrapUp.totalCount}
+                  </span>
+                  <div className="now-wrapup-progress-track" aria-hidden="true">
+                    <div
+                      className={`now-wrapup-progress-fill ${
+                        dailyWrapUp.remainingCount === 0 ? 'is-complete' : ''
+                      }`}
+                      style={{
+                        width: `${Math.round(
+                          (dailyWrapUp.loggedCount /
+                            Math.max(1, dailyWrapUp.totalCount)) *
+                            100,
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className="now-wrapup-filter"
+                role="group"
+                aria-label="تصفية أعمال اليوم"
+                data-testid="wrapup-filter-remaining"
+              >
+                <Tooltip
+                  content="المتبقي فقط"
+                  description="عرض الأعمال اليومية غير المسجلة حتى الآن لسرعة الإتمام"
+                >
+                  <button
+                    type="button"
+                    className={`now-wrapup-filter-btn nums ${
+                      wrapUpRemainingOnly ? 'is-active' : ''
+                    }`}
+                    aria-pressed={wrapUpRemainingOnly}
+                    onClick={() => setWrapUpRemainingOnly(true)}
+                  >
+                    المتبقي فقط ({dailyWrapUp.remainingCount})
+                  </button>
+                </Tooltip>
+                <Tooltip
+                  content="عرض الكل"
+                  description="عرض جميع أعمال اليوم المرنة بما فيها المكتملة"
+                >
+                  <button
+                    type="button"
+                    className={`now-wrapup-filter-btn nums ${
+                      !wrapUpRemainingOnly ? 'is-active' : ''
+                    }`}
+                    aria-pressed={!wrapUpRemainingOnly}
+                    onClick={() => setWrapUpRemainingOnly(false)}
+                  >
+                    الكل ({dailyWrapUp.totalCount})
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+
+            {dailyWrapUp.totalCount === 0 ? (
+              <div className="empty-state" data-testid="now-daily-wrapup-empty">
+                <span>لا توجد أعمال يومية مفعّلة لهذا اليوم</span>
+              </div>
+            ) : wrapUpRemainingOnly && dailyWrapUp.remainingCount === 0 ? (
+              <div className="empty-state" data-testid="now-daily-wrapup-complete">
+                <span>أتممت جميع أعمالك اليومية المرنة لهذا اليوم — تقبل الله</span>
+                <Tooltip
+                  content="عرض الكل"
+                  description="إظهار جميع الأعمال اليومية المسجلة لهذا اليوم"
+                >
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setWrapUpRemainingOnly(false)}
+                  >
+                    عرض كل الأعمال ({dailyWrapUp.totalCount})
+                  </button>
+                </Tooltip>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3 p-3">
+                {dailyWrapUp.groups.map((group) => {
+                  const visibleItems = wrapUpRemainingOnly
+                    ? group.items.filter((item) => !item.isLogged)
+                    : group.items;
+                  if (visibleItems.length === 0) return null;
+                  return (
+                    <div key={group.period.id} className="now-wrapup-group">
+                      <div className="window-header">
+                        <div className="window-header-start">
+                          <h3 className="window-title">{group.period.title}</h3>
+                        </div>
+                        <div className="window-header-end">
+                          <span className="panel-meta nums">
+                            {wrapUpRemainingOnly
+                              ? `${group.remainingCount} متبقي`
+                              : `${group.loggedCount}/${group.totalCount}`}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="action-list">
+                        {visibleItems.map((item) => renderActionRow(item.action))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         ) : isMultiLiveView ? (
           <div className="now-concurrent-stack">
             {liveOpenEntries.map((entry, idx) => (
@@ -1716,7 +2135,34 @@ export function NowView({
             ))}
           </div>
         ) : activePeriod ? (
-          renderPeriodPanel(activePeriod)
+          <div className="flex flex-col gap-3">
+            {renderPeriodPanel(activePeriod)}
+            {isViewingLastTimePeriod && dailyWrapUp.remainingCount > 0 && (
+              <div
+                className="now-wrapup-banner"
+                data-testid="now-eod-wrapup-banner"
+              >
+                <span className="text-sm font-medium nums">
+                  {isLastTimePeriodAllLogged
+                    ? `أتممت «${activePeriod.title}» · متبقي ${dailyWrapUp.remainingCount} من أعمال اليوم المرنة`
+                    : `لا تنسَ ختام اليوم · متبقي ${dailyWrapUp.remainingCount} من أعمال اليوم المرنة`}
+                </span>
+                <Tooltip
+                  content="إتمام أعمال اليوم الآن"
+                  description="الانتقال لقائمة المتبقي من أعمال اليوم المرنة لتسجيلها بسرعة"
+                >
+                  <button
+                    type="button"
+                    className="btn btn-live min-h-[44px]"
+                    data-testid="now-eod-wrapup-cta"
+                    onClick={() => handleOpenDailyWrapUp(true)}
+                  >
+                    إتمام أعمال اليوم الآن
+                  </button>
+                </Tooltip>
+              </div>
+            )}
+          </div>
         ) : (
           <section className="panel">
             <div className="empty-state">

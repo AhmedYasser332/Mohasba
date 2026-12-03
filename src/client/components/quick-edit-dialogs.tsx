@@ -14,10 +14,8 @@ import {
   resolveActiveTargetVersion,
   type Action,
   type AnalyticsRole,
-  type NtfyMode,
   type Period,
   type PeriodSide,
-  type PrayerAnchor,
 } from '@/domain';
 import { useMohasba } from '../store/mohasba-provider';
 import { AppDialog } from './app-dialog';
@@ -33,7 +31,12 @@ import {
   DeleteConfirmDialog,
   type DeleteConfirmState,
 } from './settings/delete-confirm-dialog';
+import {
+  PeriodScheduleFields,
+  type PeriodScheduleValue,
+} from './settings/period-schedule-fields';
 import { TargetEvolutionDialog } from './settings/target-evolution-dialog';
+import { Tooltip } from './tooltip';
 
 const WEEKDAY_OPTIONS: ReadonlyArray<{ day: number; label: string }> = [
   { day: 6, label: 'السبت' },
@@ -43,16 +46,6 @@ const WEEKDAY_OPTIONS: ReadonlyArray<{ day: number; label: string }> = [
   { day: 3, label: 'الأربعاء' },
   { day: 4, label: 'الخميس' },
   { day: 5, label: 'الجمعة' },
-];
-
-const ANCHOR_LABELS: ReadonlyArray<{ value: PrayerAnchor; label: string }> = [
-  { value: 'FAJR', label: 'الفجر' },
-  { value: 'SUNRISE', label: 'الشروق' },
-  { value: 'DHUHR', label: 'الظهر' },
-  { value: 'ASR', label: 'العصر' },
-  { value: 'MAGHRIB', label: 'المغرب' },
-  { value: 'ISHA', label: 'العشاء' },
-  { value: 'FIXED_TIME', label: 'وقت ثابت' },
 ];
 
 export interface QuickActionEditDialogProps {
@@ -303,15 +296,17 @@ function QuickActionEditContent({
             <h2 className="dialog-title" id={titleId}>
               تعديل العمل: {action.title}
             </h2>
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label="إغلاق"
-              disabled={busy}
-              onClick={onClose}
-            >
-              <IconCross size="sm" />
-            </button>
+            <Tooltip content="إغلاق النافذة" shortcut="Esc">
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="إغلاق"
+                disabled={busy}
+                onClick={onClose}
+              >
+                <IconCross size="sm" />
+              </button>
+            </Tooltip>
           </div>
 
           <div className="dialog-body dialog-body-scroll">
@@ -365,110 +360,140 @@ function QuickActionEditContent({
             <div className="field-grid">
               <label className="field-label">
                 <span>الدور التحليلي</span>
-                <select
-                  className="field-select"
-                  disabled={!isOnline || busy}
-                  value={form.analytics_role}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      analytics_role: e.target.value as AnalyticsRole,
-                    }))
-                  }
+                <Tooltip
+                  content="تصنيف العمل في التحليلات"
+                  description="«الجماعة الأولى» للصلوات المفروضة في وقتها، و«عادة أساسية» لأهم الأوراد اليومية، و«عادي» لبقية السنن والأذكار."
                 >
-                  <option value="standard">عادي / سنن وأذكار</option>
-                  <option value="core_jamaah">
-                    {AR_STRINGS.analytics.coreJamaahLabel}
-                  </option>
-                  <option value="core_habit">عادة أساسية</option>
-                </select>
+                  <select
+                    className="field-select"
+                    disabled={!isOnline || busy}
+                    value={form.analytics_role}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        analytics_role: e.target.value as AnalyticsRole,
+                      }))
+                    }
+                  >
+                    <option value="standard">عادي / سنن وأذكار</option>
+                    <option value="core_jamaah">
+                      {AR_STRINGS.analytics.coreJamaahLabel}
+                    </option>
+                    <option value="core_habit">عادة أساسية</option>
+                  </select>
+                </Tooltip>
               </label>
 
               {selectedPeriod?.side === 'DAILY_GROUP' && (
                 <label className="field-label">
                   <span>ربط بفترة صلاة (اختياري)</span>
-                  <select
-                    className="field-select"
-                    disabled={!isOnline || busy}
-                    value={form.bound_time_period_id}
-                    onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        bound_time_period_id: e.target.value,
-                      }))
-                    }
+                  <Tooltip
+                    content="ربط العمل اليومي بفترة صلاة"
+                    description="يُظهر هذا العمل أيضاً أسفل الفترة المختارة في شاشة «الآن» لتسهيل تذكّره في وقته."
                   >
-                    <option value="">بدون ربط بفترة</option>
-                    {timeBoundPeriods.map((tp) => (
-                      <option key={tp.id} value={tp.id}>
-                        {tp.title}
-                      </option>
-                    ))}
-                  </select>
+                    <select
+                      className="field-select"
+                      disabled={!isOnline || busy}
+                      value={form.bound_time_period_id}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          bound_time_period_id: e.target.value,
+                        }))
+                      }
+                    >
+                      <option value="">بدون ربط بفترة</option>
+                      {timeBoundPeriods.map((tp) => (
+                        <option key={tp.id} value={tp.id}>
+                          {tp.title}
+                        </option>
+                      ))}
+                    </select>
+                  </Tooltip>
                 </label>
               )}
             </div>
 
             <div className="field-grid">
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  disabled={!isOnline || busy}
-                  checked={form.is_qadaa_eligible}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      is_qadaa_eligible: e.target.checked,
-                    }))
-                  }
-                />
-                <span>قابل للقضاء عند الفوات</span>
-              </label>
+              <Tooltip
+                content="تفعيل القضاء عند الفوات"
+                description="عند فوات العمل أو انتهاء وقته يظهر في تبويب «القضاء» لمتابعته حتى تقضيه."
+              >
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    disabled={!isOnline || busy}
+                    checked={form.is_qadaa_eligible}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        is_qadaa_eligible: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>قابل للقضاء عند الفوات</span>
+                </label>
+              </Tooltip>
 
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  disabled={!isOnline || busy}
-                  checked={form.supports_percentage}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      supports_percentage: e.target.checked,
-                    }))
-                  }
-                />
-                <span>يدعم تسجيل نسبة مئوية</span>
-              </label>
+              <Tooltip
+                content="دعم تسجيل النسبة المئوية"
+                description="يتيح تسجيل إنجاز جزئي مثل 50% أو 75% بدل الإتمام الكامل فقط."
+              >
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    disabled={!isOnline || busy}
+                    checked={form.supports_percentage}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        supports_percentage: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>يدعم تسجيل نسبة مئوية</span>
+                </label>
+              </Tooltip>
 
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  disabled={!isOnline || busy}
-                  checked={form.is_mosque_action}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      is_mosque_action: e.target.checked,
-                    }))
-                  }
-                />
-                <span>ضمن زر تم ما في المسجد</span>
-              </label>
+              <Tooltip
+                content="إدراجه في زر «تم ما في المسجد»"
+                description="يُعلَّم «تم» بضغطة واحدة مع أعمال المسجد أثناء نافذة الصلاة."
+              >
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    disabled={!isOnline || busy}
+                    checked={form.is_mosque_action}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        is_mosque_action: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>ضمن زر تم ما في المسجد</span>
+                </label>
+              </Tooltip>
 
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  disabled={!isOnline || busy}
-                  checked={form.include_in_normal_day_preset}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      include_in_normal_day_preset: e.target.checked,
-                    }))
-                  }
-                />
-                <span>ضمن زر يوم اعتيادي</span>
-              </label>
+              <Tooltip
+                content="إدراجه في زر «يوم اعتيادي»"
+                description="يُعلَّم «تم» تلقائياً عند استخدام اختصار «يوم اعتيادي» من الجدول الأسبوعي."
+              >
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    disabled={!isOnline || busy}
+                    checked={form.include_in_normal_day_preset}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        include_in_normal_day_preset: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>ضمن زر يوم اعتيادي</span>
+                </label>
+              </Tooltip>
             </div>
 
             {liveQadaaWarningCount > 0 && (
@@ -489,16 +514,25 @@ function QuickActionEditContent({
                 {WEEKDAY_OPTIONS.map((opt) => {
                   const active = form.default_disabled_days.includes(opt.day);
                   return (
-                    <button
+                    <Tooltip
                       key={opt.day}
-                      type="button"
-                      className={`btn ${active ? 'btn-primary' : ''}`}
-                      aria-pressed={active}
-                      disabled={!isOnline || busy}
-                      onClick={() => toggleDisabledDay(opt.day)}
+                      content={
+                        active
+                          ? `مفعّل التعطيل يوم ${opt.label}`
+                          : `تعطيل افتراضي يوم ${opt.label}`
+                      }
+                      description="الأيام المعطّلة تظهر كمعذورة ولا تدخل في نسبة الالتزام أو القضاء ما لم تفعّلها يدوياً."
                     >
-                      {opt.label}
-                    </button>
+                      <button
+                        type="button"
+                        className={`btn ${active ? 'btn-primary' : ''}`}
+                        aria-pressed={active}
+                        disabled={!isOnline || busy}
+                        onClick={() => toggleDisabledDay(opt.day)}
+                      >
+                        {opt.label}
+                      </button>
+                    </Tooltip>
                   );
                 })}
               </div>
@@ -511,62 +545,85 @@ function QuickActionEditContent({
                   {activeTarget ? activeTarget.target_label : 'غير محدد'}
                 </strong>
               </div>
-              <button
-                type="button"
-                className="btn"
-                disabled={!isOnline || busy}
-                onClick={() => setEvolveOpen(true)}
+              <Tooltip
+                content="تطوير أو تعديل الهدف"
+                description="ينشئ إصداراً جديداً للهدف بدءاً من تاريخ محدد دون تغيير أرقام الأيام السابقة."
               >
-                <IconTarget size="sm" />
-                <span>{AR_STRINGS.settings.evolveTargetAction}</span>
-              </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!isOnline || busy}
+                  onClick={() => setEvolveOpen(true)}
+                >
+                  <IconTarget size="sm" />
+                  <span>{AR_STRINGS.settings.evolveTargetAction}</span>
+                </button>
+              </Tooltip>
             </div>
           </div>
 
           <div className="dialog-foot quick-edit-dialog-foot">
             <div className="quick-edit-danger-group">
-              <button
-                type="button"
-                className="btn"
-                disabled={!isOnline || busy}
-                onClick={() => {
-                  void handleToggleArchive();
-                }}
+              <Tooltip
+                content={
+                  isArchived ? 'استعادة العمل المؤرشف' : 'أرشفة العمل'
+                }
+                description={
+                  isArchived
+                    ? 'إعادة إظهار العمل في الأيام القادمة.'
+                    : 'إخفاء العمل من الأيام القادمة مع الحفاظ على تاريخه في التحليلات.'
+                }
               >
-                {isArchived ? (
-                  <>
-                    <IconRefresh size="sm" />
-                    <span>{AR_STRINGS.settings.restoreAction}</span>
-                  </>
-                ) : (
-                  <>
-                    <IconArchive size="sm" />
-                    <span>{AR_STRINGS.settings.archiveAction}</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={!isOnline || busy}
-                onClick={() => {
-                  void handleRequestDelete();
-                }}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!isOnline || busy}
+                  onClick={() => {
+                    void handleToggleArchive();
+                  }}
+                >
+                  {isArchived ? (
+                    <>
+                      <IconRefresh size="sm" />
+                      <span>{AR_STRINGS.settings.restoreAction}</span>
+                    </>
+                  ) : (
+                    <>
+                      <IconArchive size="sm" />
+                      <span>{AR_STRINGS.settings.archiveAction}</span>
+                    </>
+                  )}
+                </button>
+              </Tooltip>
+              <Tooltip
+                content="حذف العمل نهائياً"
+                description="يحذف العمل مباشرة إن لم يكن له سجل، أو يطلب تأكيداً قبل حذف سجلاته."
               >
-                <IconTrash size="sm" />
-                <span>حذف نهائي</span>
-              </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={!isOnline || busy}
+                  onClick={() => {
+                    void handleRequestDelete();
+                  }}
+                >
+                  <IconTrash size="sm" />
+                  <span>حذف نهائي</span>
+                </button>
+              </Tooltip>
             </div>
 
             <div className="quick-edit-primary-group">
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={onClose}
-              >
-                إلغاء
-              </button>
+              <Tooltip content="إلغاء التعديلات" shortcut="Esc">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={onClose}
+                >
+                  إلغاء
+                </button>
+              </Tooltip>
               <button
                 type="submit"
                 className="btn btn-live"
@@ -616,18 +673,9 @@ export function QuickActionEditDialog({
   );
 }
 
-interface PeriodEditFormState {
+interface PeriodEditFormState extends PeriodScheduleValue {
   title: string;
   side: PeriodSide;
-  start_anchor: PrayerAnchor;
-  start_offset_min: number;
-  start_fixed_hhmm: string;
-  end_anchor: PrayerAnchor;
-  end_offset_min: number;
-  end_fixed_hhmm: string;
-  ntfy_enabled: boolean;
-  ntfy_mode: NtfyMode;
-  ntfy_offset_min: number;
 }
 
 function QuickPeriodEditContent({
@@ -637,7 +685,7 @@ function QuickPeriodEditContent({
   period: Period;
   onClose: () => void;
 }) {
-  const { isOnline, todayIslamicDate, updatePeriod, deletePeriod } =
+  const { settings, isOnline, todayIslamicDate, updatePeriod, deletePeriod } =
     useMohasba();
   const titleId = useId();
   const [busy, setBusy] = useState(false);
@@ -797,15 +845,17 @@ function QuickPeriodEditContent({
             <h2 className="dialog-title" id={titleId}>
               تعديل الفترة: {period.title}
             </h2>
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label="إغلاق"
-              disabled={busy}
-              onClick={onClose}
-            >
-              <IconCross size="sm" />
-            </button>
+            <Tooltip content="إغلاق النافذة" shortcut="Esc">
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="إغلاق"
+                disabled={busy}
+                onClick={onClose}
+              >
+                <IconCross size="sm" />
+              </button>
+            </Tooltip>
           </div>
 
           <div className="dialog-body dialog-body-scroll">
@@ -839,235 +889,106 @@ function QuickPeriodEditContent({
 
               <label className="field-label">
                 <span>النوع</span>
-                <select className="field-select" disabled value={form.side}>
-                  <option value="TIME_BOUND">فترة صلاة موقوتة</option>
-                  <option value="DAILY_GROUP">مجموعة يومية</option>
-                </select>
+                <Tooltip
+                  content="نوع الفترة ثابت بعد الإنشاء"
+                  description="لا يمكن تحويل فترة صلاة موقوتة إلى مجموعة يومية أو العكس بعد حفظها."
+                >
+                  <select className="field-select" disabled value={form.side}>
+                    <option value="TIME_BOUND">فترة صلاة موقوتة</option>
+                    <option value="DAILY_GROUP">مجموعة يومية</option>
+                  </select>
+                </Tooltip>
               </label>
             </div>
 
             {form.side === 'TIME_BOUND' && (
-              <>
-                <div className="field-grid-3">
-                  <label className="field-label">
-                    <span>مرجع البداية</span>
-                    <select
-                      className="field-select"
-                      disabled={!isOnline || busy}
-                      value={form.start_anchor}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          start_anchor: e.target.value as PrayerAnchor,
-                        }))
-                      }
-                    >
-                      {ANCHOR_LABELS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="field-label">
-                    <span>إزاحة البداية (دقيقة)</span>
-                    <input
-                      type="number"
-                      className="field-input nums"
-                      min={-360}
-                      max={360}
-                      disabled={!isOnline || busy}
-                      value={form.start_offset_min}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          start_offset_min: Number(e.target.value),
-                        }))
-                      }
-                    />
-                  </label>
-
-                  {form.start_anchor === 'FIXED_TIME' && (
-                    <label className="field-label">
-                      <span>وقت البداية الثابت</span>
-                      <input
-                        type="time"
-                        className="field-input nums"
-                        required
-                        disabled={!isOnline || busy}
-                        value={form.start_fixed_hhmm}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            start_fixed_hhmm: e.target.value,
-                          }))
-                        }
-                      />
-                    </label>
-                  )}
-                </div>
-
-                <div className="field-grid-3">
-                  <label className="field-label">
-                    <span>مرجع النهاية</span>
-                    <select
-                      className="field-select"
-                      disabled={!isOnline || busy}
-                      value={form.end_anchor}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          end_anchor: e.target.value as PrayerAnchor,
-                        }))
-                      }
-                    >
-                      {ANCHOR_LABELS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="field-label">
-                    <span>إزاحة النهاية (دقيقة)</span>
-                    <input
-                      type="number"
-                      className="field-input nums"
-                      min={-360}
-                      max={360}
-                      disabled={!isOnline || busy}
-                      value={form.end_offset_min}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          end_offset_min: Number(e.target.value),
-                        }))
-                      }
-                    />
-                  </label>
-
-                  {form.end_anchor === 'FIXED_TIME' && (
-                    <label className="field-label">
-                      <span>وقت النهاية الثابت</span>
-                      <input
-                        type="time"
-                        className="field-input nums"
-                        required
-                        disabled={!isOnline || busy}
-                        value={form.end_fixed_hhmm}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            end_fixed_hhmm: e.target.value,
-                          }))
-                        }
-                      />
-                    </label>
-                  )}
-                </div>
-
-                <div className="field-grid-3">
-                  <label className="check-row">
-                    <input
-                      type="checkbox"
-                      disabled={!isOnline || busy}
-                      checked={form.ntfy_enabled}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          ntfy_enabled: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>تفعيل تذكير ntfy</span>
-                  </label>
-
-                  <label className="field-label">
-                    <span>نمط التذكير</span>
-                    <select
-                      className="field-select"
-                      disabled={!isOnline || busy}
-                      value={form.ntfy_mode}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          ntfy_mode: e.target.value as NtfyMode,
-                        }))
-                      }
-                    >
-                      <option value="pre_expiry">قبل انتهاء الوقت</option>
-                      <option value="post_start">بعد دخول الوقت</option>
-                    </select>
-                  </label>
-
-                  <label className="field-label">
-                    <span>المدة (دقيقة)</span>
-                    <input
-                      type="number"
-                      className="field-input nums"
-                      min={1}
-                      max={180}
-                      disabled={!isOnline || busy}
-                      value={form.ntfy_offset_min}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          ntfy_offset_min: Number(e.target.value),
-                        }))
-                      }
-                    />
-                  </label>
-                </div>
-              </>
+              <PeriodScheduleFields
+                value={{
+                  start_anchor: form.start_anchor,
+                  start_offset_min: form.start_offset_min,
+                  start_fixed_hhmm: form.start_fixed_hhmm,
+                  end_anchor: form.end_anchor,
+                  end_offset_min: form.end_offset_min,
+                  end_fixed_hhmm: form.end_fixed_hhmm,
+                  ntfy_enabled: form.ntfy_enabled,
+                  ntfy_mode: form.ntfy_mode,
+                  ntfy_offset_min: form.ntfy_offset_min,
+                }}
+                onChange={(next) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    ...next,
+                  }))
+                }
+                disabled={!isOnline || busy}
+                settings={settings}
+                todayIslamicDate={todayIslamicDate}
+              />
             )}
           </div>
 
           <div className="dialog-foot quick-edit-dialog-foot">
             <div className="quick-edit-danger-group">
-              <button
-                type="button"
-                className="btn"
-                disabled={!isOnline || busy}
-                onClick={() => {
-                  void handleToggleArchive();
-                }}
+              <Tooltip
+                content={
+                  isArchived ? 'استعادة الفترة المؤرشفة' : 'أرشفة الفترة'
+                }
+                description={
+                  isArchived
+                    ? 'إعادة إظهار الفترة وأعمالها في الأيام القادمة.'
+                    : 'إخفاء الفترة من الأيام القادمة مع الحفاظ على سجلها السابق.'
+                }
               >
-                {isArchived ? (
-                  <>
-                    <IconRefresh size="sm" />
-                    <span>{AR_STRINGS.settings.restoreAction}</span>
-                  </>
-                ) : (
-                  <>
-                    <IconArchive size="sm" />
-                    <span>{AR_STRINGS.settings.archiveAction}</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={!isOnline || busy}
-                onClick={() => {
-                  void handleRequestDelete();
-                }}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!isOnline || busy}
+                  onClick={() => {
+                    void handleToggleArchive();
+                  }}
+                >
+                  {isArchived ? (
+                    <>
+                      <IconRefresh size="sm" />
+                      <span>{AR_STRINGS.settings.restoreAction}</span>
+                    </>
+                  ) : (
+                    <>
+                      <IconArchive size="sm" />
+                      <span>{AR_STRINGS.settings.archiveAction}</span>
+                    </>
+                  )}
+                </button>
+              </Tooltip>
+              <Tooltip
+                content="حذف الفترة نهائياً"
+                description="يحذف الفترة مباشرة إن كانت فارغة، أو يطلب تأكيداً قبل حذف أعمالها وسجلاتها."
               >
-                <IconTrash size="sm" />
-                <span>حذف نهائي</span>
-              </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={!isOnline || busy}
+                  onClick={() => {
+                    void handleRequestDelete();
+                  }}
+                >
+                  <IconTrash size="sm" />
+                  <span>حذف نهائي</span>
+                </button>
+              </Tooltip>
             </div>
 
             <div className="quick-edit-primary-group">
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={onClose}
-              >
-                إلغاء
-              </button>
+              <Tooltip content="إلغاء التعديلات" shortcut="Esc">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={onClose}
+                >
+                  إلغاء
+                </button>
+              </Tooltip>
               <button
                 type="submit"
                 className="btn btn-live"

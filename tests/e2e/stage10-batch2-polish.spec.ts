@@ -276,11 +276,21 @@ test.describe('Stage 10 Batch 2: Observability, Instant Sync, Compact Sync Dot, 
     // Clear selection cleanly
     await page.keyboard.press('Escape');
 
-    // Verify sidebar nav buttons do NOT show distracting black tooltip on hover
+    // Verify sidebar nav buttons render enterprise .portal-tooltip with description and live shortcut keycaps on hover
     const settingsNavBtn = page.locator('.rail-nav .nav-btn').last();
     await settingsNavBtn.hover();
-    await page.waitForTimeout(250);
-    await expect(page.locator('.portal-tooltip')).toHaveCount(0);
+    const navTooltip = page.locator('.portal-tooltip');
+    await expect(navTooltip).toBeVisible();
+    await expect(navTooltip).toContainText('الإعدادات');
+    await expect(navTooltip.locator('.portal-tooltip-desc')).toContainText(
+      'الإعدادات',
+    );
+    await expect(navTooltip.locator('.portal-tooltip-kbd')).toHaveText([
+      'Alt',
+      '5',
+    ]);
+    await page.keyboard.press('Escape');
+    await expect(navTooltip).toHaveCount(0);
 
     // Drag vertically across action row headers (rows 0 -> 2) selects all 3 rows * 7 days = 21 cells
     const row0TitleBtn = page.locator('tr[data-grid-row="0"] .row-title-btn').first();
@@ -393,10 +403,9 @@ test.describe('Stage 10 Batch 2: Observability, Instant Sync, Compact Sync Dot, 
 
     // Open Settings -> verify Celebrations toggle + Backup & Diagnostics
     await page.goto(`${BASE_URL}/?view=settings`);
-    const generalToggle = page.getByTestId('accordion-toggle-general');
-    if ((await generalToggle.getAttribute('aria-expanded')) !== 'true') {
-      await generalToggle.click();
-    }
+    const generalNavBtn = page.getByTestId('settings-nav-general');
+    await generalNavBtn.click();
+    await expect(generalNavBtn).toHaveAttribute('aria-current', 'page');
     const celebrationsToggle = page.getByTestId('pref-celebrations-enabled');
     await expect(celebrationsToggle).toBeVisible();
     await expect(celebrationsToggle).toBeChecked();
@@ -405,10 +414,9 @@ test.describe('Stage 10 Batch 2: Observability, Instant Sync, Compact Sync Dot, 
     await celebrationsToggle.check();
     await expect(celebrationsToggle).toBeChecked();
 
-    const backupToggle = page.getByTestId('accordion-toggle-backup');
-    if ((await backupToggle.getAttribute('aria-expanded')) !== 'true') {
-      await backupToggle.click();
-    }
+    const backupNavBtn = page.getByTestId('settings-nav-backup');
+    await backupNavBtn.click();
+    await expect(backupNavBtn).toHaveAttribute('aria-current', 'page');
     await expect(page.getByTestId('settings-diagnostics-section')).toBeVisible();
     await page.getByTestId('toggle-diagnostics-btn').click();
     await expect(page.getByTestId('copy-diagnostics-btn')).toBeEnabled();

@@ -7,6 +7,7 @@ import {
 } from '../../utils/arabic-plural';
 import { AppDialog } from '../app-dialog';
 import { IconArchive, IconExpiredAlert, IconTrash, IconX } from '../icons';
+import { Tooltip } from '../tooltip';
 
 export interface DeleteConfirmState {
   entityType: 'period' | 'action';
@@ -82,15 +83,17 @@ export function DeleteConfirmDialog({
               </h2>
               <div className="panel-meta mt-0.5">{target.title}</div>
             </div>
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label="إغلاق"
-              disabled={busy}
-              onClick={onClose}
-            >
-              <IconX size="sm" />
-            </button>
+            <Tooltip content="إغلاق" shortcut={['Esc']}>
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="إغلاق"
+                disabled={busy}
+                onClick={onClose}
+              >
+                <IconX size="sm" />
+              </button>
+            </Tooltip>
           </div>
 
           <div className="dialog-body flex flex-col gap-3">
@@ -144,65 +147,84 @@ export function DeleteConfirmDialog({
 
           <div className="dialog-foot flex-wrap">
             {hasHistory && !target.isArchived ? (
-              <button
-                ref={safeActionRef}
-                type="button"
-                className="btn btn-live"
-                data-testid="delete-confirm-archive-btn"
-                disabled={busy}
-                onClick={onArchiveInstead}
+              <Tooltip
+                content="أرشفة بدلاً من الحذف"
+                description="يُخفي العنصر من الجداول الجديدة ويحافظ على كل سجلاتك وإحصائياتك التاريخية."
               >
-                <IconArchive size="sm" />
-                <span>أرشفة (يحفظ تاريخك)</span>
-              </button>
+                <button
+                  ref={safeActionRef}
+                  type="button"
+                  className="btn btn-live"
+                  data-testid="delete-confirm-archive-btn"
+                  disabled={busy}
+                  onClick={onArchiveInstead}
+                >
+                  <IconArchive size="sm" />
+                  <span>أرشفة (يحفظ تاريخك)</span>
+                </button>
+              </Tooltip>
             ) : (
-              <button
-                ref={safeActionRef}
-                type="button"
-                className="btn"
-                data-testid="delete-confirm-cancel-btn"
-                disabled={busy}
-                onClick={onClose}
-              >
-                إلغاء
-              </button>
+              <Tooltip content="إلغاء وإغلاق النافذة" shortcut={['Esc']}>
+                <button
+                  ref={safeActionRef}
+                  type="button"
+                  className="btn"
+                  data-testid="delete-confirm-cancel-btn"
+                  disabled={busy}
+                  onClick={onClose}
+                >
+                  إلغاء
+                </button>
+              </Tooltip>
             )}
 
             {hasHistory && !target.isArchived && (
-              <button
-                type="button"
-                className="btn"
-                data-testid="delete-confirm-cancel-btn"
-                disabled={busy}
-                onClick={onClose}
-              >
-                إلغاء
-              </button>
+              <Tooltip content="إلغاء وإغلاق النافذة" shortcut={['Esc']}>
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="delete-confirm-cancel-btn"
+                  disabled={busy}
+                  onClick={onClose}
+                >
+                  إلغاء
+                </button>
+              </Tooltip>
             )}
 
             {!hasHistory && !target.isArchived && (
-              <button
-                type="button"
-                className="btn"
-                data-testid="delete-confirm-archive-btn"
-                disabled={busy}
-                onClick={onArchiveInstead}
+              <Tooltip
+                content="أرشفة بدل الحذف"
+                description="يُخفي العنصر مع إمكانية استعادته لاحقاً."
               >
-                <IconArchive size="sm" />
-                <span>أرشفة بدل الحذف</span>
-              </button>
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="delete-confirm-archive-btn"
+                  disabled={busy}
+                  onClick={onArchiveInstead}
+                >
+                  <IconArchive size="sm" />
+                  <span>أرشفة بدل الحذف</span>
+                </button>
+              </Tooltip>
             )}
 
-            <button
-              type="button"
-              className="btn btn-danger"
-              data-testid="delete-confirm-force-btn"
-              disabled={busy}
-              onClick={onConfirmForceDelete}
+            <Tooltip
+              content={forceButtonLabel}
+              description="إجراء نهائي لا يمكن التراجع عنه."
             >
-              <IconTrash size="sm" />
-              <span>{forceButtonLabel}</span>
-            </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                data-testid="delete-confirm-force-btn"
+                disabled={busy}
+                onClick={onConfirmForceDelete}
+              >
+                <IconTrash size="sm" />
+                <span>{forceButtonLabel}</span>
+              </button>
+            </Tooltip>
           </div>
         </div>
       )}

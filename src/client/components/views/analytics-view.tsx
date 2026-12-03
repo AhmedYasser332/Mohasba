@@ -8,6 +8,7 @@ import {
 } from '@/domain';
 import { computeAnalytics } from '@/domain/analytics';
 import { useMohasba } from '../../store/mohasba-provider';
+import { Tooltip } from '../tooltip';
 
 function formatRate(rate: number | null): string {
   if (rate === null || !Number.isFinite(rate)) return '-';
@@ -107,35 +108,50 @@ export function AnalyticsView() {
           </div>
 
           <div className="seg-tabs" role="tablist" aria-label="نطاق التحليل">
-            <button
-              type="button"
-              role="tab"
-              className="seg-tab"
-              data-testid="analytics-toggle-7d"
-              aria-selected={windowDays === 7}
-              onClick={() => setWindowDays(7)}
+            <Tooltip
+              content="تحليل آخر 7 أيام"
+              description="عرض مؤشرات الالتزام والسرعة خلال الأسبوع الأخير"
             >
-              7 أيام
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className="seg-tab"
-              data-testid="analytics-toggle-30d"
-              aria-selected={windowDays === 30}
-              onClick={() => setWindowDays(30)}
+              <button
+                type="button"
+                role="tab"
+                className="seg-tab"
+                data-testid="analytics-toggle-7d"
+                aria-selected={windowDays === 7}
+                onClick={() => setWindowDays(7)}
+              >
+                7 أيام
+              </button>
+            </Tooltip>
+            <Tooltip
+              content="تحليل آخر 30 يوماً"
+              description="عرض مؤشرات الالتزام وتفاصيل الأداء خلال الشهر الأخير"
             >
-              30 يوماً
-            </button>
+              <button
+                type="button"
+                role="tab"
+                className="seg-tab"
+                data-testid="analytics-toggle-30d"
+                aria-selected={windowDays === 30}
+                onClick={() => setWindowDays(30)}
+              >
+                30 يوماً
+              </button>
+            </Tooltip>
           </div>
         </div>
 
         {/* Insight 3: Qadaa & Backlog Pulse */}
         <div className="analytics-pulse-grid" data-testid="analytics-pulse">
           <div className="pulse-col">
-            <span className="panel-meta">
-              {AR_STRINGS.analytics.insight3Title} (القضاء)
-            </span>
+            <Tooltip
+              content="مؤشر القضاء وسرعة السداد (7 أيام)"
+              description="صافي السرعة = القضاء المضاف − القضاء المنجز خلال آخر 7 أيام؛ الرقم السالب يعني تقليص الرصيد"
+            >
+              <span className="panel-meta" tabIndex={0}>
+                {AR_STRINGS.analytics.insight3Title} (القضاء)
+              </span>
+            </Tooltip>
             <div className="pulse-kpi nums" data-testid="pulse-open-qadaa">
               {pulse.qadaa.openQadaaCount} {AR_STRINGS.analytics.openQadaaLabel}
             </div>
@@ -172,9 +188,14 @@ export function AnalyticsView() {
           </div>
 
           <div className="pulse-col">
-            <span className="panel-meta">
-              {AR_STRINGS.analytics.loggingCoverageLabel} (منع المراكمة)
-            </span>
+            <Tooltip
+              content="نسبة تغطية التسجيل (آخر 7 أيام)"
+              description="نسبة الخانات المسجّلة فعلياً من إجمالي الخانات المنتهية والمطلوبة خلال 7 أيام"
+            >
+              <span className="panel-meta" tabIndex={0}>
+                {AR_STRINGS.analytics.loggingCoverageLabel} (منع المراكمة)
+              </span>
+            </Tooltip>
             <div className="pulse-kpi nums" data-testid="pulse-coverage">
               {Math.round(pulse.backlog.loggingCoverage7d * 100)}%
             </div>
@@ -189,9 +210,14 @@ export function AnalyticsView() {
           </div>
 
           <div className="pulse-col">
-            <span className="panel-meta">
-              {AR_STRINGS.analytics.coreMissesLabel} (آخر 7 أيام)
-            </span>
+            <Tooltip
+              content="الفوات غير المقضي (آخر 7 أيام)"
+              description="عدد مرات فوات الأعمال الأساسية أو غير القابلة للقضاء خلال آخر 7 أيام"
+            >
+              <span className="panel-meta" tabIndex={0}>
+                {AR_STRINGS.analytics.coreMissesLabel} (آخر 7 أيام)
+              </span>
+            </Tooltip>
             <div className="pulse-kpi nums" data-testid="pulse-core-misses">
               {pulse.nonRecoverable.coreMisses7d}
             </div>
@@ -363,11 +389,48 @@ export function AnalyticsView() {
               <thead>
                 <tr>
                   <th>الفترة</th>
-                  <th>الإجمالي</th>
-                  <th>{AR_STRINGS.analytics.coreJamaahLabel}</th>
-                  <th>{AR_STRINGS.analytics.sunanLabel}</th>
-                  <th>في الوقت</th>
-                  <th>قضاء</th>
+                  <th>
+                    <Tooltip
+                      content="الالتزام المرجّح الإجمالي"
+                      description="نسبة موزونة: «تم» 100%، «القضاء» بنصف الوزن، «النسبة» بقيمتها، مع استبعاد الفارغ والمعذور"
+                    >
+                      <span tabIndex={0}>الإجمالي</span>
+                    </Tooltip>
+                  </th>
+                  <th>
+                    <Tooltip
+                      content={AR_STRINGS.analytics.coreJamaahLabel}
+                      description="نسبة الالتزام المرجّح للصلوات والفرائض الأساسية فقط"
+                    >
+                      <span tabIndex={0}>
+                        {AR_STRINGS.analytics.coreJamaahLabel}
+                      </span>
+                    </Tooltip>
+                  </th>
+                  <th>
+                    <Tooltip
+                      content={AR_STRINGS.analytics.sunanLabel}
+                      description="نسبة الالتزام المرجّح للسنن والأذكار والنوافل فقط"
+                    >
+                      <span tabIndex={0}>{AR_STRINGS.analytics.sunanLabel}</span>
+                    </Tooltip>
+                  </th>
+                  <th>
+                    <Tooltip
+                      content="نسبة الأداء في الوقت"
+                      description="نسبة الخانات المكتملة في وقتها الأصلي دون قضاء"
+                    >
+                      <span tabIndex={0}>في الوقت</span>
+                    </Tooltip>
+                  </th>
+                  <th>
+                    <Tooltip
+                      content="نسبة القضاء"
+                      description="نسبة الخانات المؤداة قضاءً بعد فوات وقتها"
+                    >
+                      <span tabIndex={0}>قضاء</span>
+                    </Tooltip>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -430,11 +493,46 @@ export function AnalyticsView() {
               <thead>
                 <tr>
                   <th>المجموعة</th>
-                  <th>الإجمالي</th>
-                  <th>تم</th>
-                  <th>قضاء</th>
-                  <th>فات</th>
-                  <th>مسجّل</th>
+                  <th>
+                    <Tooltip
+                      content="الالتزام المرجّح"
+                      description="نسبة موزونة للأعمال المسجّلة مع استبعاد الفارغ والمعذور"
+                    >
+                      <span tabIndex={0}>الإجمالي</span>
+                    </Tooltip>
+                  </th>
+                  <th>
+                    <Tooltip
+                      content="نسبة الإتمام (تم)"
+                      description="نسبة الخانات المكتملة بالكامل من السجلات"
+                    >
+                      <span tabIndex={0}>تم</span>
+                    </Tooltip>
+                  </th>
+                  <th>
+                    <Tooltip
+                      content="نسبة القضاء"
+                      description="نسبة الخانات المؤداة قضاءً بعد فوات وقتها"
+                    >
+                      <span tabIndex={0}>قضاء</span>
+                    </Tooltip>
+                  </th>
+                  <th>
+                    <Tooltip
+                      content="نسبة الفوات"
+                      description="نسبة الخانات الفائتة غير المقضية من السجلات"
+                    >
+                      <span tabIndex={0}>فات</span>
+                    </Tooltip>
+                  </th>
+                  <th>
+                    <Tooltip
+                      content="عدد المسجّل"
+                      description="إجمالي الخانات المسجّلة فعلياً (بدون الفارغ والمعذور)"
+                    >
+                      <span tabIndex={0}>مسجّل</span>
+                    </Tooltip>
+                  </th>
                 </tr>
               </thead>
               <tbody>

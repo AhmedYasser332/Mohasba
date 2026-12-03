@@ -58,7 +58,7 @@ async function assertNoHorizontalOverflow(page: Page, contextLabel: string) {
 }
 
 test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick Edit, 2-Step Escape, Persistence, Shortcuts & ntfy Reveal', () => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
 
   test.beforeAll(async () => {
     await resetTestDb();
@@ -512,15 +512,26 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
       page.locator('.group-chevron-btn[aria-label="توسيع الفجر"]').first(),
     ).toHaveAttribute('aria-expanded', 'false');
 
-    // Expand Settings accordions + Actions period group + collapse desktop sidebar
+    // Switch Settings tabs + Actions period group + collapse desktop sidebar
     await page
       .locator('.desktop-rail')
       .getByRole('button', { name: 'الإعدادات' })
       .click();
     await assertNoHorizontalOverflow(page, 'Desktop 1440 Settings');
 
-    await page.getByTestId('accordion-toggle-general').click();
-    await page.getByTestId('accordion-toggle-actions').click();
+    await page.getByTestId('settings-nav-general').click();
+    await expect(page.getByTestId('settings-nav-general')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(page.getByTestId('settings-general-section')).toBeVisible();
+
+    await page.getByTestId('settings-nav-actions').click();
+    await expect(page.getByTestId('settings-nav-actions')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(page.getByTestId('settings-actions-section')).toBeVisible();
     await page
       .getByTestId(`actions-period-toggle-${STARTER_PACK_PERIOD_IDS.FAJR}`)
       .click();
@@ -536,13 +547,9 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
     await page.keyboard.press('Alt+Digit1');
     await expect(page.locator('.day-strip')).toBeVisible();
     await page.keyboard.press('Alt+Digit5');
-    await expect(page.getByTestId('accordion-toggle-general')).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
-    await expect(page.getByTestId('accordion-toggle-actions')).toHaveAttribute(
-      'aria-expanded',
-      'true',
+    await expect(page.getByTestId('settings-nav-actions')).toHaveAttribute(
+      'aria-current',
+      'page',
     );
     await expect(
       page.getByTestId(`actions-period-toggle-${STARTER_PACK_PERIOD_IDS.FAJR}`),
@@ -556,13 +563,9 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
     );
     await page.reload({ waitUntil: 'networkidle' });
     await expect(shell).toHaveClass(/sidebar-collapsed/);
-    await expect(page.getByTestId('accordion-toggle-general')).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
-    await expect(page.getByTestId('accordion-toggle-actions')).toHaveAttribute(
-      'aria-expanded',
-      'true',
+    await expect(page.getByTestId('settings-nav-actions')).toHaveAttribute(
+      'aria-current',
+      'page',
     );
     await expect(
       page.getByTestId(`actions-period-toggle-${STARTER_PACK_PERIOD_IDS.FAJR}`),
@@ -596,16 +599,16 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
       .getByRole('button', { name: 'الآن' })
       .click();
     await page.keyboard.press('Control+Comma');
-    await expect(page.getByTestId('settings-expand-all-btn')).toBeVisible();
+    await expect(page.getByTestId('settings-search-input')).toBeVisible();
 
     await page
       .locator('.desktop-rail')
       .getByRole('button', { name: 'الآن' })
       .click();
     await page.keyboard.press('Alt+Digit5');
-    await expect(page.getByTestId('settings-expand-all-btn')).toBeVisible();
+    await expect(page.getByTestId('settings-search-input')).toBeVisible();
 
-    await page.getByTestId('accordion-toggle-ntfy').click();
+    await page.getByTestId('settings-nav-ntfy').click();
     await page.getByTestId('ntfy-generate-btn').click();
     const generatedUrl = await page
       .getByTestId('ntfy-topic-url-input')
@@ -723,6 +726,200 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
       .getByRole('button', { name: 'الإعدادات' })
       .click();
     await assertNoHorizontalOverflow(page, 'Mobile 360 Settings');
+
+    // =========================================================================
+    // (g) Batch 7 UX Upgrades: Master-Detail Settings (360px & 1440px),
+    //     Enterprise Tooltips + Live Custom Shortcut Reflection,
+    //     Exact Clock Time + Clear Offset Direction (PeriodScheduleFields),
+    //     and Mobile/Desktop Daily Wrap-Up (أعمال اليوم)
+    // =========================================================================
+
+    // g1. Mobile 360px Master-Detail Settings tabs + zero overflow
+    await page.getByTestId('settings-nav-general').click();
+    await expect(page.getByTestId('settings-general-section')).toBeVisible();
+    await page.getByTestId('settings-nav-rollover').click();
+    await expect(page.getByTestId('settings-rollover-section')).toBeVisible();
+    await assertNoHorizontalOverflow(page, 'Mobile 360 Master-Detail Settings');
+
+    // g2. Mobile 360px Daily Wrap-Up (أعمال اليوم)
+    await page
+      .locator('.mobile-nav')
+      .getByRole('button', { name: 'الآن' })
+      .click();
+    const wrapUpBtn = page.getByTestId('now-daily-wrapup-btn');
+    await expect(wrapUpBtn).toBeVisible();
+    const initialWrapUpText = await wrapUpBtn.innerText();
+    const initialCountMatch = initialWrapUpText.match(/(\d+)\s*متبقي/);
+    expect(initialCountMatch).not.toBeNull();
+    const initialRemainingCount = Number(initialCountMatch![1]);
+    expect(initialRemainingCount).toBeGreaterThanOrEqual(7);
+
+    await wrapUpBtn.click();
+    const wrapUpPanel = page.getByTestId('now-daily-wrapup-panel');
+    await expect(wrapUpPanel).toBeVisible();
+    await expect(page.getByTestId('wrapup-filter-remaining')).toBeVisible();
+    await assertNoHorizontalOverflow(page, 'Mobile 360 Daily Wrap-Up Panel');
+
+    // Log a daily-group action -> remaining count decrements by 1
+    const wrapUpQuranRow = wrapUpPanel.getByTestId(
+      `now-action-${STARTER_PACK_ACTION_IDS.QURAN_WIRD}`,
+    );
+    await wrapUpQuranRow.getByRole('button', { name: /تسجيل تم للعمل/ }).click();
+    await expect(wrapUpBtn).toContainText(
+      `${initialRemainingCount - 1} متبقي`,
+    );
+
+    // Viewing last TIME_BOUND period (العشاء والقيام) reveals EOD wrap-up banner & CTA
+    await page.getByRole('tab', { name: 'العشاء والقيام' }).click();
+    await expect(page.getByTestId('now-eod-wrapup-banner')).toBeVisible();
+    const eodCta = page.getByTestId('now-eod-wrapup-cta');
+    await expect(eodCta).toBeVisible();
+    await eodCta.click();
+    await expect(wrapUpPanel).toBeVisible();
+
+    // g3. Desktop 1440px: Daily Wrap-Up parity + Enterprise Tooltips + Custom Shortcut Reflection
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(wrapUpBtn).toBeVisible();
+    await expect(wrapUpPanel).toBeVisible();
+    await assertNoHorizontalOverflow(page, 'Desktop 1440 Daily Wrap-Up');
+
+    // Hover nav_analytics rail button -> verify description & default shortcut Alt+4
+    const analyticsNavBtn = page.locator('.rail-nav .nav-btn', {
+      hasText: 'التحليلات',
+    });
+    await analyticsNavBtn.hover();
+    const portalTooltip = page.locator('.portal-tooltip');
+    await expect(portalTooltip).toBeVisible();
+    await expect(portalTooltip).toContainText('التحليلات');
+    await expect(portalTooltip.locator('.portal-tooltip-desc')).toContainText(
+      'لوحة التحليلات',
+    );
+    await expect(portalTooltip.locator('.portal-tooltip-kbd')).toHaveText([
+      'Alt',
+      '4',
+    ]);
+    await expect(
+      portalTooltip.locator('.portal-tooltip-custom-tag'),
+    ).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(portalTooltip).toHaveCount(0);
+
+    // g4. Desktop 1440px Master-Detail Settings: search filter, active tab persistence across reload, custom shortcut reflection
+    await page
+      .locator('.desktop-rail')
+      .getByRole('button', { name: 'الإعدادات' })
+      .click();
+    const searchInput = page.getByTestId('settings-search-input');
+    await searchInput.fill('مواقيت');
+    await expect(page.getByTestId('settings-nav-rollover')).toBeVisible();
+    await expect(page.getByTestId('settings-nav-backup')).toHaveCount(0);
+    await page.getByTestId('settings-nav-rollover').click();
+    await expect(page.getByTestId('settings-rollover-section')).toBeVisible();
+
+    await page.getByRole('button', { name: 'مسح البحث' }).click();
+    await expect(page.getByTestId('settings-nav-backup')).toBeVisible();
+
+    await page.getByTestId('settings-nav-shortcuts').click();
+    await expect(page.getByTestId('settings-shortcuts-section')).toBeVisible();
+
+    // Reload and verify active tab ('shortcuts') persisted
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByTestId('settings-nav-shortcuts')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(page.getByTestId('settings-shortcuts-section')).toBeVisible();
+
+    // Customize nav_analytics shortcut to Alt+KeyA -> hover nav_analytics -> tooltip shows NEW custom shortcut + 'مخصص'
+    await page.getByTestId('shortcut-edit-nav_analytics').click();
+    await expect(
+      page.getByTestId('shortcut-recording-nav_analytics'),
+    ).toBeVisible();
+    await page.keyboard.press('Alt+KeyA');
+    await expect(page.getByTestId('shortcuts-feedback')).toContainText(
+      'تم تحديث اختصار',
+    );
+
+    await analyticsNavBtn.hover();
+    await expect(portalTooltip).toBeVisible();
+    await expect(portalTooltip.locator('.portal-tooltip-kbd')).toHaveText([
+      'Alt',
+      'A / ش',
+    ]);
+    await expect(
+      portalTooltip.locator('.portal-tooltip-custom-tag'),
+    ).toHaveText('مخصص');
+    await page.keyboard.press('Escape');
+    await expect(portalTooltip).toHaveCount(0);
+
+    // Reset nav_analytics shortcut back to default
+    await page.getByTestId('shortcut-reset-nav_analytics').click();
+    await expect(page.getByTestId('shortcuts-feedback')).toContainText(
+      'استعادة الاختصار الافتراضي',
+    );
+
+    // g5. Exact Clock Time + Clear Offset Direction (PeriodScheduleFields) & unclipped نمط التذكير
+    await page.getByTestId('settings-nav-periods').click();
+    await page.getByTestId('add-period-btn').click();
+    const periodDialog = page.locator('dialog.app-dialog[open]');
+    await expect(periodDialog).toBeVisible();
+
+    const startCard = periodDialog.locator('.period-boundary-card').first();
+    await expect(
+      startCard.getByRole('radio', { name: 'مرتبط بصلاة' }),
+    ).toHaveAttribute('aria-checked', 'true');
+    const exactDirBtn = startCard.locator('[data-direction="exact"]');
+    const beforeDirBtn = startCard.locator('[data-direction="before"]');
+    const afterDirBtn = startCard.locator('[data-direction="after"]');
+    await expect(exactDirBtn).toBeVisible();
+    await expect(beforeDirBtn).toBeVisible();
+    await expect(afterDirBtn).toBeVisible();
+
+    await beforeDirBtn.click();
+    await expect(beforeDirBtn).toHaveAttribute('aria-checked', 'true');
+    const startOffsetInput = startCard.getByLabel('دقائق إزاحة بداية الفترة');
+    await expect(startOffsetInput).toBeVisible();
+    await startCard.getByRole('button', { name: '30 د' }).click();
+    await expect(startCard.locator('.period-offset-explain')).toContainText(
+      'قبل',
+    );
+    await expect(periodDialog.locator('.period-preview-banner')).toContainText(
+      'النافذة اليوم:',
+    );
+
+    await afterDirBtn.click();
+    await expect(afterDirBtn).toHaveAttribute('aria-checked', 'true');
+    await expect(startCard.locator('.period-offset-explain')).toContainText(
+      'بعد',
+    );
+
+    await startCard.getByRole('radio', { name: 'ساعة محددة' }).click();
+    await expect(
+      periodDialog.getByTestId('period-start-fixed-time'),
+    ).toBeVisible();
+    await expect(startOffsetInput).toHaveCount(0);
+
+    await startCard.getByRole('radio', { name: 'مرتبط بصلاة' }).click();
+    await expect(
+      periodDialog.getByTestId('period-start-fixed-time'),
+    ).toHaveCount(0);
+    await expect(beforeDirBtn).toBeVisible();
+
+    // Verify نمط التذكير select renders without horizontal text clipping
+    const ntfyModeSelect = periodDialog
+      .locator('label', { hasText: 'نمط التذكير' })
+      .locator('select');
+    await expect(ntfyModeSelect).toBeVisible();
+    const ntfySelectClip = await ntfyModeSelect.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(ntfySelectClip.scrollWidth).toBeLessThanOrEqual(
+      ntfySelectClip.clientWidth + 1,
+    );
+
+    await periodDialog.getByRole('button', { name: 'إلغاء' }).click();
+    await expect(periodDialog).toBeHidden();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

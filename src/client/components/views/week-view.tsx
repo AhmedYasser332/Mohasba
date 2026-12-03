@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import {
   AR_STRINGS,
+  SHORTCUT_ACTION_IDS,
   addDaysIso,
   diffDaysIso,
   getIsoDayOfWeek,
@@ -76,9 +77,48 @@ import {
   createCrosshairCoordinator,
   type CrosshairFocusTarget,
 } from './table-crosshair-stage';
+import { Tooltip } from '../tooltip';
 
 /** Max gap between clicks/taps on the same cell to count as a repeat (cycle) click. */
 const MULTI_TAP_WINDOW_MS = 450;
+
+function formatCellTooltipDescription(display: CellDisplayInfo): string {
+  let stateText = 'فارغ';
+  switch (display.state) {
+    case 'DONE':
+      stateText = AR_STRINGS.statuses.DONE;
+      break;
+    case 'QADAA_DONE':
+      stateText = AR_STRINGS.statuses.QADAA_DONE;
+      break;
+    case 'MISSED':
+      stateText = AR_STRINGS.statuses.MISSED;
+      break;
+    case 'PERCENT':
+      stateText = `نسبة ${display.percentValue ?? 0}%`;
+      break;
+    case 'DISABLED':
+      stateText = 'معذور / معطل';
+      break;
+    case 'UNLOGGED_EXPIRED':
+      stateText = 'غير مسجل (انتهى وقته)';
+      break;
+    case 'INACTIVE':
+      stateText = 'غير مفعل';
+      break;
+    case 'PENDING':
+    default:
+      stateText = 'فارغ';
+      break;
+  }
+  const trimmedNote = display.note.trim();
+  if (!trimmedNote) {
+    return `الحالة: ${stateText}`;
+  }
+  const shortNote =
+    trimmedNote.length > 72 ? `${trimmedNote.slice(0, 72)}…` : trimmedNote;
+  return `الحالة: ${stateText} · ملاحظة: ${shortNote}`;
+}
 
 function InlineRenameInput({
   value,
@@ -708,6 +748,25 @@ export function WeekView({
   const effectiveShortcuts = useMemo(
     () => resolveEffectiveShortcuts(settings?.keyboard_shortcuts),
     [settings?.keyboard_shortcuts],
+  );
+
+  const isCtrlYBoundElsewhere = useMemo(
+    () =>
+      SHORTCUT_ACTION_IDS.some(
+        (id) =>
+          id !== 'redo' &&
+          matchesShortcutEvent(
+            {
+              code: 'KeyY',
+              ctrlKey: true,
+              metaKey: false,
+              altKey: false,
+              shiftKey: false,
+            },
+            effectiveShortcuts[id],
+          ),
+      ),
+    [effectiveShortcuts],
   );
 
   useEffect(() => {
@@ -2915,12 +2974,14 @@ export function WeekView({
 
     const mod = e.ctrlKey || e.metaKey;
 
-    // Global 30-step Redo (Ctrl+Y or Ctrl+Shift+Z / Cmd+Shift+Z)
-    if (
+    // Global 30-step Redo (effective customizable shortcut + Ctrl+Y alias if unbound elsewhere)
+    const isCtrlYFallback =
+      !isCtrlYBoundElsewhere &&
       mod &&
       !e.altKey &&
-      ((!e.shiftKey && e.code === 'KeyY') || (e.shiftKey && e.code === 'KeyZ'))
-    ) {
+      !e.shiftKey &&
+      e.code === 'KeyY';
+    if (matchesShortcutEvent(e, effectiveShortcuts.redo) || isCtrlYFallback) {
       if (redoStackRef.current.length > 0) {
         e.preventDefault();
         e.stopPropagation();
@@ -3821,170 +3882,176 @@ export function WeekView({
             isCopyStart ? 'is-copy-start' : ''
           } ${isCopyEnd ? 'is-copy-end' : ''}`}
         >
-          <button
-            ref={getCellButtonRef(coordKey)}
-            type="button"
-            role="gridcell"
-            tabIndex={isTabStop ? 0 : -1}
-            disabled={nonInteractive}
-            aria-selected={isSelected}
-            aria-label={`${action.title} ${dayLabel}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
-            title={hasNote ? `ملاحظة: ${display.note.trim()}` : undefined}
-            data-testid={`week-cell-${action.id}-${logDate}`}
-            data-grid-row={rowIndex}
-            data-grid-col={colIndex}
-            className={`m-cell nums ${getCellStateClass(display.state)} ${
-              longPress.pressingKey === desktopCellKey ? 'is-pressing' : ''
-            } ${isFocused ? 'is-grid-focused' : ''} ${
-              isSelected ? 'is-grid-selected' : ''
-            } ${isSelTop ? 'is-sel-top' : ''} ${
-              isSelBottom ? 'is-sel-bottom' : ''
-            } ${isSelStart ? 'is-sel-start' : ''} ${
-              isSelEnd ? 'is-sel-end' : ''
-            } ${isCopied ? 'is-grid-copied' : ''} ${
-              isCopyTop ? 'is-copy-top' : ''
-            } ${isCopyBottom ? 'is-copy-bottom' : ''} ${
-              isCopyStart ? 'is-copy-start' : ''
-            } ${isCopyEnd ? 'is-copy-end' : ''} ${
-              isFillSource ? 'is-fill-source' : ''
-            } ${isFillPreview ? 'is-fill-preview' : ''}`}
-            onFocus={() => {
-              if (!nonInteractive) {
-                setFocusedCell({ row: rowIndex, col: colIndex });
-              }
-            }}
-            onPointerDown={(e) => {
-              if (nonInteractive) return;
-              lastPointerTypeRef.current = e.pointerType || 'mouse';
-              if (e.pointerType !== 'mouse') {
-                longPress.handlePointerDown(
-                  e,
-                  desktopCellKey,
-                  nonInteractive,
-                  () => {
-                    clearSelection();
-                    setFocusedCell({ row: rowIndex, col: colIndex });
-                    onOpenCellEditor({ action, logDate });
-                  },
-                );
-                return;
-              }
-              if (e.button !== 0) return;
-              suppressNextClickRef.current = false;
-
-              if (e.ctrlKey || e.metaKey) {
-                e.preventDefault();
-                suppressNextClickRef.current = true;
-                toggleCoordsInSelection([{ row: rowIndex, col: colIndex }]);
-                focusGridCell(rowIndex, colIndex);
-                return;
-              }
-
-              if (e.shiftKey) {
-                e.preventDefault();
-                suppressNextClickRef.current = true;
-                const anchor =
-                  selection?.anchor ??
-                  effectiveFocusedCell ?? { row: rowIndex, col: colIndex };
-                let extent: GridCoord = { row: rowIndex, col: colIndex };
-                if (oneGlanceMode) {
-                  const anchorSide =
-                    visibleGridRows[anchor.row]?.side ?? 'TIME_BOUND';
-                  const minRow =
-                    anchorSide === 'TIME_BOUND' ? 0 : rightRowCount;
-                  const maxRow =
-                    anchorSide === 'TIME_BOUND'
-                      ? Math.max(0, rightRowCount - 1)
-                      : Math.max(rightRowCount, visibleGridRows.length - 1);
-                  extent = {
-                    row: Math.min(Math.max(rowIndex, minRow), maxRow),
-                    col: colIndex,
-                  };
-                }
-                setExtraCoords([]);
-                setSelection({ anchor, extent });
-                focusGridCell(extent.row, extent.col);
-                return;
-              }
-
-              const rowMeta = visibleGridRows[rowIndex];
-              dragSelectRef.current = {
-                startX: e.clientX,
-                startY: e.clientY,
-                anchor: { row: rowIndex, col: colIndex },
-                lastExtent: { row: rowIndex, col: colIndex },
-                anchorSide: rowMeta?.side ?? 'TIME_BOUND',
-                active: false,
-              };
-            }}
-            onPointerMove={longPress.handlePointerMove}
-            onPointerUp={longPress.handlePointerUp}
-            onPointerCancel={longPress.handlePointerCancel}
-            onClick={(event) => {
-              if (nonInteractive) return;
-              if (longPress.shouldSuppressClick(event, desktopCellKey)) return;
-              if (
-                suppressNextClickRef.current ||
-                event.shiftKey ||
-                event.ctrlKey ||
-                event.metaKey
-              ) {
-                suppressNextClickRef.current = false;
-                lastCellTapRef.current = null;
-                return;
-              }
-              // Google-Sheets-style select-first: a plain click only selects/focuses
-              // (keeping any copy marquee for paste). Repeat clicks on the same cell
-              // within MULTI_TAP_WINDOW_MS cycle the state (2 clicks = DONE, 3 = MISSED...).
-              const tapAt = performance.now();
-              const prevTap = lastCellTapRef.current;
-              const isRepeatTap =
-                prevTap !== null &&
-                prevTap.key === coordKey &&
-                tapAt - prevTap.at <= MULTI_TAP_WINDOW_MS;
-              lastCellTapRef.current = { key: coordKey, at: tapAt };
-              clearSelection();
-              setFocusedCell({ row: rowIndex, col: colIndex });
-              if (!isRepeatTap) return;
-              // If React has not re-rendered since the previous cycle click, continue
-              // from the state that click planned (prevents DONE->DONE on fast triple-clicks).
-              const staleOverride =
-                prevTap?.plannedFrom === display.state && prevTap.plannedTo
-                  ? (prevTap.plannedTo as CellDisplayInfo['state'])
-                  : undefined;
-              void handleCellPrimaryCycle(action, logDate, display, {
-                stateOverride: staleOverride,
-                onPlanned: (fromState, toState) => {
-                  if (lastCellTapRef.current?.key === coordKey) {
-                    lastCellTapRef.current.plannedFrom = display.state;
-                    lastCellTapRef.current.plannedTo = toState;
-                  }
-                  void fromState;
-                },
-              });
-            }}
-            onContextMenu={(e) => {
-              if (nonInteractive) return;
-              if (longPress.shouldSuppressContextMenu(e, desktopCellKey)) {
-                return;
-              }
-              e.preventDefault();
-              if (selectedCellCount >= 2 && selectedCoordSet.has(coordKey)) {
-                setFocusedCell({ row: rowIndex, col: colIndex });
-                setContextMenu({ x: e.clientX, y: e.clientY });
-                return;
-              }
-              setContextMenu(null);
-              setFocusedCell({ row: rowIndex, col: colIndex });
-              onOpenCellEditor({ action, logDate });
-            }}
-            onKeyDown={(e) =>
-              handleGridCellKeyDown(e, rowIndex, colIndex, action, logDate, display)
-            }
+          <Tooltip
+            content={`${action.title} · ${formatArabicDateFull(logDate)}`}
+            description={formatCellTooltipDescription(display)}
+            shortcut="Space · 1-4 · Enter"
+            disabled={isGridDragging || nonInteractive}
           >
-            {renderCellGlyph(display.state, display.percentValue)}
-            {hasNote && <span className="m-cell-note-dot" aria-hidden="true" />}
-          </button>
+            <button
+              ref={getCellButtonRef(coordKey)}
+              type="button"
+              role="gridcell"
+              tabIndex={isTabStop ? 0 : -1}
+              disabled={nonInteractive}
+              aria-selected={isSelected}
+              aria-label={`${action.title} ${dayLabel}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
+              data-testid={`week-cell-${action.id}-${logDate}`}
+              data-grid-row={rowIndex}
+              data-grid-col={colIndex}
+              className={`m-cell nums ${getCellStateClass(display.state)} ${
+                longPress.pressingKey === desktopCellKey ? 'is-pressing' : ''
+              } ${isFocused ? 'is-grid-focused' : ''} ${
+                isSelected ? 'is-grid-selected' : ''
+              } ${isSelTop ? 'is-sel-top' : ''} ${
+                isSelBottom ? 'is-sel-bottom' : ''
+              } ${isSelStart ? 'is-sel-start' : ''} ${
+                isSelEnd ? 'is-sel-end' : ''
+              } ${isCopied ? 'is-grid-copied' : ''} ${
+                isCopyTop ? 'is-copy-top' : ''
+              } ${isCopyBottom ? 'is-copy-bottom' : ''} ${
+                isCopyStart ? 'is-copy-start' : ''
+              } ${isCopyEnd ? 'is-copy-end' : ''} ${
+                isFillSource ? 'is-fill-source' : ''
+              } ${isFillPreview ? 'is-fill-preview' : ''}`}
+              onFocus={() => {
+                if (!nonInteractive) {
+                  setFocusedCell({ row: rowIndex, col: colIndex });
+                }
+              }}
+              onPointerDown={(e) => {
+                if (nonInteractive) return;
+                lastPointerTypeRef.current = e.pointerType || 'mouse';
+                if (e.pointerType !== 'mouse') {
+                  longPress.handlePointerDown(
+                    e,
+                    desktopCellKey,
+                    nonInteractive,
+                    () => {
+                      clearSelection();
+                      setFocusedCell({ row: rowIndex, col: colIndex });
+                      onOpenCellEditor({ action, logDate });
+                    },
+                  );
+                  return;
+                }
+                if (e.button !== 0) return;
+                suppressNextClickRef.current = false;
+
+                if (e.ctrlKey || e.metaKey) {
+                  e.preventDefault();
+                  suppressNextClickRef.current = true;
+                  toggleCoordsInSelection([{ row: rowIndex, col: colIndex }]);
+                  focusGridCell(rowIndex, colIndex);
+                  return;
+                }
+
+                if (e.shiftKey) {
+                  e.preventDefault();
+                  suppressNextClickRef.current = true;
+                  const anchor =
+                    selection?.anchor ??
+                    effectiveFocusedCell ?? { row: rowIndex, col: colIndex };
+                  let extent: GridCoord = { row: rowIndex, col: colIndex };
+                  if (oneGlanceMode) {
+                    const anchorSide =
+                      visibleGridRows[anchor.row]?.side ?? 'TIME_BOUND';
+                    const minRow =
+                      anchorSide === 'TIME_BOUND' ? 0 : rightRowCount;
+                    const maxRow =
+                      anchorSide === 'TIME_BOUND'
+                        ? Math.max(0, rightRowCount - 1)
+                        : Math.max(rightRowCount, visibleGridRows.length - 1);
+                    extent = {
+                      row: Math.min(Math.max(rowIndex, minRow), maxRow),
+                      col: colIndex,
+                    };
+                  }
+                  setExtraCoords([]);
+                  setSelection({ anchor, extent });
+                  focusGridCell(extent.row, extent.col);
+                  return;
+                }
+
+                const rowMeta = visibleGridRows[rowIndex];
+                dragSelectRef.current = {
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  anchor: { row: rowIndex, col: colIndex },
+                  lastExtent: { row: rowIndex, col: colIndex },
+                  anchorSide: rowMeta?.side ?? 'TIME_BOUND',
+                  active: false,
+                };
+              }}
+              onPointerMove={longPress.handlePointerMove}
+              onPointerUp={longPress.handlePointerUp}
+              onPointerCancel={longPress.handlePointerCancel}
+              onClick={(event) => {
+                if (nonInteractive) return;
+                if (longPress.shouldSuppressClick(event, desktopCellKey)) return;
+                if (
+                  suppressNextClickRef.current ||
+                  event.shiftKey ||
+                  event.ctrlKey ||
+                  event.metaKey
+                ) {
+                  suppressNextClickRef.current = false;
+                  lastCellTapRef.current = null;
+                  return;
+                }
+                // Google-Sheets-style select-first: a plain click only selects/focuses
+                // (keeping any copy marquee for paste). Repeat clicks on the same cell
+                // within MULTI_TAP_WINDOW_MS cycle the state (2 clicks = DONE, 3 = MISSED...).
+                const tapAt = performance.now();
+                const prevTap = lastCellTapRef.current;
+                const isRepeatTap =
+                  prevTap !== null &&
+                  prevTap.key === coordKey &&
+                  tapAt - prevTap.at <= MULTI_TAP_WINDOW_MS;
+                lastCellTapRef.current = { key: coordKey, at: tapAt };
+                clearSelection();
+                setFocusedCell({ row: rowIndex, col: colIndex });
+                if (!isRepeatTap) return;
+                // If React has not re-rendered since the previous cycle click, continue
+                // from the state that click planned (prevents DONE->DONE on fast triple-clicks).
+                const staleOverride =
+                  prevTap?.plannedFrom === display.state && prevTap.plannedTo
+                    ? (prevTap.plannedTo as CellDisplayInfo['state'])
+                    : undefined;
+                void handleCellPrimaryCycle(action, logDate, display, {
+                  stateOverride: staleOverride,
+                  onPlanned: (fromState, toState) => {
+                    if (lastCellTapRef.current?.key === coordKey) {
+                      lastCellTapRef.current.plannedFrom = display.state;
+                      lastCellTapRef.current.plannedTo = toState;
+                    }
+                    void fromState;
+                  },
+                });
+              }}
+              onContextMenu={(e) => {
+                if (nonInteractive) return;
+                if (longPress.shouldSuppressContextMenu(e, desktopCellKey)) {
+                  return;
+                }
+                e.preventDefault();
+                if (selectedCellCount >= 2 && selectedCoordSet.has(coordKey)) {
+                  setFocusedCell({ row: rowIndex, col: colIndex });
+                  setContextMenu({ x: e.clientX, y: e.clientY });
+                  return;
+                }
+                setContextMenu(null);
+                setFocusedCell({ row: rowIndex, col: colIndex });
+                onOpenCellEditor({ action, logDate });
+              }}
+              onKeyDown={(e) =>
+                handleGridCellKeyDown(e, rowIndex, colIndex, action, logDate, display)
+              }
+            >
+              {renderCellGlyph(display.state, display.percentValue)}
+              {hasNote && <span className="m-cell-note-dot" aria-hidden="true" />}
+            </button>
+          </Tooltip>
 
           {!nonInteractive && (
             <span
@@ -4093,21 +4160,26 @@ export function WeekView({
               }}
             >
               <div className="group-toggle-wrap">
-                <button
-                  type="button"
-                  className="group-chevron-btn"
-                  aria-expanded={!isCollapsed}
-                  aria-label={
-                    isCollapsed ? `توسيع ${group.title}` : `طي ${group.title}`
-                  }
-                  onClick={() => toggleGroup(group.id)}
+                <Tooltip
+                  content={isCollapsed ? `توسيع ${group.title}` : `طي ${group.title}`}
+                  description={isCollapsed ? 'إظهار صفوف هذه المجموعة' : 'إخفاء صفوف هذه المجموعة مؤقتاً'}
                 >
-                  {isCollapsed ? (
-                    <IconChevronLeft size="sm" />
-                  ) : (
-                    <IconChevronDown size="sm" />
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    className="group-chevron-btn"
+                    aria-expanded={!isCollapsed}
+                    aria-label={
+                      isCollapsed ? `توسيع ${group.title}` : `طي ${group.title}`
+                    }
+                    onClick={() => toggleGroup(group.id)}
+                  >
+                    {isCollapsed ? (
+                      <IconChevronLeft size="sm" />
+                    ) : (
+                      <IconChevronDown size="sm" />
+                    )}
+                  </button>
+                </Tooltip>
 
                 {isRenamingGroup ? (
                   <InlineRenameInput
@@ -4126,21 +4198,25 @@ export function WeekView({
                     onCancel={cancelInlineRename}
                   />
                 ) : (
-                  <span
-                    className="group-title-text"
-                    title="انقر مرتين لإعادة التسمية أو انقر باليمين للخيارات"
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      startInlineRename(
-                        'period',
-                        group.id,
-                        group.title,
-                        'desktop-std',
-                      );
-                    }}
+                  <Tooltip
+                    content={group.title}
+                    description="انقر مرتين لإعادة التسمية أو انقر باليمين للخيارات"
                   >
-                    {group.title}
-                  </span>
+                    <span
+                      className="group-title-text"
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        startInlineRename(
+                          'period',
+                          group.id,
+                          group.title,
+                          'desktop-std',
+                        );
+                      }}
+                    >
+                      {group.title}
+                    </span>
+                  </Tooltip>
                 )}
 
                 <button
@@ -4176,56 +4252,65 @@ export function WeekView({
               </div>
 
               <div className="group-row-actions">
-                <button
-                  type="button"
-                  className={`btn group-select-btn ${isPeriodSelected ? 'is-period-selected' : ''}`}
-                  data-period-id={group.id}
-                  data-period-side={group.side}
-                  aria-label={`تحديد جميع أيام مجموعة ${group.title}`}
-                  onPointerDown={(e) => {
-                    if (!isCollapsed) {
-                      handlePeriodHeaderPointerDown(e, group, activeDayCol);
-                    }
-                  }}
-                  onClick={(e) => {
-                    if (suppressNextPeriodClickRef.current) {
-                      suppressNextPeriodClickRef.current = false;
-                      return;
-                    }
-                    if (isCollapsed) {
-                      setCollapsedGroups((prev) => ({
-                        ...prev,
-                        [group.id]: false,
-                      }));
-                    } else {
-                      handleSelectPeriodColumn(group.id, activeDayCol, e);
-                    }
-                  }}
+                <Tooltip
+                  content={`تحديد ${group.title}`}
+                  description="تحديد خلايا هذه الفترة (اضغط مرتين أو اسحب لتحديد كامل الأسبوع)"
                 >
-                  تحديد
-                </button>
-                <button
-                  type="button"
-                  className={`period-quick-done-btn group-quick-done-btn ${
-                    periodDoneState.allDone ? 'is-all-done' : ''
-                  }`}
-                  aria-pressed={periodDoneState.allDone}
-                  aria-label={
+                  <button
+                    type="button"
+                    className={`btn group-select-btn ${isPeriodSelected ? 'is-period-selected' : ''}`}
+                    data-period-id={group.id}
+                    data-period-side={group.side}
+                    aria-label={`تحديد جميع أيام مجموعة ${group.title}`}
+                    onPointerDown={(e) => {
+                      if (!isCollapsed) {
+                        handlePeriodHeaderPointerDown(e, group, activeDayCol);
+                      }
+                    }}
+                    onClick={(e) => {
+                      if (suppressNextPeriodClickRef.current) {
+                        suppressNextPeriodClickRef.current = false;
+                        return;
+                      }
+                      if (isCollapsed) {
+                        setCollapsedGroups((prev) => ({
+                          ...prev,
+                          [group.id]: false,
+                        }));
+                      } else {
+                        handleSelectPeriodColumn(group.id, activeDayCol, e);
+                      }
+                    }}
+                  >
+                    تحديد
+                  </button>
+                </Tooltip>
+                <Tooltip
+                  content={
                     periodDoneState.allDone
-                      ? `إلغاء إكمال جميع أعمال ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`
-                      : `إكمال جميع أعمال ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`
+                      ? `إلغاء إكمال ${group.title}`
+                      : `إكمال ${group.title}`
                   }
-                  title={
-                    periodDoneState.allDone
-                      ? `إلغاء إكمال ${group.title} (${formatArabicDateFull(activeDayDate)})`
-                      : `إكمال ${group.title} (${formatArabicDateFull(activeDayDate)})`
-                  }
-                  onClick={() => {
-                    void handleQuickCompletePeriod(group, activeDayDate);
-                  }}
+                  description={`تبديل إكمال جميع أعمال الفترة ليوم ${formatArabicDateFull(activeDayDate)}`}
                 >
-                  <IconCheck size="sm" />
-                </button>
+                  <button
+                    type="button"
+                    className={`period-quick-done-btn group-quick-done-btn ${
+                      periodDoneState.allDone ? 'is-all-done' : ''
+                    }`}
+                    aria-pressed={periodDoneState.allDone}
+                    aria-label={
+                      periodDoneState.allDone
+                        ? `إلغاء إكمال جميع أعمال ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`
+                        : `إكمال جميع أعمال ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`
+                    }
+                    onClick={() => {
+                      void handleQuickCompletePeriod(group, activeDayDate);
+                    }}
+                  >
+                    <IconCheck size="sm" />
+                  </button>
+                </Tooltip>
               </div>
             </div>
           </td>
@@ -4261,7 +4346,6 @@ export function WeekView({
                 <td
                   className="cell-title"
                   role="rowheader"
-                  title={action.title}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     openActionEntityMenu(
@@ -4272,20 +4356,25 @@ export function WeekView({
                   }}
                 >
                   <div className="cell-title-inner">
-                    <button
-                      type="button"
-                      className="dnd-handle-btn"
-                      data-testid={`dnd-handle-${action.id}`}
-                      aria-label={`إعادة ترتيب ${action.title}`}
-                      title={
+                    <Tooltip
+                      content="إعادة ترتيب الصف"
+                      description={
                         isOnline
-                          ? 'اسحب لإعادة الترتيب أو استخدم Alt+↑/↓'
+                          ? 'اسحب لأعلى أو لأسفل لتغيير الترتيب'
                           : 'إعادة الترتيب متاحة عند الاتصال بالإنترنت فقط'
                       }
-                      {...handleProps}
+                      shortcut={['Alt', '↑ / ↓']}
                     >
-                      <IconGripVertical size="sm" />
-                    </button>
+                      <button
+                        type="button"
+                        className="dnd-handle-btn"
+                        data-testid={`dnd-handle-${action.id}`}
+                        aria-label={`إعادة ترتيب ${action.title}`}
+                        {...handleProps}
+                      >
+                        <IconGripVertical size="sm" />
+                      </button>
+                    </Tooltip>
                     {inlineRename?.kind === 'action' &&
                     inlineRename.id === action.id &&
                     inlineRename.surface === 'desktop-std' ? (
@@ -4305,56 +4394,61 @@ export function WeekView({
                         onCancel={cancelInlineRename}
                       />
                     ) : (
-                      <button
-                        type="button"
-                        className={`row-title-btn ${isRowSelected ? 'is-row-selected' : ''} ${
-                          isRowCrosshair ? 'is-row-crosshair' : ''
-                        }`}
-                        aria-label={`تحديد صف ${action.title}`}
-                        onPointerDown={(e) =>
-                          handleRowHeaderPointerDown(e, rowIndex)
-                        }
-                        onClick={(e) => {
-                          if (suppressNextRowTitleClickRef.current) {
-                            suppressNextRowTitleClickRef.current = false;
-                            return;
-                          }
-                          handleSelectActionRow(rowIndex, e);
-                        }}
-                        onKeyDown={(e) => {
-                          if (
-                            e.altKey &&
-                            !e.ctrlKey &&
-                            !e.metaKey &&
-                            !e.shiftKey &&
-                            (e.key === 'ArrowUp' || e.key === 'ArrowDown')
-                          ) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleAltArrowReorder(
-                              action.id,
-                              e.key === 'ArrowUp' ? 'up' : 'down',
-                              effectiveFocusedCell?.col ?? todayColIdx,
-                            );
-                          }
-                        }}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          startInlineRename(
-                            'action',
-                            action.id,
-                            action.title,
-                            'desktop-std',
-                          );
-                        }}
+                      <Tooltip
+                        content={action.title}
+                        description="نقرة لتحديد الصف · نقرتان لإعادة التسمية · كليك يمين للخيارات"
                       >
-                        <span className="cell-title-text">{action.title}</span>
-                        {tv && (
-                          <span className="target-tag nums ms-1">
-                            {tv.target_label}
-                          </span>
-                        )}
-                      </button>
+                        <button
+                          type="button"
+                          className={`row-title-btn ${isRowSelected ? 'is-row-selected' : ''} ${
+                            isRowCrosshair ? 'is-row-crosshair' : ''
+                          }`}
+                          aria-label={`تحديد صف ${action.title}`}
+                          onPointerDown={(e) =>
+                            handleRowHeaderPointerDown(e, rowIndex)
+                          }
+                          onClick={(e) => {
+                            if (suppressNextRowTitleClickRef.current) {
+                              suppressNextRowTitleClickRef.current = false;
+                              return;
+                            }
+                            handleSelectActionRow(rowIndex, e);
+                          }}
+                          onKeyDown={(e) => {
+                            if (
+                              e.altKey &&
+                              !e.ctrlKey &&
+                              !e.metaKey &&
+                              !e.shiftKey &&
+                              (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+                            ) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleAltArrowReorder(
+                                action.id,
+                                e.key === 'ArrowUp' ? 'up' : 'down',
+                                effectiveFocusedCell?.col ?? todayColIdx,
+                              );
+                            }
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            startInlineRename(
+                              'action',
+                              action.id,
+                              action.title,
+                              'desktop-std',
+                            );
+                          }}
+                        >
+                          <span className="cell-title-text">{action.title}</span>
+                          {tv && (
+                            <span className="target-tag nums ms-1">
+                              {tv.target_label}
+                            </span>
+                          )}
+                        </button>
+                      </Tooltip>
                     )}
                   </div>
                 </td>
@@ -4490,7 +4584,6 @@ export function WeekView({
             <tr key={action.id} className="data-row">
               <td
                 className="cell-title"
-                title={action.title}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   openActionEntityMenu(
@@ -4563,44 +4656,49 @@ export function WeekView({
 
                 return (
                   <td key={d} className="cell-status">
-                    <button
-                      type="button"
+                    <Tooltip
+                      content={`${action.title} · ${formatArabicDateFull(d)}`}
+                      description={formatCellTooltipDescription(display)}
                       disabled={nonInteractive}
-                      className={`m-cell nums ${getCellStateClass(display.state)} ${
-                        longPress.pressingKey === cellKey ? 'is-pressing' : ''
-                      }`}
-                      aria-label={`${action.title} ${abbr}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
-                      title={hasNote ? `ملاحظة: ${display.note.trim()}` : undefined}
-                      onPointerDown={(e) =>
-                        longPress.handlePointerDown(
-                          e,
-                          cellKey,
-                          nonInteractive,
-                          () => onOpenCellEditor({ action, logDate: d }),
-                        )
-                      }
-                      onPointerMove={longPress.handlePointerMove}
-                      onPointerUp={longPress.handlePointerUp}
-                      onPointerCancel={longPress.handlePointerCancel}
-                      onClick={(e) => {
-                        if (nonInteractive) return;
-                        if (longPress.shouldSuppressClick(e, cellKey)) return;
-                        void handleCellPrimaryCycle(action, d, display);
-                      }}
-                      onContextMenu={(e) => {
-                        if (nonInteractive) return;
-                        if (longPress.shouldSuppressContextMenu(e, cellKey)) {
-                          return;
-                        }
-                        e.preventDefault();
-                        onOpenCellEditor({ action, logDate: d });
-                      }}
                     >
-                      {renderCellGlyph(display.state, display.percentValue)}
-                      {hasNote && (
-                        <span className="m-cell-note-dot" aria-hidden="true" />
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        disabled={nonInteractive}
+                        className={`m-cell nums ${getCellStateClass(display.state)} ${
+                          longPress.pressingKey === cellKey ? 'is-pressing' : ''
+                        }`}
+                        aria-label={`${action.title} ${abbr}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
+                        onPointerDown={(e) =>
+                          longPress.handlePointerDown(
+                            e,
+                            cellKey,
+                            nonInteractive,
+                            () => onOpenCellEditor({ action, logDate: d }),
+                          )
+                        }
+                        onPointerMove={longPress.handlePointerMove}
+                        onPointerUp={longPress.handlePointerUp}
+                        onPointerCancel={longPress.handlePointerCancel}
+                        onClick={(e) => {
+                          if (nonInteractive) return;
+                          if (longPress.shouldSuppressClick(e, cellKey)) return;
+                          void handleCellPrimaryCycle(action, d, display);
+                        }}
+                        onContextMenu={(e) => {
+                          if (nonInteractive) return;
+                          if (longPress.shouldSuppressContextMenu(e, cellKey)) {
+                            return;
+                          }
+                          e.preventDefault();
+                          onOpenCellEditor({ action, logDate: d });
+                        }}
+                      >
+                        {renderCellGlyph(display.state, display.percentValue)}
+                        {hasNote && (
+                          <span className="m-cell-note-dot" aria-hidden="true" />
+                        )}
+                      </button>
+                    </Tooltip>
                   </td>
                 );
               })}
@@ -4679,19 +4777,28 @@ export function WeekView({
                     data-col-index={colIdx}
                     scope="col"
                   >
-                    <button
-                      type="button"
-                      className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
-                      aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
-                      onClick={(e) => handleSelectDayColumn(colIdx, side, e)}
+                    <Tooltip
+                      content={formatArabicDateFull(d)}
+                      description={
+                        isToday
+                          ? 'اليوم الحالي — اضغط لتحديد العمود'
+                          : 'اضغط لتحديد عمود هذا اليوم'
+                      }
                     >
-                      <span dir="ltr" className="block text-[10px] leading-tight">
-                        {abbr}
-                      </span>
-                      <span className="block nums text-[10px] leading-tight">
-                        {day}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
+                        aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
+                        onClick={(e) => handleSelectDayColumn(colIdx, side, e)}
+                      >
+                        <span dir="ltr" className="block text-[10px] leading-tight">
+                          {abbr}
+                        </span>
+                        <span className="block nums text-[10px] leading-tight">
+                          {day}
+                        </span>
+                      </button>
+                    </Tooltip>
                   </th>
                 );
               })}
@@ -4818,71 +4925,79 @@ export function WeekView({
                                   onCancel={cancelInlineRename}
                                 />
                               ) : (
+                                <Tooltip
+                                  content={group.title}
+                                  description="نقرة لتحديد جميع أيام الفترة · نقرتان لإعادة التسمية"
+                                >
+                                  <button
+                                    type="button"
+                                    className={`period-select-btn ${
+                                      isPeriodSelected ? 'is-period-selected' : ''
+                                    }`}
+                                    data-period-id={group.id}
+                                    data-period-side={side}
+                                    aria-label={`تحديد جميع أيام فترة ${group.title}`}
+                                    onClick={(e) => {
+                                      if (suppressNextPeriodClickRef.current) {
+                                        suppressNextPeriodClickRef.current = false;
+                                        return;
+                                      }
+                                      handleSelectPeriodColumn(
+                                        group.id,
+                                        activeDayCol,
+                                        e,
+                                      );
+                                    }}
+                                    onDoubleClick={(e) => {
+                                      e.stopPropagation();
+                                      startInlineRename(
+                                        'period',
+                                        group.id,
+                                        group.title,
+                                        'desktop-glance',
+                                      );
+                                    }}
+                                  >
+                                    {group.title}
+                                  </button>
+                                </Tooltip>
+                              )}
+                              <Tooltip
+                                content={
+                                  periodDoneState.allDone
+                                    ? `إلغاء إكمال ${group.title}`
+                                    : `إكمال ${group.title}`
+                                }
+                                description={`ليوم ${formatArabicDateFull(activeDayDate)}`}
+                              >
                                 <button
                                   type="button"
-                                  className={`period-select-btn ${
-                                    isPeriodSelected ? 'is-period-selected' : ''
+                                  className={`period-quick-done-btn ${
+                                    periodDoneState.allDone ? 'is-all-done' : ''
                                   }`}
-                                  data-period-id={group.id}
-                                  data-period-side={side}
-                                  aria-label={`تحديد جميع أيام فترة ${group.title}`}
+                                  aria-pressed={periodDoneState.allDone}
+                                  aria-label={
+                                    periodDoneState.allDone
+                                      ? `إلغاء إكمال جميع أعمال ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`
+                                      : `إكمال جميع أعمال ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`
+                                  }
                                   onClick={(e) => {
-                                    if (suppressNextPeriodClickRef.current) {
-                                      suppressNextPeriodClickRef.current = false;
-                                      return;
-                                    }
-                                    handleSelectPeriodColumn(
-                                      group.id,
-                                      activeDayCol,
-                                      e,
-                                    );
-                                  }}
-                                  onDoubleClick={(e) => {
                                     e.stopPropagation();
-                                    startInlineRename(
-                                      'period',
-                                      group.id,
-                                      group.title,
-                                      'desktop-glance',
+                                    void handleQuickCompletePeriod(
+                                      group,
+                                      activeDayDate,
                                     );
                                   }}
                                 >
-                                  {group.title}
+                                  <IconCheck size="sm" />
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                className={`period-quick-done-btn ${
-                                  periodDoneState.allDone ? 'is-all-done' : ''
-                                }`}
-                                aria-pressed={periodDoneState.allDone}
-                                aria-label={
-                                  periodDoneState.allDone
-                                    ? `إلغاء إكمال جميع أعمال ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`
-                                    : `إكمال جميع أعمال ${group.title} ليوم ${formatArabicDateFull(activeDayDate)}`
-                                }
-                                title={
-                                  periodDoneState.allDone
-                                    ? `إلغاء إكمال ${group.title} (${formatArabicDateFull(activeDayDate)})`
-                                    : `إكمال ${group.title} (${formatArabicDateFull(activeDayDate)})`
-                                }
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleQuickCompletePeriod(
-                                    group,
-                                    activeDayDate,
-                                  );
-                                }}
-                              >
-                                <IconCheck size="sm" />
-                              </button>
+                              </Tooltip>
                             </div>
                           </td>
                         )}
                         <td
                           className="cell-title"
                           role="rowheader"
-                          title={action.title}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             openActionEntityMenu(
@@ -4912,58 +5027,64 @@ export function WeekView({
                               onCancel={cancelInlineRename}
                             />
                           ) : (
-                            <button
-                              type="button"
-                              className={`row-title-btn ${isRowSelected ? 'is-row-selected' : ''} ${
-                                isRowCrosshair ? 'is-row-crosshair' : ''
-                              }`}
-                              aria-label={`تحديد صف ${action.title}`}
-                              onPointerDown={(e) =>
-                                handleRowHeaderPointerDown(e, rowIndex)
-                              }
-                              onClick={(e) => {
-                                if (suppressNextRowTitleClickRef.current) {
-                                  suppressNextRowTitleClickRef.current = false;
-                                  return;
-                                }
-                                handleSelectActionRow(rowIndex, e);
-                              }}
-                              onKeyDown={(e) => {
-                                if (
-                                  e.altKey &&
-                                  !e.ctrlKey &&
-                                  !e.metaKey &&
-                                  !e.shiftKey &&
-                                  (e.key === 'ArrowUp' || e.key === 'ArrowDown')
-                                ) {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  handleAltArrowReorder(
-                                    action.id,
-                                    e.key === 'ArrowUp' ? 'up' : 'down',
-                                    effectiveFocusedCell?.col ?? todayColIdx,
-                                  );
-                                }
-                              }}
-                              onDoubleClick={(e) => {
-                                e.stopPropagation();
-                                startInlineRename(
-                                  'action',
-                                  action.id,
-                                  action.title,
-                                  'desktop-glance',
-                                );
-                              }}
+                            <Tooltip
+                              content={action.title}
+                              description="نقرة لتحديد الصف · نقرتان لإعادة التسمية · كليك يمين للخيارات"
+                              shortcut={['Alt', '↑ / ↓']}
                             >
-                              <span className="cell-title-text">
-                                {action.title}
-                              </span>
-                              {tv && (
-                                <span className="target-tag nums">
-                                  {tv.target_label}
+                              <button
+                                type="button"
+                                className={`row-title-btn ${isRowSelected ? 'is-row-selected' : ''} ${
+                                  isRowCrosshair ? 'is-row-crosshair' : ''
+                                }`}
+                                aria-label={`تحديد صف ${action.title}`}
+                                onPointerDown={(e) =>
+                                  handleRowHeaderPointerDown(e, rowIndex)
+                                }
+                                onClick={(e) => {
+                                  if (suppressNextRowTitleClickRef.current) {
+                                    suppressNextRowTitleClickRef.current = false;
+                                    return;
+                                  }
+                                  handleSelectActionRow(rowIndex, e);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (
+                                    e.altKey &&
+                                    !e.ctrlKey &&
+                                    !e.metaKey &&
+                                    !e.shiftKey &&
+                                    (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+                                  ) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    handleAltArrowReorder(
+                                      action.id,
+                                      e.key === 'ArrowUp' ? 'up' : 'down',
+                                      effectiveFocusedCell?.col ?? todayColIdx,
+                                    );
+                                  }
+                                }}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  startInlineRename(
+                                    'action',
+                                    action.id,
+                                    action.title,
+                                    'desktop-glance',
+                                  );
+                                }}
+                              >
+                                <span className="cell-title-text">
+                                  {action.title}
                                 </span>
-                              )}
-                            </button>
+                                {tv && (
+                                  <span className="target-tag nums">
+                                    {tv.target_label}
+                                  </span>
+                                )}
+                              </button>
+                            </Tooltip>
                           )}
                         </td>
                         {weekDates.map((d, colIdx) => {
@@ -5004,47 +5125,63 @@ export function WeekView({
     <>
       <div className="matrix-toolbar">
         <div className="matrix-toolbar-group">
-          <button
-            type="button"
-            className="btn"
-            aria-label={AR_STRINGS.week.previousWeek}
-            onClick={() =>
-              navigateWeek(addDaysIso(weekDates[0]!, -7))
-            }
+          <Tooltip
+            content={AR_STRINGS.week.previousWeek}
+            description="الانتقال لعرض سجلات الأسبوع السابق"
           >
-            <IconChevronRight size="sm" />
-            <span>{AR_STRINGS.week.previousWeek}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              if (weekDates.includes(todayIslamicDate)) {
-                restoreFocusToGrid({
-                  row: effectiveFocusedCell?.row ?? 0,
-                  col: todayColIdx,
-                });
-              } else {
-                pendingJumpTodayFocusRef.current = true;
-                navigateWeek(todayIslamicDate);
+            <button
+              type="button"
+              className="btn"
+              aria-label={AR_STRINGS.week.previousWeek}
+              onClick={() =>
+                navigateWeek(addDaysIso(weekDates[0]!, -7))
               }
-            }}
-          >
-            {AR_STRINGS.week.todayButton}
-          </button>
+            >
+              <IconChevronRight size="sm" />
+              <span>{AR_STRINGS.week.previousWeek}</span>
+            </button>
+          </Tooltip>
 
-          <button
-            type="button"
-            className="btn"
-            aria-label={AR_STRINGS.week.nextWeek}
-            onClick={() =>
-              navigateWeek(addDaysIso(weekDates[0]!, 7))
-            }
+          <Tooltip
+            content={AR_STRINGS.week.todayButton}
+            description="الانتقال إلى الأسبوع الحالي وتحديد عمود اليوم"
+            shortcutId="jump_today"
           >
-            <span>{AR_STRINGS.week.nextWeek}</span>
-            <IconChevronLeft size="sm" />
-          </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                if (weekDates.includes(todayIslamicDate)) {
+                  restoreFocusToGrid({
+                    row: effectiveFocusedCell?.row ?? 0,
+                    col: todayColIdx,
+                  });
+                } else {
+                  pendingJumpTodayFocusRef.current = true;
+                  navigateWeek(todayIslamicDate);
+                }
+              }}
+            >
+              {AR_STRINGS.week.todayButton}
+            </button>
+          </Tooltip>
+
+          <Tooltip
+            content={AR_STRINGS.week.nextWeek}
+            description="الانتقال لعرض سجلات الأسبوع التالي"
+          >
+            <button
+              type="button"
+              className="btn"
+              aria-label={AR_STRINGS.week.nextWeek}
+              onClick={() =>
+                navigateWeek(addDaysIso(weekDates[0]!, 7))
+              }
+            >
+              <span>{AR_STRINGS.week.nextWeek}</span>
+              <IconChevronLeft size="sm" />
+            </button>
+          </Tooltip>
 
           <strong className="text-sm nums">
             أسبوع {formatArabicDateRange(weekDates[0]!, weekDates[6]!)}
@@ -5056,24 +5193,36 @@ export function WeekView({
 
         <div className="matrix-toolbar-group">
           <div className="seg-tabs desktop-only" role="tablist" aria-label="وضع عرض الجدول">
-            <button
-              type="button"
-              role="tab"
-              className="seg-tab"
-              aria-selected={!oneGlanceMode}
-              onClick={() => onSetOneGlanceMode(false)}
+            <Tooltip
+              content={AR_STRINGS.week.standardMode}
+              description="عرض الجدول المريح مع إمكانية طي الفترات وسحب الصفوف"
+              shortcutId="toggle_one_glance"
             >
-              {AR_STRINGS.week.standardMode}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className="seg-tab"
-              aria-selected={oneGlanceMode}
-              onClick={() => onSetOneGlanceMode(true)}
+              <button
+                type="button"
+                role="tab"
+                className="seg-tab"
+                aria-selected={!oneGlanceMode}
+                onClick={() => onSetOneGlanceMode(false)}
+              >
+                {AR_STRINGS.week.standardMode}
+              </button>
+            </Tooltip>
+            <Tooltip
+              content="وضع نظرة واحدة"
+              description="عرض الفترات الموقوتة والمجموعات اليومية جنباً إلى جنب"
+              shortcutId="toggle_one_glance"
             >
-              نظرة واحدة
-            </button>
+              <button
+                type="button"
+                role="tab"
+                className="seg-tab"
+                aria-selected={oneGlanceMode}
+                onClick={() => onSetOneGlanceMode(true)}
+              >
+                نظرة واحدة
+              </button>
+            </Tooltip>
           </div>
 
           <div
@@ -5081,58 +5230,73 @@ export function WeekView({
             role="group"
             aria-label="إجراءات جماعية ليوم محدد"
           >
-            <select
-              className="field-select"
-              aria-label="اليوم المستهدف للإجراءات الجماعية"
-              value={effectiveBulkDate}
-              disabled={bulkBusy}
-              onChange={(e) => {
-                const nextDate = e.target.value;
-                setSelectedBulkDate(nextDate);
-                const nextCol = weekDates.indexOf(nextDate);
-                if (nextCol >= 0) {
-                  setFocusedCell((prev) => ({
-                    row: prev?.row ?? 0,
-                    col: nextCol,
-                  }));
-                }
-              }}
+            <Tooltip
+              content="اليوم المستهدف"
+              description="اختر اليوم الذي تُطبّق عليه تعبئة اليوم العادي أو ترحيل القضاء"
             >
-              {weekDates.map((d) => (
-                <option key={d} value={d}>
-                  {formatArabicDateFull(d)}
-                </option>
-              ))}
-            </select>
+              <select
+                className="field-select"
+                aria-label="اليوم المستهدف للإجراءات الجماعية"
+                value={effectiveBulkDate}
+                disabled={bulkBusy}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setSelectedBulkDate(nextDate);
+                  const nextCol = weekDates.indexOf(nextDate);
+                  if (nextCol >= 0) {
+                    setFocusedCell((prev) => ({
+                      row: prev?.row ?? 0,
+                      col: nextCol,
+                    }));
+                  }
+                }}
+              >
+                {weekDates.map((d) => (
+                  <option key={d} value={d}>
+                    {formatArabicDateFull(d)}
+                  </option>
+                ))}
+              </select>
+            </Tooltip>
 
-            <button
-              type="button"
-              className="btn"
-              data-testid="btn-normal-day"
-              aria-busy={bulkBusy}
-              disabled={bulkBusy}
-              onClick={() => setNormalDialogOpen(true)}
+            <Tooltip
+              content={AR_STRINGS.week.normalDayButton}
+              description="تعبئة الخانات الفارغة غير الجوهرية في اليوم المحدد بحالة «تم»"
             >
-              {bulkBusy && <span className="btn-spinner" aria-hidden="true" />}
-              <span>{AR_STRINGS.week.normalDayButton}</span>
-            </button>
+              <button
+                type="button"
+                className="btn"
+                data-testid="btn-normal-day"
+                aria-busy={bulkBusy}
+                disabled={bulkBusy}
+                onClick={() => setNormalDialogOpen(true)}
+              >
+                {bulkBusy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>{AR_STRINGS.week.normalDayButton}</span>
+              </button>
+            </Tooltip>
 
-            <button
-              type="button"
-              className="btn"
-              data-testid="btn-defer-qadaa"
-              aria-busy={bulkBusy}
-              disabled={bulkBusy || deferQadaaEligibleCount === 0}
-              onClick={() => {
-                void handleDeferToQadaa();
-              }}
+            <Tooltip
+              content={AR_STRINGS.week.deferToQadaaButton}
+              description="تسجيل الخانات الفارغة المنتهية في اليوم المحدد كفائتة ونقلها لقائمة القضاء"
             >
-              {bulkBusy && <span className="btn-spinner" aria-hidden="true" />}
-              <span>
-                {AR_STRINGS.week.deferToQadaaButton}
-                {deferQadaaEligibleCount > 0 ? ` (${deferQadaaEligibleCount})` : ''}
-              </span>
-            </button>
+              <button
+                type="button"
+                className="btn"
+                data-testid="btn-defer-qadaa"
+                aria-busy={bulkBusy}
+                disabled={bulkBusy || deferQadaaEligibleCount === 0}
+                onClick={() => {
+                  void handleDeferToQadaa();
+                }}
+              >
+                {bulkBusy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>
+                  {AR_STRINGS.week.deferToQadaaButton}
+                  {deferQadaaEligibleCount > 0 ? ` (${deferQadaaEligibleCount})` : ''}
+                </span>
+              </button>
+            </Tooltip>
           </div>
         </div>
       </div>
@@ -5150,6 +5314,24 @@ export function WeekView({
           <span className="matrix-hint-item">سحب أو Shift: تحديد متعدد</span>
           <span className="matrix-hint-item">مقبض الزاوية: تعبئة سريعة</span>
           <span className="matrix-hint-item">Ctrl+C / Ctrl+V: نسخ ولصق</span>
+          <Tooltip
+            content="التراجع عن آخر تعديل"
+            description="يتراجع عن آخر تعديل سُجّل في الخلايا (حتى 30 خطوة)"
+            shortcutId="undo"
+          >
+            <span className="matrix-hint-item" tabIndex={0}>
+              تراجع
+            </span>
+          </Tooltip>
+          <Tooltip
+            content="إعادة آخر تعديل"
+            description="يعيد تنفيذ آخر تعديل تم التراجع عنه في الجدول"
+            shortcutId="redo"
+          >
+            <span className="matrix-hint-item" tabIndex={0}>
+              إعادة
+            </span>
+          </Tooltip>
           {isOnline && (
             <span className="matrix-hint-item">
               {oneGlanceMode
@@ -5219,17 +5401,26 @@ export function WeekView({
                           data-col-index={colIdx}
                           scope="col"
                         >
-                          <button
-                            type="button"
-                            className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
-                            aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
-                            onClick={(e) =>
-                              handleSelectDayColumn(colIdx, undefined, e)
+                          <Tooltip
+                            content={formatArabicDateFull(d)}
+                            description={
+                              isToday
+                                ? 'اليوم الحالي — اضغط لتحديد عمود اليوم'
+                                : 'اضغط لتحديد عمود هذا اليوم'
                             }
                           >
-                            <span>{dowName}</span>
-                            <span className="nums">{day}</span>
-                          </button>
+                            <button
+                              type="button"
+                              className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
+                              aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
+                              onClick={(e) =>
+                                handleSelectDayColumn(colIdx, undefined, e)
+                              }
+                            >
+                              <span>{dowName}</span>
+                              <span className="nums">{day}</span>
+                            </button>
+                          </Tooltip>
                         </th>
                       );
                     })}
@@ -5273,171 +5464,224 @@ export function WeekView({
                 {formatArabicCells(selectedCellCount)}
               </span>
 
-              <button
-                type="button"
-                className="btn btn-live"
-                aria-label="تم للكل"
-                onClick={() => {
-                  void applyTargetStateToCoords(
-                    getTargetCoords(),
-                    { kind: 'DONE', percentValue: null },
-                    {
-                      announceFeedback: true,
-                      actionNameAr: 'تم تحديد تم للكل',
-                      clearSelection: true,
-                      restoreFocus: true,
-                    },
-                  );
-                }}
+              <Tooltip
+                content="تم للكل"
+                description="تسجيل جميع الخلايا المحددة بحالة «تم»"
+                shortcut="1"
               >
-                <IconCheck size="sm" />
-                <span>تم</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-danger"
-                aria-label="فات للكل"
-                onClick={() => {
-                  void applyTargetStateToCoords(
-                    getTargetCoords(),
-                    { kind: 'MISSED', percentValue: null },
-                    {
-                      announceFeedback: true,
-                      actionNameAr: 'تم تحديد فات للكل',
-                      clearSelection: true,
-                      restoreFocus: true,
-                    },
-                  );
-                }}
-              >
-                <IconCross size="sm" />
-                <span>فات</span>
-              </button>
-
-              {selectedHasPercentageEligible && (
                 <button
                   type="button"
-                  className="btn"
-                  aria-label="نسبة 50%"
+                  className="btn btn-live"
+                  aria-label="تم للكل"
                   onClick={() => {
                     void applyTargetStateToCoords(
                       getTargetCoords(),
-                      { kind: 'PERCENT', percentValue: 50 },
+                      { kind: 'DONE', percentValue: null },
                       {
                         announceFeedback: true,
-                        actionNameAr: 'تم تحديد 50%',
+                        actionNameAr: 'تم تحديد تم للكل',
                         clearSelection: true,
                         restoreFocus: true,
                       },
                     );
                   }}
                 >
-                  <span className="nums">50%</span>
+                  <IconCheck size="sm" />
+                  <span>تم</span>
                 </button>
+              </Tooltip>
+
+              <Tooltip
+                content="فات للكل"
+                description="تسجيل جميع الخلايا المحددة بحالة «فات»"
+                shortcut="2"
+              >
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  aria-label="فات للكل"
+                  onClick={() => {
+                    void applyTargetStateToCoords(
+                      getTargetCoords(),
+                      { kind: 'MISSED', percentValue: null },
+                      {
+                        announceFeedback: true,
+                        actionNameAr: 'تم تحديد فات للكل',
+                        clearSelection: true,
+                        restoreFocus: true,
+                      },
+                    );
+                  }}
+                >
+                  <IconCross size="sm" />
+                  <span>فات</span>
+                </button>
+              </Tooltip>
+
+              {selectedHasPercentageEligible && (
+                <Tooltip
+                  content="نسبة 50% للكل"
+                  description="تسجيل نسبة إنجاز 50% للخلايا الداعمة للنسبة"
+                  shortcut="4"
+                >
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label="نسبة 50%"
+                    onClick={() => {
+                      void applyTargetStateToCoords(
+                        getTargetCoords(),
+                        { kind: 'PERCENT', percentValue: 50 },
+                        {
+                          announceFeedback: true,
+                          actionNameAr: 'تم تحديد 50%',
+                          clearSelection: true,
+                          restoreFocus: true,
+                        },
+                      );
+                    }}
+                  >
+                    <span className="nums">50%</span>
+                  </button>
+                </Tooltip>
               )}
 
               {selectedHasQadaaEligible && (
+                <Tooltip
+                  content="قضاء للكل"
+                  description="تسجيل قضاء الخلايا المحددة المؤهلة للقضاء"
+                  shortcut="3"
+                >
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void applyTargetStateToCoords(
+                        getTargetCoords(),
+                        { kind: 'QADAA_DONE', percentValue: null },
+                        {
+                          announceFeedback: true,
+                          actionNameAr: 'تم تسجيل القضاء',
+                          clearSelection: true,
+                          restoreFocus: true,
+                        },
+                      );
+                    }}
+                  >
+                    <IconQadaa size="sm" />
+                    <span>قضاء</span>
+                  </button>
+                </Tooltip>
+              )}
+
+              <Tooltip
+                content="تعطيل للكل"
+                description="استثناء الأيام المحددة كمعذورة من المحاسبة"
+                shortcut="X"
+              >
                 <button
                   type="button"
                   className="btn"
+                  aria-label="تعطيل للكل"
                   onClick={() => {
                     void applyTargetStateToCoords(
                       getTargetCoords(),
-                      { kind: 'QADAA_DONE', percentValue: null },
+                      { kind: 'DISABLED', percentValue: null },
                       {
                         announceFeedback: true,
-                        actionNameAr: 'تم تسجيل القضاء',
+                        actionNameAr: 'تم تعطيل',
                         clearSelection: true,
                         restoreFocus: true,
                       },
                     );
                   }}
                 >
-                  <IconQadaa size="sm" />
-                  <span>قضاء</span>
+                  <IconDash size="sm" />
+                  <span>تعطيل</span>
                 </button>
-              )}
+              </Tooltip>
 
-              <button
-                type="button"
-                className="btn"
-                aria-label="تعطيل للكل"
-                onClick={() => {
-                  void applyTargetStateToCoords(
-                    getTargetCoords(),
-                    { kind: 'DISABLED', percentValue: null },
-                    {
-                      announceFeedback: true,
-                      actionNameAr: 'تم تعطيل',
-                      clearSelection: true,
-                      restoreFocus: true,
-                    },
-                  );
-                }}
+              <Tooltip
+                content="مسح الخلايا"
+                description="إزالة الحالة المسجلة وإرجاع الخلايا المحددة فارغة"
+                shortcut="0"
               >
-                <IconDash size="sm" />
-                <span>تعطيل</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  void applyTargetStateToCoords(
-                    getTargetCoords(),
-                    { kind: 'EMPTY', percentValue: null },
-                    {
-                      announceFeedback: true,
-                      actionNameAr: 'تم مسح الحالات',
-                      clearSelection: true,
-                      restoreFocus: true,
-                    },
-                  );
-                }}
-              >
-                <span>مسح</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn"
-                onClick={() =>
-                  handleCopySelection({
-                    clearSelection: true,
-                    restoreFocus: true,
-                  })
-                }
-              >
-                <IconCopy size="sm" />
-                <span>نسخ</span>
-              </button>
-
-              {hasClipboard && (
                 <button
                   type="button"
                   className="btn"
                   onClick={() => {
-                    void handlePasteSelection({ restoreFocus: true });
+                    void applyTargetStateToCoords(
+                      getTargetCoords(),
+                      { kind: 'EMPTY', percentValue: null },
+                      {
+                        announceFeedback: true,
+                        actionNameAr: 'تم مسح الحالات',
+                        clearSelection: true,
+                        restoreFocus: true,
+                      },
+                    );
                   }}
                 >
-                  <IconClipboard size="sm" />
-                  <span>لصق</span>
+                  <span>مسح</span>
                 </button>
+              </Tooltip>
+
+              <Tooltip
+                content="نسخ التحديد"
+                description="نسخ حالات الخلايا المحددة للصقها في موضع آخر"
+                shortcut={['Ctrl', 'C']}
+              >
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() =>
+                    handleCopySelection({
+                      clearSelection: true,
+                      restoreFocus: true,
+                    })
+                  }
+                >
+                  <IconCopy size="sm" />
+                  <span>نسخ</span>
+                </button>
+              </Tooltip>
+
+              {hasClipboard && (
+                <Tooltip
+                  content="لصق التحديد"
+                  description="تطبيق الحالات المنسوخة على الخلايا المحددة"
+                  shortcut={['Ctrl', 'V']}
+                >
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void handlePasteSelection({ restoreFocus: true });
+                    }}
+                  >
+                    <IconClipboard size="sm" />
+                    <span>لصق</span>
+                  </button>
+                </Tooltip>
               )}
 
-              <button
-                type="button"
-                className="btn btn-icon week-bulk-close"
-                aria-label="إلغاء التحديد"
-                title="إلغاء التحديد (Esc)"
-                onClick={() => {
-                  clearSelection();
-                  restoreFocusToGrid();
-                }}
+              <Tooltip
+                content="إلغاء التحديد"
+                description="إلغاء تحديد الخلايا والعودة إلى الجدول"
+                shortcut="Esc"
               >
-                <IconX size="sm" />
-              </button>
+                <button
+                  type="button"
+                  className="btn btn-icon week-bulk-close"
+                  aria-label="إلغاء التحديد"
+                  onClick={() => {
+                    clearSelection();
+                    restoreFocusToGrid();
+                  }}
+                >
+                  <IconX size="sm" />
+                </button>
+              </Tooltip>
             </div>
           </div>
         )}
@@ -5686,24 +5930,29 @@ export function WeekView({
             )}
 
             {selectedRect && selectedRect.r2 > selectedRect.r1 && (
-              <button
-                type="button"
-                role="menuitem"
-                className="week-context-menu-item"
-                title="ينسخ حالة الصف الأول المحدد ويكررها على الصفوف التي تحته"
-                onClick={() => {
-                  setContextMenu(null);
-                  void handleFillDownShortcut({ restoreFocus: true });
-                }}
+              <Tooltip
+                content="تعبئة لأسفل"
+                description="ينسخ حالة الصف الأول المحدد ويكررها على الصفوف التي تحته"
+                shortcut={['Ctrl', 'D']}
               >
-                <span className="week-context-menu-item-label">
-                  <IconArrowDown size="sm" />
-                  <span>تعبئة لأسفل (من الصف الأول)</span>
-                </span>
-                <kbd className="week-context-menu-kbd" dir="ltr">
-                  Ctrl+D
-                </kbd>
-              </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="week-context-menu-item"
+                  onClick={() => {
+                    setContextMenu(null);
+                    void handleFillDownShortcut({ restoreFocus: true });
+                  }}
+                >
+                  <span className="week-context-menu-item-label">
+                    <IconArrowDown size="sm" />
+                    <span>تعبئة لأسفل (من الصف الأول)</span>
+                  </span>
+                  <kbd className="week-context-menu-kbd" dir="ltr">
+                    Ctrl+D
+                  </kbd>
+                </button>
+              </Tooltip>
             )}
           </div>
         )}
@@ -5940,79 +6189,80 @@ export function WeekView({
                             const cellKey = `wh:${action.id}:${d}`;
 
                             return (
-                              <button
+                              <Tooltip
                                 key={d}
-                                type="button"
+                                content={`${action.title} · ${formatArabicDateFull(d)}`}
+                                description={formatCellTooltipDescription(display)}
                                 disabled={nonInteractive}
-                                aria-disabled={nonInteractive || undefined}
-                                className={`m-whoop-day ${
-                                  longPress.pressingKey === cellKey
-                                    ? 'is-pressing'
-                                    : ''
-                                }`}
-                                aria-label={`${action.title} ${abbr}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
-                                title={
-                                  hasNote
-                                    ? `ملاحظة: ${display.note.trim()}`
-                                    : undefined
-                                }
-                                onPointerDown={(e) =>
-                                  longPress.handlePointerDown(
-                                    e,
-                                    cellKey,
-                                    nonInteractive,
-                                    () =>
-                                      onOpenCellEditor({ action, logDate: d }),
-                                  )
-                                }
-                                onPointerMove={longPress.handlePointerMove}
-                                onPointerUp={longPress.handlePointerUp}
-                                onPointerCancel={longPress.handlePointerCancel}
-                                onClick={(e) => {
-                                  if (nonInteractive) return;
-                                  if (
-                                    longPress.shouldSuppressClick(e, cellKey)
-                                  ) {
-                                    return;
-                                  }
-                                  void handleCellPrimaryCycle(
-                                    action,
-                                    d,
-                                    display,
-                                  );
-                                }}
-                                onContextMenu={(e) => {
-                                  if (nonInteractive) return;
-                                  if (
-                                    longPress.shouldSuppressContextMenu(
+                              >
+                                <button
+                                  type="button"
+                                  disabled={nonInteractive}
+                                  aria-disabled={nonInteractive || undefined}
+                                  className={`m-whoop-day ${
+                                    longPress.pressingKey === cellKey
+                                      ? 'is-pressing'
+                                      : ''
+                                  }`}
+                                  aria-label={`${action.title} ${abbr}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
+                                  onPointerDown={(e) =>
+                                    longPress.handlePointerDown(
                                       e,
                                       cellKey,
+                                      nonInteractive,
+                                      () =>
+                                        onOpenCellEditor({ action, logDate: d }),
                                     )
-                                  ) {
-                                    return;
                                   }
-                                  e.preventDefault();
-                                  onOpenCellEditor({ action, logDate: d });
-                                }}
-                              >
-                                <span className="m-whoop-day-lbl" dir="ltr">
-                                  {abbr}
-                                </span>
-                                <span
-                                  className={`m-whoop-box nums ${getCellStateClass(display.state)}`}
+                                  onPointerMove={longPress.handlePointerMove}
+                                  onPointerUp={longPress.handlePointerUp}
+                                  onPointerCancel={longPress.handlePointerCancel}
+                                  onClick={(e) => {
+                                    if (nonInteractive) return;
+                                    if (
+                                      longPress.shouldSuppressClick(e, cellKey)
+                                    ) {
+                                      return;
+                                    }
+                                    void handleCellPrimaryCycle(
+                                      action,
+                                      d,
+                                      display,
+                                    );
+                                  }}
+                                  onContextMenu={(e) => {
+                                    if (nonInteractive) return;
+                                    if (
+                                      longPress.shouldSuppressContextMenu(
+                                        e,
+                                        cellKey,
+                                      )
+                                    ) {
+                                      return;
+                                    }
+                                    e.preventDefault();
+                                    onOpenCellEditor({ action, logDate: d });
+                                  }}
                                 >
-                                  {renderCellGlyph(
-                                    display.state,
-                                    display.percentValue,
-                                  )}
-                                  {hasNote && (
-                                    <span
-                                      className="m-cell-note-dot"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </span>
-                              </button>
+                                  <span className="m-whoop-day-lbl" dir="ltr">
+                                    {abbr}
+                                  </span>
+                                  <span
+                                    className={`m-whoop-box nums ${getCellStateClass(display.state)}`}
+                                  >
+                                    {renderCellGlyph(
+                                      display.state,
+                                      display.percentValue,
+                                    )}
+                                    {hasNote && (
+                                      <span
+                                        className="m-cell-note-dot"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                  </span>
+                                </button>
+                              </Tooltip>
                             );
                           })}
                         </div>
@@ -6074,15 +6324,21 @@ export function WeekView({
           <h2 className="dialog-title" id="normal-day-dialog-title">
             {AR_STRINGS.week.normalDayButton}
           </h2>
-          <button
-            type="button"
-            className="btn btn-icon"
-            aria-label="إغلاق"
-            disabled={bulkBusy}
-            onClick={() => setNormalDialogOpen(false)}
+          <Tooltip
+            content="إغلاق"
+            description="إغلاق نافذة تعبئة اليوم العادي"
+            shortcut="Esc"
           >
-            <IconCross size="sm" />
-          </button>
+            <button
+              type="button"
+              className="btn btn-icon"
+              aria-label="إغلاق"
+              disabled={bulkBusy}
+              onClick={() => setNormalDialogOpen(false)}
+            >
+              <IconCross size="sm" />
+            </button>
+          </Tooltip>
         </div>
 
         <div className="dialog-body">
@@ -6102,24 +6358,35 @@ export function WeekView({
         </div>
 
         <div className="dialog-foot">
-          <button
-            type="button"
-            className="btn"
-            disabled={bulkBusy}
-            onClick={() => setNormalDialogOpen(false)}
+          <Tooltip
+            content="إلغاء"
+            description="العودة دون تطبيق التعبئة"
+            shortcut="Esc"
           >
-            {AR_STRINGS.week.cancel}
-          </button>
-          <button
-            type="button"
-            className="btn btn-live"
-            disabled={bulkBusy || normalDayEligibleCount === 0}
-            onClick={() => {
-              void handleApplyNormalDay();
-            }}
+            <button
+              type="button"
+              className="btn"
+              disabled={bulkBusy}
+              onClick={() => setNormalDialogOpen(false)}
+            >
+              {AR_STRINGS.week.cancel}
+            </button>
+          </Tooltip>
+          <Tooltip
+            content="تطبيق التعبئة"
+            description="تعبئة الخانات الفارغة لليوم المحدد بحالة «تم»"
           >
-            تطبيق التعبئة
-          </button>
+            <button
+              type="button"
+              className="btn btn-live"
+              disabled={bulkBusy || normalDayEligibleCount === 0}
+              onClick={() => {
+                void handleApplyNormalDay();
+              }}
+            >
+              تطبيق التعبئة
+            </button>
+          </Tooltip>
         </div>
       </AppDialog>
 

@@ -13,6 +13,8 @@ import {
   SHORTCUT_ACTION_IDS,
   SHORTCUT_DEFINITIONS,
   formatShortcutKeycaps,
+  getShortcutDefinition,
+  isShortcutCustomized,
   matchesShortcutEvent,
   resolveEffectiveShortcuts,
   type ExportSnapshot,
@@ -509,6 +511,50 @@ export function MohasbaAppShell() {
     dismissUndoToast();
   }, [activeUndoToast, dismissUndoToast, undoBatch, undoMutation]);
 
+  const toggleTheme = useCallback(() => {
+    const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('mohasba-theme', next);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  const triggerManualSync = useCallback(
+    async (announce = false) => {
+      if (manualSyncing || isSyncing || authStatus !== 'unlocked') return;
+      if (!isOnline) {
+        if (announce) {
+          handleActionFeedback(
+            'أنت غير متصل بالإنترنت — ستتم المزامنة تلقائياً عند الاتصال',
+            { isError: true },
+          );
+        }
+        return;
+      }
+      setManualSyncing(true);
+      try {
+        await flushOutbox();
+        await refreshBootstrap({ full: true });
+        if (announce) {
+          handleActionFeedback('تمت مزامنة البيانات بنجاح');
+        }
+      } finally {
+        setManualSyncing(false);
+      }
+    },
+    [
+      authStatus,
+      flushOutbox,
+      handleActionFeedback,
+      isOnline,
+      isSyncing,
+      manualSyncing,
+      refreshBootstrap,
+    ],
+  );
+
   // Global physical keyboard shortcuts (ignores editable elements & open dialogs)
   useEffect(() => {
     if (!showWorkspaceViews) return;
@@ -521,6 +567,27 @@ export function MohasbaAppShell() {
       if (matchesShortcutEvent(e, effectiveShortcuts.toggle_sidebar)) {
         e.preventDefault();
         setSidebarCollapsed(!sidebarCollapsed);
+        return;
+      }
+
+      if (matchesShortcutEvent(e, effectiveShortcuts.toggle_theme)) {
+        e.preventDefault();
+        toggleTheme();
+        return;
+      }
+
+      if (matchesShortcutEvent(e, effectiveShortcuts.sync_now)) {
+        e.preventDefault();
+        void triggerManualSync(true);
+        return;
+      }
+
+      if (
+        effectiveUrlState.view === 'now' &&
+        matchesShortcutEvent(e, effectiveShortcuts.toggle_now_mode)
+      ) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('mohasba:toggle-now-mode'));
         return;
       }
 
@@ -621,6 +688,8 @@ export function MohasbaAppShell() {
     showWorkspaceViews,
     sidebarCollapsed,
     todayIslamicDate,
+    toggleTheme,
+    triggerManualSync,
     undoLastAction,
     updateUrlState,
   ]);
@@ -688,15 +757,7 @@ export function MohasbaAppShell() {
     };
   }, [syncPopoverOpen]);
 
-  const toggleTheme = () => {
-    const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
-    document.documentElement.dataset.theme = next;
-    try {
-      localStorage.setItem('mohasba-theme', next);
-    } catch {
-      // ignore storage errors
-    }
-  };
+  // Sync popover outside click/Escape handled above
 
   const handleOnboardingInit = async (payload: InitOnboardingPayload) => {
     if (onboardingBusy) return;
@@ -841,11 +902,6 @@ export function MohasbaAppShell() {
     showWorkspaceViews && effectiveUrlState.view === 'week' && oneGlanceMode;
   const effectiveSelectedDate = effectiveUrlState.date ?? todayIslamicDate ?? '';
 
-  const sidebarToggleShortcutText = useMemo(
-    () => formatShortcutKeycaps(effectiveShortcuts.toggle_sidebar).join(' + '),
-    [effectiveShortcuts.toggle_sidebar],
-  );
-
   const themeTooltipLabel =
     theme === 'light'
       ? AR_STRINGS.app.themeToggleToDark
@@ -870,7 +926,11 @@ export function MohasbaAppShell() {
               <span className="brand-title">{AR_STRINGS.app.name}</span>
               <p className="brand-note">محاسبة يومية وأسبوعية</p>
             </div>
-            <Tooltip content="طي القائمة" shortcut={sidebarToggleShortcutText}>
+            <Tooltip
+              content="طي القائمة"
+              description="إخفاء الشريط الجانبي لتوسيع مساحة العرض"
+              shortcutId="toggle_sidebar"
+            >
               <button
                 type="button"
                 className="btn btn-icon"
@@ -885,86 +945,109 @@ export function MohasbaAppShell() {
           <nav className="rail-nav">
             {NAV_ITEMS.map((item) => {
               const isCurrent = effectiveUrlState.view === item.id;
+              const shortcutDef = getShortcutDefinition(item.shortcutId);
               return (
-                <button
+                <Tooltip
                   key={item.id}
-                  type="button"
-                  className="nav-btn"
-                  aria-current={isCurrent ? 'page' : undefined}
-                  onClick={() => handleNavigate(item.id)}
+                  content={item.desktopLabel}
+                  description={shortcutDef?.descriptionAr}
+                  shortcutId={item.shortcutId}
                 >
-                  <span className="nav-btn-label">
-                    {renderNavIcon(item.id)}
-                    <span>{item.desktopLabel}</span>
-                  </span>
-                  {item.id === 'qadaa' && qadaaCount > 0 && (
-                    <span className="count-chip alert nums">{qadaaCount}</span>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    className="nav-btn"
+                    aria-current={isCurrent ? 'page' : undefined}
+                    onClick={() => handleNavigate(item.id)}
+                  >
+                    <span className="nav-btn-label">
+                      {renderNavIcon(item.id)}
+                      <span>{item.desktopLabel}</span>
+                    </span>
+                    {item.id === 'qadaa' && qadaaCount > 0 && (
+                      <span className="count-chip alert nums">{qadaaCount}</span>
+                    )}
+                  </button>
+                </Tooltip>
               );
             })}
           </nav>
 
           <div className="rail-footer">
             {currentUser && (
-              <div
-                className="auth-user-pill"
-                data-testid="sidebar-user-badge"
-                title={`@${currentUser.username}`}
+              <Tooltip
+                content={`الحساب الحالي: @${currentUser.username}`}
+                description="بياناتك وسجلاتك معزولة ومحفوظة لهذا الحساب فقط"
               >
-                <span className="panel-meta">الحساب</span>
-                <bdi dir="ltr" className="nums font-semibold">
-                  @{currentUser.username}
-                </bdi>
-              </div>
+                <div
+                  className="auth-user-pill"
+                  data-testid="sidebar-user-badge"
+                  tabIndex={0}
+                >
+                  <span className="panel-meta">الحساب</span>
+                  <bdi dir="ltr" className="nums font-semibold">
+                    @{currentUser.username}
+                  </bdi>
+                </div>
+              </Tooltip>
             )}
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setShortcutsHelpOpen(true)}
+            <Tooltip
+              content="خريطة الاختصارات"
+              description="عرض جميع اختصارات لوحة المفاتيح الحالية والمخصصة"
+              shortcutId="open_shortcuts_help"
             >
-              <IconKeyboard size="sm" />
-              <span>خريطة الاختصارات</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={signingOut}
-              aria-busy={signingOut}
-              onClick={() => {
-                if (signingOut) return;
-                setSigningOut(true);
-                void signOut()
-                  .then((res) => {
-                    if (res.ok) {
-                      setSignedOutNotice(true);
-                      setShellMessage('تم تسجيل الخروج بنجاح.');
-                    } else if (res.errorMessage) {
-                      recordDebugEvent({
-                        level: 'error',
-                        kind: 'api',
-                        name: 'signOut',
-                        detail: res.errorMessage,
-                      });
-                      setShellMessage(res.errorMessage);
-                    }
-                  })
-                  .finally(() => {
-                    setSigningOut(false);
-                  });
-              }}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShortcutsHelpOpen(true)}
+              >
+                <IconKeyboard size="sm" />
+                <span>خريطة الاختصارات</span>
+              </button>
+            </Tooltip>
+            <Tooltip
+              content={AR_STRINGS.settings.signOutButton}
+              description="إنهاء الجلسة الحالية ومسح النسخة المحلية من هذا المتصفح"
             >
-              {signingOut ? (
-                <span className="btn-spinner" aria-hidden="true" />
-              ) : (
-                <IconLogOut size="sm" />
-              )}
-              <span>
-                {signingOut
-                  ? 'جاري الخروج...'
-                  : AR_STRINGS.settings.signOutButton}
-              </span>
-            </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={signingOut}
+                aria-busy={signingOut}
+                onClick={() => {
+                  if (signingOut) return;
+                  setSigningOut(true);
+                  void signOut()
+                    .then((res) => {
+                      if (res.ok) {
+                        setSignedOutNotice(true);
+                        setShellMessage('تم تسجيل الخروج بنجاح.');
+                      } else if (res.errorMessage) {
+                        recordDebugEvent({
+                          level: 'error',
+                          kind: 'api',
+                          name: 'signOut',
+                          detail: res.errorMessage,
+                        });
+                        setShellMessage(res.errorMessage);
+                      }
+                    })
+                    .finally(() => {
+                      setSigningOut(false);
+                    });
+                }}
+              >
+                {signingOut ? (
+                  <span className="btn-spinner" aria-hidden="true" />
+                ) : (
+                  <IconLogOut size="sm" />
+                )}
+                <span>
+                  {signingOut
+                    ? 'جاري الخروج...'
+                    : AR_STRINGS.settings.signOutButton}
+                </span>
+              </button>
+            </Tooltip>
           </div>
         </aside>
       )}
@@ -975,7 +1058,11 @@ export function MohasbaAppShell() {
           <div className="top-bar-inner">
             <div className="top-bar-start">
               {showWorkspaceViews && (
-                <Tooltip content="فتح القائمة" shortcut={sidebarToggleShortcutText}>
+                <Tooltip
+                  content="فتح القائمة"
+                  description="إظهار الشريط الجانبي للتنقل السريع"
+                  shortcutId="toggle_sidebar"
+                >
                   <button
                     type="button"
                     className="btn btn-icon desktop-sidebar-trigger"
@@ -994,7 +1081,11 @@ export function MohasbaAppShell() {
             </div>
 
             <div className="top-bar-end" ref={syncWrapRef}>
-              <Tooltip content={syncLabel}>
+              <Tooltip
+                content={syncLabel}
+                description={`آخر مزامنة: ${lastSyncedLabel} · ${isOnline ? 'متصل — اضغط للتفاصيل أو المزامنة' : 'غير متصل بالإنترنت'}`}
+                shortcutId="sync_now"
+              >
                 <button
                   ref={syncBadgeBtnRef}
                   type="button"
@@ -1027,7 +1118,11 @@ export function MohasbaAppShell() {
                 </button>
               </Tooltip>
 
-              <Tooltip content={themeTooltipLabel}>
+              <Tooltip
+                content={themeTooltipLabel}
+                description="التبديل بين الوضع النهاري الفاتح والوضع الليلي الداكن"
+                shortcutId="toggle_theme"
+              >
                 <button
                   type="button"
                   className="btn btn-icon"
@@ -1055,17 +1150,23 @@ export function MohasbaAppShell() {
                         </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-icon"
-                      aria-label="إغلاق"
-                      onClick={() => {
-                        setSyncPopoverOpen(false);
-                        syncBadgeBtnRef.current?.focus();
-                      }}
+                    <Tooltip
+                      content="إغلاق"
+                      description="إغلاق نافذة تفاصيل المزامنة"
+                      shortcut="Esc"
                     >
-                      <IconCross size="sm" />
-                    </button>
+                      <button
+                        type="button"
+                        className="btn btn-icon"
+                        aria-label="إغلاق"
+                        onClick={() => {
+                          setSyncPopoverOpen(false);
+                          syncBadgeBtnRef.current?.focus();
+                        }}
+                      >
+                        <IconCross size="sm" />
+                      </button>
+                    </Tooltip>
                   </div>
 
                   <div className="sync-popover-body">
@@ -1078,40 +1179,37 @@ export function MohasbaAppShell() {
                           آخر مزامنة: {lastSyncedLabel}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        className="btn"
-                        aria-busy={isSyncing || manualSyncing}
-                        disabled={
-                          !isOnline ||
-                          isSyncing ||
-                          manualSyncing ||
-                          authStatus !== 'unlocked'
-                        }
-                        onClick={() => {
-                          if (manualSyncing) return;
-                          setManualSyncing(true);
-                          void (async () => {
-                            try {
-                              await flushOutbox();
-                              await refreshBootstrap({ full: true });
-                            } finally {
-                              setManualSyncing(false);
-                            }
-                          })();
-                        }}
+                      <Tooltip
+                        content="مزامنة الآن"
+                        description="إرسال التعديلات المحلية المعلّقة وجلب أحدث البيانات"
+                        shortcutId="sync_now"
                       >
-                        {isSyncing || manualSyncing ? (
-                          <span className="btn-spinner" aria-hidden="true" />
-                        ) : (
-                          <IconRefresh size="sm" />
-                        )}
-                        <span>
-                          {isSyncing || manualSyncing
-                            ? 'جاري المزامنة...'
-                            : 'مزامنة الآن'}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-busy={isSyncing || manualSyncing}
+                          disabled={
+                            !isOnline ||
+                            isSyncing ||
+                            manualSyncing ||
+                            authStatus !== 'unlocked'
+                          }
+                          onClick={() => {
+                            void triggerManualSync(false);
+                          }}
+                        >
+                          {isSyncing || manualSyncing ? (
+                            <span className="btn-spinner" aria-hidden="true" />
+                          ) : (
+                            <IconRefresh size="sm" />
+                          )}
+                          <span>
+                            {isSyncing || manualSyncing
+                              ? 'جاري المزامنة...'
+                              : 'مزامنة الآن'}
+                          </span>
+                        </button>
+                      </Tooltip>
                     </div>
 
                     {attentionItems.length === 0 ? (
@@ -1134,33 +1232,48 @@ export function MohasbaAppShell() {
                               <span className="text-xs">{item.last_error}</span>
                             )}
                             <div className="flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                className="btn"
-                                onClick={() => {
-                                  void retryAttentionItem(item.mutation_id);
-                                }}
+                              <Tooltip
+                                content={AR_STRINGS.sync.retryItem}
+                                description="إعادة محاولة إرسال هذا التعديل إلى الخادم"
                               >
-                                {AR_STRINGS.sync.retryItem}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn"
-                                onClick={() => {
-                                  void handleExportAndDiscard(item.mutation_id);
-                                }}
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => {
+                                    void retryAttentionItem(item.mutation_id);
+                                  }}
+                                >
+                                  {AR_STRINGS.sync.retryItem}
+                                </button>
+                              </Tooltip>
+                              <Tooltip
+                                content={AR_STRINGS.sync.exportAndDiscardItem}
+                                description="تنزيل نسخة احتياطية JSON قبل إزالة العنصر المتعثر"
                               >
-                                {AR_STRINGS.sync.exportAndDiscardItem}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger"
-                                onClick={() => {
-                                  void discardAttentionItem(item.mutation_id);
-                                }}
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => {
+                                    void handleExportAndDiscard(item.mutation_id);
+                                  }}
+                                >
+                                  {AR_STRINGS.sync.exportAndDiscardItem}
+                                </button>
+                              </Tooltip>
+                              <Tooltip
+                                content={AR_STRINGS.sync.discardItem}
+                                description="حذف هذا التعديل المتعثر نهائياً من الطابور المحلي"
                               >
-                                {AR_STRINGS.sync.discardItem}
-                              </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger"
+                                  onClick={() => {
+                                    void discardAttentionItem(item.mutation_id);
+                                  }}
+                                >
+                                  {AR_STRINGS.sync.discardItem}
+                                </button>
+                              </Tooltip>
                             </div>
                           </div>
                         );
@@ -1179,13 +1292,18 @@ export function MohasbaAppShell() {
           {swUpdateAvailable && (
             <div className="notice-bar" role="status">
               <span>{AR_STRINGS.app.updateAvailable}</span>
-              <button
-                type="button"
-                className="btn btn-live"
-                onClick={applySwUpdate}
+              <Tooltip
+                content="تحديث الآن"
+                description="تفعيل النسخة الجديدة من التطبيق وإعادة التحميل"
               >
-                تحديث الآن
-              </button>
+                <button
+                  type="button"
+                  className="btn btn-live"
+                  onClick={applySwUpdate}
+                >
+                  تحديث الآن
+                </button>
+              </Tooltip>
             </div>
           )}
 
@@ -1197,13 +1315,18 @@ export function MohasbaAppShell() {
                   {AR_STRINGS.sync.iosAddToHomeBody}
                 </span>
               </div>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setIosNoticeDismissed(true)}
+              <Tooltip
+                content="إخفاء التنبيه"
+                description="إخفاء تذكير التثبيت مؤقتاً"
               >
-                إخفاء
-              </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setIosNoticeDismissed(true)}
+                >
+                  إخفاء
+                </button>
+              </Tooltip>
             </div>
           )}
 
@@ -1219,18 +1342,24 @@ export function MohasbaAppShell() {
                   <span className="sr-only"> signed_out</span>
                 )}
               </span>
-              <button
-                type="button"
-                className="btn btn-icon notice-dismiss-btn"
-                aria-label="إغلاق التنبيه"
-                onClick={() => {
-                  setShellMessage(null);
-                  setShellMessageAutoClear(false);
-                  setSignedOutNotice(false);
-                }}
+              <Tooltip
+                content="إغلاق التنبيه"
+                description="إخفاء رسالة الحالة الحالية"
+                shortcut="Esc"
               >
-                <IconX size="sm" />
-              </button>
+                <button
+                  type="button"
+                  className="btn btn-icon notice-dismiss-btn"
+                  aria-label="إغلاق التنبيه"
+                  onClick={() => {
+                    setShellMessage(null);
+                    setShellMessageAutoClear(false);
+                    setSignedOutNotice(false);
+                  }}
+                >
+                  <IconX size="sm" />
+                </button>
+              </Tooltip>
             </div>
           )}
 
@@ -1242,15 +1371,20 @@ export function MohasbaAppShell() {
               </div>
               <div className="p-4 flex flex-col gap-3 text-sm">
                 <p className="m-0">{AR_STRINGS.errors.setupIncomplete}</p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    void refreshBootstrap({ full: true });
-                  }}
+                <Tooltip
+                  content="إعادة الفحص"
+                  description="إعادة التحقق من جاهزية إعدادات الخادم"
                 >
-                  إعادة الفحص
-                </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      void refreshBootstrap({ full: true });
+                    }}
+                  >
+                    إعادة الفحص
+                  </button>
+                </Tooltip>
               </div>
             </section>
           )}
@@ -1399,20 +1533,27 @@ export function MohasbaAppShell() {
         <nav className="mobile-nav" aria-label="التنقل السفلي">
           {NAV_ITEMS.map((item) => {
             const isCurrent = effectiveUrlState.view === item.id;
+            const shortcutDef = getShortcutDefinition(item.shortcutId);
             return (
-              <button
+              <Tooltip
                 key={item.id}
-                type="button"
-                className="mobile-nav-btn"
-                aria-current={isCurrent ? 'page' : undefined}
-                onClick={() => handleNavigate(item.id)}
+                content={item.desktopLabel}
+                description={shortcutDef?.descriptionAr}
+                shortcutId={item.shortcutId}
               >
-                {renderNavIcon(item.id)}
-                <span>{item.mobileLabel}</span>
-                {item.id === 'qadaa' && qadaaCount > 0 && (
-                  <span className="mobile-badge nums">{qadaaCount}</span>
-                )}
-              </button>
+                <button
+                  type="button"
+                  className="mobile-nav-btn"
+                  aria-current={isCurrent ? 'page' : undefined}
+                  onClick={() => handleNavigate(item.id)}
+                >
+                  {renderNavIcon(item.id)}
+                  <span>{item.mobileLabel}</span>
+                  {item.id === 'qadaa' && qadaaCount > 0 && (
+                    <span className="mobile-badge nums">{qadaaCount}</span>
+                  )}
+                </button>
+              </Tooltip>
             );
           })}
         </nav>
@@ -1433,24 +1574,35 @@ export function MohasbaAppShell() {
           <div className="undo-toast-body">
             <span>{undoLabel}</span>
             <div className="undo-toast-actions">
-              <button
-                type="button"
-                className="undo-btn"
-                data-testid="undo-toast-btn"
-                onClick={() => {
-                  void handleUndoClick();
-                }}
+              <Tooltip
+                content="تراجع عن آخر تعديل"
+                description="إرجاع الحالة السابقة قبل هذا التعديل"
+                shortcutId="undo"
               >
-                {AR_STRINGS.street.undoAction}
-              </button>
-              <button
-                type="button"
-                className="undo-dismiss-btn"
-                aria-label="إغلاق إشعار التراجع"
-                onClick={dismissUndoToast}
+                <button
+                  type="button"
+                  className="undo-btn"
+                  data-testid="undo-toast-btn"
+                  onClick={() => {
+                    void handleUndoClick();
+                  }}
+                >
+                  {AR_STRINGS.street.undoAction}
+                </button>
+              </Tooltip>
+              <Tooltip
+                content="إغلاق إشعار التراجع"
+                description="إخفاء الإشعار دون التراجع عن التعديل"
               >
-                <IconX size="sm" />
-              </button>
+                <button
+                  type="button"
+                  className="undo-dismiss-btn"
+                  aria-label="إغلاق إشعار التراجع"
+                  onClick={dismissUndoToast}
+                >
+                  <IconX size="sm" />
+                </button>
+              </Tooltip>
             </div>
           </div>
           <div className="undo-progress" />
@@ -1476,25 +1628,43 @@ export function MohasbaAppShell() {
             <IconKeyboard size="sm" />
             <span>خريطة اختصارات لوحة المفاتيح</span>
           </h2>
-          <button
-            type="button"
-            className="btn btn-icon"
-            aria-label="إغلاق"
-            onClick={() => setShortcutsHelpOpen(false)}
+          <Tooltip
+            content="إغلاق"
+            description="إغلاق نافذة خريطة الاختصارات"
+            shortcut="Esc"
           >
-            <IconCross size="sm" />
-          </button>
+            <button
+              type="button"
+              className="btn btn-icon"
+              aria-label="إغلاق"
+              onClick={() => setShortcutsHelpOpen(false)}
+            >
+              <IconCross size="sm" />
+            </button>
+          </Tooltip>
         </div>
         <div className="dialog-body dialog-body-scroll">
           <div className="shortcuts-help-list">
             {SHORTCUT_DEFINITIONS.map((def) => {
               const binding = effectiveShortcuts[def.id];
               const caps = formatShortcutKeycaps(binding);
+              const customized = isShortcutCustomized(
+                def.id,
+                settings?.keyboard_shortcuts,
+              );
               const showSettingsCtrlComma =
                 def.id === 'nav_settings' && !isCtrlCommaBoundElsewhere;
               return (
                 <div key={def.id} className="shortcut-help-row">
-                  <span>{def.labelAr}</span>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="flex items-center gap-1.5">
+                      <span>{def.labelAr}</span>
+                      {customized && (
+                        <span className="target-tag">مخصص</span>
+                      )}
+                    </span>
+                    <span className="panel-meta">{def.descriptionAr}</span>
+                  </div>
                   <span className="kbd-group" dir="ltr">
                     {caps.map((cap, idx) => (
                       <kbd key={`${def.id}-${idx}`} className="kbd-cap nums">
@@ -1555,23 +1725,48 @@ export function MohasbaAppShell() {
           </div>
         </div>
         <div className="dialog-foot">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              setShortcutsHelpOpen(false);
-              handleNavigate('settings');
-            }}
+          <Tooltip
+            content="تخصيص الاختصارات"
+            description="الانتقال إلى الإعدادات لتعديل أزرار اختصارات لوحة المفاتيح"
+            shortcutId="nav_settings"
           >
-            تخصيص الاختصارات
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setShortcutsHelpOpen(false)}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setShortcutsHelpOpen(false);
+                try {
+                  window.localStorage.setItem(
+                    'mohasba.ui.settings-active-section',
+                    'shortcuts',
+                  );
+                } catch {
+                  // ignore storage errors
+                }
+                handleNavigate('settings');
+                window.dispatchEvent(
+                  new CustomEvent('mohasba:open-settings-section', {
+                    detail: 'shortcuts',
+                  }),
+                );
+              }}
+            >
+              تخصيص الاختصارات
+            </button>
+          </Tooltip>
+          <Tooltip
+            content="إغلاق"
+            description="إغلاق نافذة خريطة الاختصارات"
+            shortcut="Esc"
           >
-            إغلاق
-          </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setShortcutsHelpOpen(false)}
+            >
+              إغلاق
+            </button>
+          </Tooltip>
         </div>
       </AppDialog>
     </div>
