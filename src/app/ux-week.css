@@ -419,35 +419,109 @@
 }
 
 .overview-split .target-tag {
-  font-size: 0.67rem;
+  font-size: calc(0.67rem * var(--week-font-ratio, 1));
   padding-block: 0;
   padding-inline: 5px;
   line-height: 1.38;
   flex-shrink: 0;
 }
 
+table.ledger-table.show-normal-day-slot .row-title-btn {
+  position: relative;
+  padding-inline-start: 16px;
+}
+
+.overview-split table.ledger-table.show-normal-day-slot .row-title-btn {
+  padding-inline-start: 14px;
+}
+
 .normal-day-badge {
-  display: inline-flex;
-  align-items: center;
-  padding-block: 1px;
-  padding-inline: 5px;
-  border-radius: var(--r-cell);
-  background: var(--accent-live-soft);
-  border: 1px solid color-mix(in srgb, var(--accent-live) 28%, var(--border-hairline));
-  color: var(--accent-live);
-  font-size: 0.68rem;
-  font-weight: 600;
-  line-height: 1.35;
-  letter-spacing: 0;
-  white-space: nowrap;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--accent-live);
   flex-shrink: 0;
 }
 
+.row-title-btn .normal-day-badge {
+  position: absolute;
+  inset-inline-start: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
 .overview-split .normal-day-badge {
-  font-size: 0.625rem;
-  padding-block: 0;
-  padding-inline: 4px;
-  line-height: 1.32;
+  width: 6px;
+  height: 6px;
+}
+
+.col-day-abbr,
+.col-day-num {
+  display: block;
+  font-size: calc(0.625rem * var(--week-font-ratio, 1));
+  line-height: 1.2;
+}
+
+/* WeekView Independent Font Scale Overrides (--week-font-ratio) */
+.week-view .ledger-table {
+  font-size: calc(0.8125rem * var(--week-font-ratio, 1));
+}
+
+.week-view .ledger-table thead th {
+  font-size: calc(0.75rem * var(--week-font-ratio, 1));
+}
+
+.week-view .ledger-table tbody tr.side-label-row td {
+  font-size: calc(0.78rem * var(--week-font-ratio, 1));
+}
+
+.week-view .group-toggle {
+  font-size: calc(0.8125rem * var(--week-font-ratio, 1));
+}
+
+.week-view .m-cell {
+  font-size: calc(0.75rem * var(--week-font-ratio, 1));
+}
+
+.week-view .target-tag {
+  font-size: calc(0.72rem * var(--week-font-ratio, 1));
+}
+
+.week-view .overview-split .ledger-table {
+  font-size: calc(0.78125rem * var(--week-font-ratio, 1));
+}
+
+.week-view .overview-split .ledger-table thead th {
+  font-size: calc(0.7rem * var(--week-font-ratio, 1));
+}
+
+.week-view .overview-split .ledger-table td.cell-period {
+  font-size: calc(0.74rem * var(--week-font-ratio, 1));
+}
+
+.week-view .overview-split .ledger-table td.cell-title {
+  font-size: calc(0.78125rem * var(--week-font-ratio, 1));
+}
+
+.week-view .overview-split .m-cell {
+  font-size: calc(0.6875rem * var(--week-font-ratio, 1));
+}
+
+.week-view .overview-split .ledger-table td.cell-rate {
+  font-size: calc(0.7rem * var(--week-font-ratio, 1));
+}
+
+.week-view .m-whoop-title {
+  font-size: calc(0.875rem * var(--week-font-ratio, 1));
+}
+
+.week-view .m-whoop-day-lbl {
+  font-size: calc(0.68rem * var(--week-font-ratio, 1));
+}
+
+.week-view .m-whoop-box {
+  font-size: calc(0.72rem * var(--week-font-ratio, 1));
 }
 
 .overview-split .period-select-btn {
@@ -849,32 +923,33 @@
     grid-template-columns: 1.24fr 1fr;
   }
 
-  .overview-split .ledger-table {
-    font-size: 0.74rem;
+  .week-view .overview-split .ledger-table {
+    font-size: calc(0.74rem * var(--week-font-ratio, 1));
   }
 
-  .overview-split .ledger-table thead th.col-day {
+  .week-view .overview-split .ledger-table thead th.col-day {
     min-width: 28px;
   }
 
-  .overview-split .ledger-table td.cell-status {
+  .week-view .overview-split .ledger-table td.cell-status {
     padding: 1px;
   }
 
-  .overview-split .ledger-table td.cell-period {
-    font-size: 0.69rem;
+  .week-view .overview-split .ledger-table td.cell-period {
+    font-size: calc(0.69rem * var(--week-font-ratio, 1));
     padding-inline: 2px;
   }
 
-  .overview-split .ledger-table td.cell-title {
+  .week-view .overview-split .ledger-table td.cell-title {
     padding-inline-start: 6px;
     padding-inline-end: 3px;
-    font-size: 0.73rem;
+    font-size: calc(0.73rem * var(--week-font-ratio, 1));
   }
 
-  .overview-split .m-cell {
-    height: 22px;
-    font-size: 0.65rem;
+  .week-view .overview-split .m-cell {
+    min-height: 22px;
+    height: auto;
+    font-size: calc(0.65rem * var(--week-font-ratio, 1));
   }
 }
 
@@ -907,7 +982,8 @@
 }
 
 .mobile-compact-table tbody tr.data-row {
-  height: 40px;
+  min-height: 40px;
+  height: auto;
 }
 
 .mobile-compact-table td.cell-status {
@@ -916,8 +992,9 @@
 
 .mobile-compact-table .m-cell {
   min-width: 38px;
-  height: 34px;
-  font-size: 0.72rem;
+  min-height: 34px;
+  height: auto;
+  font-size: calc(0.72rem * var(--week-font-ratio, 1));
   white-space: nowrap;
 }
 
@@ -1050,8 +1127,28 @@
   padding-inline: 4px;
 }
 
-.m-whoop-title {
+.m-whoop-head-start {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex: 1;
+  min-width: 0;
+}
+
+.m-whoop-head-start.has-normal-day-slot {
+  position: relative;
+  padding-inline-start: 14px;
+}
+
+.m-whoop-head-start .normal-day-badge {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.m-whoop-title {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

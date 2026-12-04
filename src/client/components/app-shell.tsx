@@ -30,6 +30,10 @@ import {
   recordDebugEvent,
 } from '../observability/debug-log';
 import { usePersistedNullableBoolean } from '../utils/disclosure-storage';
+import {
+  applyFontScaleToDocument,
+  useFontScalePrefs,
+} from '../utils/font-scale-prefs';
 import { AnnouncementBanner, AnnouncementModal } from './announcement-banner';
 import { AppDialog } from './app-dialog';
 import { AuthGate } from './auth-gate';
@@ -347,7 +351,9 @@ export function MohasbaAppShell() {
 
   const syncWrapRef = useRef<HTMLDivElement | null>(null);
   const syncBadgeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const topBarRef = useRef<HTMLElement | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
+  const fontScalePrefs = useFontScalePrefs();
 
   const showOnboarding =
     authStatus === 'unlocked' &&
@@ -358,6 +364,26 @@ export function MohasbaAppShell() {
     authStatus === 'unlocked' &&
     settings !== null &&
     settings.onboarding_completed;
+
+  useEffect(() => {
+    applyFontScaleToDocument(fontScalePrefs);
+  }, [fontScalePrefs]);
+
+  useEffect(() => {
+    const el = topBarRef.current;
+    if (!el || typeof document === 'undefined') return;
+    const syncTopBarHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty('--top-bar-h', `${h}px`);
+      }
+    };
+    syncTopBarHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncTopBarHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fontScalePrefs.appScale, showWorkspaceViews]);
 
   const effectiveShortcuts = useMemo(
     () => resolveEffectiveShortcuts(settings?.keyboard_shortcuts),
@@ -1243,7 +1269,7 @@ export function MohasbaAppShell() {
 
       {/* Main Column */}
       <div className="main-col">
-        <header className="top-bar">
+        <header className="top-bar" ref={topBarRef}>
           <div className="top-bar-inner">
             <div className="top-bar-start">
               {showWorkspaceViews && (

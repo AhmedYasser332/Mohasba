@@ -9,7 +9,7 @@
 
 .settings-shell {
   display: grid;
-  grid-template-columns: 252px minmax(0, 1fr);
+  grid-template-columns: clamp(252px, 16.5rem, 325px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
   min-width: 0;
@@ -746,7 +746,9 @@
   transition: background-color var(--t-fast), color var(--t-fast), border-color var(--t-fast);
 }
 
-.pref-seg-btn[aria-checked="true"] {
+.pref-seg-btn[aria-checked="true"],
+.pref-seg-btn[aria-pressed="true"],
+.pref-seg-btn.is-selected {
   background: var(--bg-surface);
   border-color: var(--border-hairline);
   color: var(--ink-primary);
@@ -2376,5 +2378,50 @@ dialog.app-dialog.app-dialog-wide {
   .owner-cap-input {
     width: 100%;
     text-align: start;
+  }
+}
+
+/* Font Scale Settings Controls */
+.font-scale-control-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: min(360px, 100%);
+  max-width: 100%;
+}
+
+.font-scale-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-control);
+  max-width: 100%;
+}
+
+.font-scale-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.font-scale-slider-wrap .crosshair-range-input {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 899px) {
+  .font-scale-control-col {
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .font-scale-presets .pref-seg-btn {
+    min-height: 44px;
+    flex: 1 1 auto;
   }
 }

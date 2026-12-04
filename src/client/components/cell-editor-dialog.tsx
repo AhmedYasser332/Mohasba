@@ -449,132 +449,94 @@ function CellEditorContent({
         )}
 
         <div className="state-grid" role="group" aria-label="حالة الخلية">
-          <Tooltip
-            content={AR_STRINGS.statuses.DONE}
-            description="تسجيل إنجاز العمل بالكامل في وقته"
-            shortcut="1"
+          <button
+            ref={assignStateButtonRef(0, 'DONE')}
+            type="button"
+            tabIndex={activeStateTabChoice === 'DONE' ? 0 : -1}
+            className={`btn ${choice === 'DONE' ? 'btn-live' : ''}`}
+            aria-pressed={choice === 'DONE'}
+            disabled={saving}
+            onClick={() => handleQuickCommitChip('DONE')}
+            onKeyDown={(e) => handleStateButtonKeyDown(e, 0)}
           >
-            <button
-              ref={assignStateButtonRef(0, 'DONE')}
-              type="button"
-              tabIndex={activeStateTabChoice === 'DONE' ? 0 : -1}
-              className={`btn ${choice === 'DONE' ? 'btn-live' : ''}`}
-              aria-pressed={choice === 'DONE'}
-              disabled={saving}
-              onClick={() => handleQuickCommitChip('DONE')}
-              onKeyDown={(e) => handleStateButtonKeyDown(e, 0)}
-            >
-              <IconCheck size="sm" />
-              <span>{AR_STRINGS.statuses.DONE}</span>
-            </button>
-          </Tooltip>
+            <IconCheck size="sm" />
+            <span>{AR_STRINGS.statuses.DONE}</span>
+          </button>
 
-          <Tooltip
-            content={AR_STRINGS.statuses.MISSED}
-            description="تسجيل فوات العمل (يدخل في القضاء إن كان قابلاً للقضاء)"
-            shortcut="2"
+          <button
+            ref={assignStateButtonRef(1, 'MISSED')}
+            type="button"
+            tabIndex={activeStateTabChoice === 'MISSED' ? 0 : -1}
+            className={`btn ${choice === 'MISSED' ? 'btn-danger' : ''}`}
+            aria-pressed={choice === 'MISSED'}
+            disabled={saving}
+            onClick={() => handleQuickCommitChip('MISSED')}
+            onKeyDown={(e) => handleStateButtonKeyDown(e, 1)}
           >
-            <button
-              ref={assignStateButtonRef(1, 'MISSED')}
-              type="button"
-              tabIndex={activeStateTabChoice === 'MISSED' ? 0 : -1}
-              className={`btn ${choice === 'MISSED' ? 'btn-danger' : ''}`}
-              aria-pressed={choice === 'MISSED'}
-              disabled={saving}
-              onClick={() => handleQuickCommitChip('MISSED')}
-              onKeyDown={(e) => handleStateButtonKeyDown(e, 1)}
-            >
-              <IconCross size="sm" />
-              <span>{AR_STRINGS.statuses.MISSED}</span>
-            </button>
-          </Tooltip>
+            <IconCross size="sm" />
+            <span>{AR_STRINGS.statuses.MISSED}</span>
+          </button>
 
           {target.action.is_qadaa_eligible && (
-            <Tooltip
-              content={AR_STRINGS.statuses.QADAA_DONE}
-              description="تسجيل قضاء العمل بعد فوات وقته الأصلي"
-              shortcut="3"
+            <button
+              ref={assignStateButtonRef(2, 'QADAA_DONE')}
+              type="button"
+              tabIndex={activeStateTabChoice === 'QADAA_DONE' ? 0 : -1}
+              className={`btn ${choice === 'QADAA_DONE' ? 'btn-live' : ''}`}
+              aria-pressed={choice === 'QADAA_DONE'}
+              disabled={saving}
+              onClick={() => handleQuickCommitChip('QADAA_DONE')}
+              onKeyDown={(e) => handleStateButtonKeyDown(e, 2)}
             >
-              <button
-                ref={assignStateButtonRef(2, 'QADAA_DONE')}
-                type="button"
-                tabIndex={activeStateTabChoice === 'QADAA_DONE' ? 0 : -1}
-                className={`btn ${choice === 'QADAA_DONE' ? 'btn-live' : ''}`}
-                aria-pressed={choice === 'QADAA_DONE'}
-                disabled={saving}
-                onClick={() => handleQuickCommitChip('QADAA_DONE')}
-                onKeyDown={(e) => handleStateButtonKeyDown(e, 2)}
-              >
-                <IconQadaa size="sm" />
-                <span>{AR_STRINGS.statuses.QADAA_DONE}</span>
-              </button>
-            </Tooltip>
+              <IconQadaa size="sm" />
+              <span>{AR_STRINGS.statuses.QADAA_DONE}</span>
+            </button>
           )}
 
-          <Tooltip
-            content="معذور / تعطيل اليوم"
-            description="استبعاد هذا اليوم من المحاسبة والإحصائيات لعذر شرعي أو طارئ"
-            shortcut="X"
-          >
-            <button
-              ref={assignStateButtonRef(
+          <button
+            ref={assignStateButtonRef(
+              target.action.is_qadaa_eligible ? 3 : 2,
+              'DISABLED',
+            )}
+            type="button"
+            tabIndex={activeStateTabChoice === 'DISABLED' ? 0 : -1}
+            className={`btn ${choice === 'DISABLED' ? 'btn-primary' : ''}`}
+            aria-pressed={choice === 'DISABLED'}
+            disabled={saving}
+            onClick={() => handleQuickCommitChip('DISABLED')}
+            onKeyDown={(e) =>
+              handleStateButtonKeyDown(
+                e,
                 target.action.is_qadaa_eligible ? 3 : 2,
-                'DISABLED',
-              )}
-              type="button"
-              tabIndex={activeStateTabChoice === 'DISABLED' ? 0 : -1}
-              className={`btn ${choice === 'DISABLED' ? 'btn-primary' : ''}`}
-              aria-pressed={choice === 'DISABLED'}
-              disabled={saving}
-              onClick={() => handleQuickCommitChip('DISABLED')}
-              onKeyDown={(e) =>
-                handleStateButtonKeyDown(
-                  e,
-                  target.action.is_qadaa_eligible ? 3 : 2,
-                )
-              }
-            >
-              <IconDash size="sm" />
-              <span>معذور / تعطيل اليوم</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip
-            content={
-              isDefaultOff ? 'تفعيل هذا اليوم (فارغ)' : 'مسح الحالة (فارغ)'
+              )
             }
-            description={
-              isDefaultOff
-                ? 'تفعيل العمل في يوم معطّل افتراضياً دون تسجيل حالة بعد'
-                : 'مسح الحالة المسجلة وإرجاع الخانة فارغة'
-            }
-            shortcut="0"
           >
-            <button
-              ref={assignStateButtonRef(
+            <IconDash size="sm" />
+            <span>معذور / تعطيل اليوم</span>
+          </button>
+
+          <button
+            ref={assignStateButtonRef(
+              target.action.is_qadaa_eligible ? 4 : 3,
+              'EMPTY',
+            )}
+            type="button"
+            tabIndex={activeStateTabChoice === 'EMPTY' ? 0 : -1}
+            className={`btn ${choice === 'EMPTY' ? 'btn-primary' : ''}`}
+            aria-pressed={choice === 'EMPTY'}
+            disabled={saving}
+            onClick={() => handleQuickCommitChip('EMPTY')}
+            onKeyDown={(e) =>
+              handleStateButtonKeyDown(
+                e,
                 target.action.is_qadaa_eligible ? 4 : 3,
-                'EMPTY',
-              )}
-              type="button"
-              tabIndex={activeStateTabChoice === 'EMPTY' ? 0 : -1}
-              className={`btn ${choice === 'EMPTY' ? 'btn-primary' : ''}`}
-              aria-pressed={choice === 'EMPTY'}
-              disabled={saving}
-              onClick={() => handleQuickCommitChip('EMPTY')}
-              onKeyDown={(e) =>
-                handleStateButtonKeyDown(
-                  e,
-                  target.action.is_qadaa_eligible ? 4 : 3,
-                )
-              }
-            >
-              <span>
-                {isDefaultOff
-                  ? 'تفعيل هذا اليوم (فارغ)'
-                  : 'مسح الحالة (فارغ)'}
-              </span>
-            </button>
-          </Tooltip>
+              )
+            }
+          >
+            <span>
+              {isDefaultOff ? 'تفعيل هذا اليوم (فارغ)' : 'مسح الحالة (فارغ)'}
+            </span>
+          </button>
         </div>
 
         {choice === 'MISSED' && target.action.is_qadaa_eligible && (
@@ -824,22 +786,17 @@ function CellEditorContent({
         >
           {AR_STRINGS.week.cancel}
         </button>
-        <Tooltip
-          content="حفظ التغييرات"
-          shortcut="Enter"
+        <button
+          type="button"
+          className="btn btn-live"
+          data-testid="cell-editor-save"
+          onClick={() => {
+            void commitSave();
+          }}
+          disabled={saving}
         >
-          <button
-            type="button"
-            className="btn btn-live"
-            data-testid="cell-editor-save"
-            onClick={() => {
-              void commitSave();
-            }}
-            disabled={saving}
-          >
-            {AR_STRINGS.week.saveChanges}
-          </button>
-        </Tooltip>
+          {AR_STRINGS.week.saveChanges}
+        </button>
       </div>
     </>
   );

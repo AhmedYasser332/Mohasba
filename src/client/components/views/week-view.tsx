@@ -3861,6 +3861,7 @@ export function WeekView({
       (isMultiSelectionCorner ||
         (selectedCellCount < 2 && extraCoords.length === 0));
 
+    const isTodayCell = logDate === todayIslamicDate;
     const isColCrosshair =
       crosshairCoord !== null &&
       crosshairCoord.col === colIndex &&
@@ -3869,7 +3870,9 @@ export function WeekView({
     return (
       <td
         key={logDate}
-        className={`cell-status ${isColCrosshair ? 'is-col-crosshair' : ''}`}
+        className={`cell-status ${isTodayCell ? 'is-today' : ''} ${
+          isColCrosshair ? 'is-col-crosshair' : ''
+        }`}
         role="presentation"
         data-col-index={colIndex}
       >
@@ -4404,7 +4407,12 @@ export function WeekView({
                           className={`row-title-btn ${isRowSelected ? 'is-row-selected' : ''} ${
                             isRowCrosshair ? 'is-row-crosshair' : ''
                           }`}
-                          aria-label={`تحديد صف ${action.title}`}
+                          aria-label={`تحديد صف ${action.title}${
+                            showNormalDayBadge &&
+                            action.include_in_normal_day_preset
+                              ? ' — مشمول في يوم اعتيادي'
+                              : ''
+                          }`}
                           onPointerDown={(e) =>
                             handleRowHeaderPointerDown(e, rowIndex)
                           }
@@ -4442,22 +4450,21 @@ export function WeekView({
                             );
                           }}
                         >
-                          <span className="cell-title-text">{action.title}</span>
-                          {tv && (
-                            <span className="target-tag nums ms-1">
-                              {tv.target_label}
-                            </span>
-                          )}
                           {showNormalDayBadge &&
                             action.include_in_normal_day_preset && (
                               <span
                                 className="normal-day-badge"
                                 data-testid={`normal-day-badge-${action.id}`}
                                 title="مشمول في زر يوم اعتيادي"
-                              >
-                                اعتيادي
-                              </span>
+                                aria-hidden="true"
+                              />
                             )}
+                          <span className="cell-title-text">{action.title}</span>
+                          {tv && (
+                            <span className="target-tag nums ms-1">
+                              {tv.target_label}
+                            </span>
+                          )}
                         </button>
                       </Tooltip>
                     )}
@@ -4664,9 +4671,13 @@ export function WeekView({
                 const abbr =
                   AR_STRINGS.week.weekdaysShortEn[getIsoDayOfWeek(d)] ?? d;
                 const cellKey = `mc:${action.id}:${d}`;
+                const isTodayCell = d === todayIslamicDate;
 
                 return (
-                  <td key={d} className="cell-status">
+                  <td
+                    key={d}
+                    className={`cell-status ${isTodayCell ? 'is-today' : ''}`}
+                  >
                     <Tooltip
                       content={`${action.title} · ${formatArabicDateFull(d)}`}
                       description={formatCellTooltipDescription(display)}
@@ -4748,7 +4759,9 @@ export function WeekView({
         layoutKey={sideLayoutKey}
       >
         <table
-          className={`ledger-table ${sideClass}`}
+          className={`ledger-table ${sideClass} ${
+            showNormalDayBadge ? 'show-normal-day-slot' : ''
+          }`}
           role="grid"
           aria-multiselectable="true"
           aria-label={
@@ -4794,12 +4807,10 @@ export function WeekView({
                       aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
                       onClick={(e) => handleSelectDayColumn(colIdx, side, e)}
                     >
-                      <span dir="ltr" className="block text-[10px] leading-tight">
+                      <span dir="ltr" className="col-day-abbr">
                         {abbr}
                       </span>
-                      <span className="block nums text-[10px] leading-tight">
-                        {day}
-                      </span>
+                      <span className="col-day-num nums">{day}</span>
                     </button>
                   </th>
                 );
@@ -5039,7 +5050,12 @@ export function WeekView({
                                 className={`row-title-btn ${isRowSelected ? 'is-row-selected' : ''} ${
                                   isRowCrosshair ? 'is-row-crosshair' : ''
                                 }`}
-                                aria-label={`تحديد صف ${action.title}`}
+                                aria-label={`تحديد صف ${action.title}${
+                                  showNormalDayBadge &&
+                                  action.include_in_normal_day_preset
+                                    ? ' — مشمول في يوم اعتيادي'
+                                    : ''
+                                }`}
                                 onPointerDown={(e) =>
                                   handleRowHeaderPointerDown(e, rowIndex)
                                 }
@@ -5077,6 +5093,15 @@ export function WeekView({
                                   );
                                 }}
                               >
+                                {showNormalDayBadge &&
+                                  action.include_in_normal_day_preset && (
+                                    <span
+                                      className="normal-day-badge"
+                                      data-testid={`normal-day-badge-${action.id}`}
+                                      title="مشمول في زر يوم اعتيادي"
+                                      aria-hidden="true"
+                                    />
+                                  )}
                                 <span className="cell-title-text">
                                   {action.title}
                                 </span>
@@ -5085,16 +5110,6 @@ export function WeekView({
                                     {tv.target_label}
                                   </span>
                                 )}
-                                {showNormalDayBadge &&
-                                  action.include_in_normal_day_preset && (
-                                    <span
-                                      className="normal-day-badge"
-                                      data-testid={`normal-day-badge-${action.id}`}
-                                      title="مشمول في زر يوم اعتيادي"
-                                    >
-                                      اعتيادي
-                                    </span>
-                                  )}
                               </button>
                             </Tooltip>
                           )}
@@ -5369,7 +5384,9 @@ export function WeekView({
                 .join(',')}`}
             >
               <table
-                className="ledger-table"
+                className={`ledger-table ${
+                  showNormalDayBadge ? 'show-normal-day-slot' : ''
+                }`}
                 role="grid"
                 aria-multiselectable="true"
                 aria-label="الجدول الأسبوعي"
@@ -6127,31 +6144,37 @@ export function WeekView({
                               onCancel={cancelInlineRename}
                             />
                           ) : (
-                            <span
-                              className="m-whoop-title text-sm font-medium"
-                              onDoubleClick={(e) => {
-                                e.stopPropagation();
-                                startInlineRename(
-                                  'action',
-                                  action.id,
-                                  action.title,
-                                  'mobile-cards',
-                                );
-                              }}
+                            <div
+                              className={`m-whoop-head-start ${
+                                showNormalDayBadge ? 'has-normal-day-slot' : ''
+                              }`}
                             >
-                              {action.title}
-                            </span>
+                              {showNormalDayBadge &&
+                                action.include_in_normal_day_preset && (
+                                  <span
+                                    className="normal-day-badge"
+                                    data-testid={`normal-day-badge-mobile-${action.id}`}
+                                    title="مشمول في زر يوم اعتيادي"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              <span
+                                className="m-whoop-title text-sm font-medium"
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  startInlineRename(
+                                    'action',
+                                    action.id,
+                                    action.title,
+                                    'mobile-cards',
+                                  );
+                                }}
+                              >
+                                {action.title}
+                              </span>
+                            </div>
                           )}
                           <div className="m-whoop-head-end">
-                            {showNormalDayBadge &&
-                              action.include_in_normal_day_preset && (
-                                <span
-                                  className="normal-day-badge"
-                                  title="مشمول في زر يوم اعتيادي"
-                                >
-                                  اعتيادي
-                                </span>
-                              )}
                             <span className="panel-meta nums">
                               {computeWeekRate(action)}
                             </span>
@@ -6186,6 +6209,7 @@ export function WeekView({
                                 getIsoDayOfWeek(d)
                               ] ?? '';
                             const cellKey = `wh:${action.id}:${d}`;
+                            const isTodayCardDay = d === todayIslamicDate;
 
                             return (
                               <Tooltip
@@ -6199,6 +6223,8 @@ export function WeekView({
                                   disabled={nonInteractive}
                                   aria-disabled={nonInteractive || undefined}
                                   className={`m-whoop-day ${
+                                    isTodayCardDay ? 'is-today' : ''
+                                  } ${
                                     longPress.pressingKey === cellKey
                                       ? 'is-pressing'
                                       : ''

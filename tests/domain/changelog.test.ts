@@ -10,21 +10,26 @@ import {
 } from '@/domain';
 
 describe('domain/changelog', () => {
-  it('defines APP_VERSION 2.1.0 and structured 2.1.0 + 2.0.0 releases', () => {
-    expect(APP_VERSION).toBe('2.1.0');
-    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(2);
+  it('defines APP_VERSION 2.1.1 and structured 2.1.1 + 2.1.0 + 2.0.0 releases', () => {
+    expect(APP_VERSION).toBe('2.1.1');
+    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(3);
 
     const latest = CHANGELOG_RELEASES[0];
-    expect(latest?.version).toBe('2.1.0');
-    expect(latest?.kind).toBe('minor');
-    expect(latest?.title).toBe(
+    expect(latest?.version).toBe('2.1.1');
+    expect(latest?.kind).toBe('patch');
+    expect(latest?.highlights.length).toBeGreaterThan(0);
+
+    const v210 = CHANGELOG_RELEASES.find((r) => r.version === '2.1.0');
+    expect(v210).toBeDefined();
+    expect(v210?.kind).toBe('minor');
+    expect(v210?.title).toBe(
       'الدخول بجوجل، إشعارات الجهاز المباشرة، وجرس التحديثات',
     );
-    expect(latest?.summary.split('\n')).toHaveLength(3);
-    expect(latest?.highlights).toHaveLength(4);
-    expect(latest?.sections.new.length).toBeGreaterThan(0);
-    expect(latest?.sections.improved.length).toBeGreaterThan(0);
-    expect(latest?.sections.fixed.length).toBeGreaterThan(0);
+    expect(v210?.summary.split('\n')).toHaveLength(3);
+    expect(v210?.highlights).toHaveLength(4);
+    expect(v210?.sections.new.length).toBeGreaterThan(0);
+    expect(v210?.sections.improved.length).toBeGreaterThan(0);
+    expect(v210?.sections.fixed.length).toBeGreaterThan(0);
 
     const baseline = CHANGELOG_RELEASES.find((r) => r.version === '2.0.0');
     expect(baseline).toBeDefined();
@@ -73,11 +78,22 @@ describe('domain/changelog', () => {
       }),
     ).toBe(false);
 
+    const minorRelease = CHANGELOG_RELEASES.find((r) => r.version === '2.1.0');
+
     expect(
       shouldShowWhatsNewModal({
         lastSeenVersion: null,
         onboardingCompleted: true,
         tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldShowWhatsNewModal({
+        lastSeenVersion: null,
+        onboardingCompleted: true,
+        tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
+        latestRelease: minorRelease,
       }),
     ).toBe(true);
 
@@ -86,6 +102,7 @@ describe('domain/changelog', () => {
         lastSeenVersion: '2.0.0',
         onboardingCompleted: true,
         tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
+        latestRelease: minorRelease,
       }),
     ).toBe(true);
 
@@ -94,6 +111,7 @@ describe('domain/changelog', () => {
         lastSeenVersion: '2.1.0',
         onboardingCompleted: true,
         tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
+        latestRelease: minorRelease,
       }),
     ).toBe(false);
 
@@ -102,6 +120,7 @@ describe('domain/changelog', () => {
         lastSeenVersion: '2.2.0',
         onboardingCompleted: true,
         tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
+        latestRelease: minorRelease,
       }),
     ).toBe(false);
 
@@ -129,7 +148,8 @@ describe('domain/changelog', () => {
     expect(hasUnreadChangelog(null)).toBe(true);
     expect(hasUnreadChangelog('')).toBe(true);
     expect(hasUnreadChangelog('2.0.0')).toBe(true);
-    expect(hasUnreadChangelog('2.1.0')).toBe(false);
+    expect(hasUnreadChangelog('2.1.0')).toBe(true);
+    expect(hasUnreadChangelog('2.1.1')).toBe(false);
     expect(hasUnreadChangelog('2.2.0')).toBe(false);
   });
 });

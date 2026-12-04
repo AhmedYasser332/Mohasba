@@ -129,7 +129,7 @@
   }
 
   html {
-    font-size: 16px;
+    font-size: calc(16px * var(--app-font-scale, 1));
     scrollbar-color: var(--border-strong) transparent;
     scrollbar-width: thin;
   }
@@ -1573,7 +1573,12 @@ table.ledger-table {
 
 .ledger-table thead th.col-day.is-today {
   color: var(--accent-live);
-  background: var(--accent-live-soft);
+  font-weight: 700;
+  background: color-mix(in srgb, var(--accent-live) 15%, var(--bg-subtle));
+  box-shadow:
+    inset 0 -2px 0 var(--accent-live),
+    inset 1px 0 0 color-mix(in srgb, var(--accent-live) 28%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--accent-live) 28%, transparent);
 }
 
 .ledger-table thead th.col-rate {
@@ -1644,6 +1649,13 @@ table.ledger-table {
   text-align: center;
 }
 
+.ledger-table tbody td.cell-status.is-today {
+  background: color-mix(in srgb, var(--accent-live) 5.5%, transparent);
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--accent-live) 20%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--accent-live) 20%, transparent);
+}
+
 .ledger-table td.cell-rate {
   text-align: center;
   font-weight: 600;
@@ -1655,7 +1667,9 @@ table.ledger-table {
 .m-cell {
   position: relative;
   width: 100%;
-  height: 28px;
+  min-height: 28px;
+  height: auto;
+  padding-block: 2px;
   border-radius: var(--r-cell);
   border: 1px solid transparent;
   background: transparent;
@@ -1803,10 +1817,6 @@ table.ledger-table {
   color: var(--accent-live);
 }
 
-.overview-split .ledger-table tbody tr.data-row {
-  height: 25px;
-}
-
 .overview-split .ledger-table tbody tr.period-end-row {
   border-block-end: 2px solid var(--border-strong);
 }
@@ -1838,7 +1848,9 @@ table.ledger-table {
 }
 
 .overview-split .m-cell {
-  height: 20px;
+  min-height: 20px;
+  height: auto;
+  padding-block: 1px;
   font-size: 0.6875rem;
 }
 
@@ -1901,16 +1913,29 @@ table.ledger-table {
   cursor: pointer;
 }
 
+.m-whoop-day.is-today {
+  background: color-mix(in srgb, var(--accent-live) 9%, transparent);
+  border-radius: var(--r-control);
+}
+
 .m-whoop-day-lbl {
   font-size: 0.68rem;
   color: var(--ink-secondary);
 }
 
+.m-whoop-day.is-today .m-whoop-day-lbl {
+  color: var(--accent-live);
+  font-weight: 700;
+}
+
 .m-whoop-box {
   position: relative;
   overflow: hidden;
-  width: 36px;
-  height: 36px;
+  width: 100%;
+  max-width: 44px;
+  min-height: 36px;
+  height: auto;
+  padding-inline: 2px;
   border-radius: var(--r-control);
   display: inline-flex;
   align-items: center;
