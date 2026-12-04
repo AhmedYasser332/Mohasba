@@ -50,10 +50,10 @@
   - Open-Source Personal Instance + Offline-First Installable PWA + 3 Lean Weakness Insights + Clean Slate on launch.
   - **Action Target Evolution (`تطوير الهدف`):** Actions keep one stable identity while supporting evolving targets/levels (e.g. `10 صفحات` → `20 صفحة`), preserving historical logs under their original target and highlighting progression in Analytics.
   - **Future `v1.1+` AI Analyst Integration:** Scoped REST API endpoints + Scoped API Key + Thin Agent Skill (explicitly replacing MCP to avoid token burn) so external agents (Antigravity / Claude Code / Codex) can run scheduled nightly analyses and write structured reports to DB.
-  - Launch hosting: **Primary: Oracle Always-Free / Linux VPS Docker (`127.0.0.1:3000` + Cloudflare Tunnel + `crontab`)** · **Supported OSS Target: Cloudflare Workers (`@opennextjs/cloudflare` + Direct Native `scheduled()` Cron)** — zero Vercel.
+  - Launch hosting (updated `2026-12-04`): **Single Official Server Target — Oracle Always-Free / Linux VPS Docker (`node:22-alpine`, `output: 'standalone'`, `127.0.0.1:3000` + Caddy / Cloudflare Tunnel + `crontab`)** — Cloudflare Workers (`workerd`) retired as a server target to eliminate edge-runtime friction (`web-push`, OAuth, CPU limits); zero Vercel.
   - Language: Arabic UI + Generic Islamic Starter Pack + i18n-ready dictionary.
 - **Rejected scope (`[REJECTED]`):**
-  - Google Sheets / Apps Script; `ورقة الأوقات` & `ورقة الذنوب`; Hosted Multi-Tenant SaaS; Supabase Auth / RBAC / multi-user accounts; Vercel hosting; Super-app bloat; Naive binary streaks; Heavy MCP server.
+  - Google Sheets / Apps Script; `ورقة الأوقات` & `ورقة الذنوب`; Hosted Multi-Tenant SaaS; Supabase Auth / Clerk / RBAC; Vercel hosting & Cloudflare Workers (`workerd`) server target; Super-app bloat; Naive binary streaks; Heavy MCP server.
 
 ## Implementation and verification
 - **Current milestone/slice/task:** **Stage 9 CLOSED & LIVE IN PRODUCTION (2026-11-28)** — Active phase: **Stage 10 (Operation, Feedback & Evolution)**.
@@ -117,7 +117,7 @@
     - Built the 9-step **Live Spotlight Onboarding Tutorial** (`src/client/components/onboarding-tutorial.tsx`, `src/app/ux-tutorial.css`) with SVG cutout, Desktop collision-aware card & Mobile bottom/top sheet (`360px` safe-area), focus trap, shortcut isolation, `replace` history navigation, DB `tutorial_completed_at` persistence (auto-triggers once for existing & new accounts), and unobtrusive replay triggers in Settings (`التفضيلات والعرض`) and `?` Shortcuts Help.
     - Hardened via **2 strictly sequential `gemini-4-neon-high` review passes** (Pass 1 + Pass 2 fixed 18 real schema/race/UI defects; `claude-opus-5-5-high` pass paused on `429 RESOURCE_EXHAUSTED` pending user direction) + `tsc`, `eslint`, unit (`24` files, `135/135`), and production `next build`.
 - **Non-blocking post-launch hardening notes (tracked in [docs/07-roadmap.md](file:///d:/Ahmed/Projects/mohasba/docs/07-roadmap.md) Phase 1 `v2.1`):**
-  - Multi-user auth hardening (legacy `APP_PASSCODE` retired in `0006_multi_user_accounts.sql`): add hashed one-time Recovery Codes, Sign-Out All Devices (`session_version` bump), minimal owner invite/reset tools, and optional exponential lockout backoff.
+  - Multi-user auth upgrade (`v2.1`, legacy `APP_PASSCODE` retired in `0006_multi_user_accounts.sql`): add optional Sign in with Google (OAuth 2.0 + invite gate), Sign-Out All Devices (`session_version` bump), richer Owner Panel (`OWNER_USERNAME`, dynamic DB invite codes, owner-assisted temporary password reset & account controls with zero access to friends' deeds/logs), and standard Node `web-push` notifications.
   - Add `workspace_epoch` in `app_settings` to block stale offline mutations from another device replaying after a Workspace Reset or JSON Import (operationally, sign out other devices before resetting until `v2.1` ships).
   - Avoid running JSON Backup Import while another device is actively syncing.
 

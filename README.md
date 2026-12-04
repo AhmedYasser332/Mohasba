@@ -18,8 +18,8 @@ An **open-source, self-hostable, offline-first PWA** for daily Islamic accountab
 ## Architecture & Portability
 
 - **Stack:** Next.js App Router (TypeScript strict, `output: 'standalone'`), Tailwind CSS v4, pure TypeScript `src/domain/*`, Supabase PostgreSQL 15+/17 (HTTP `@supabase/supabase-js` only, 11 tables + 8 logic-free persistence/security RPCs).
-- **Primary Self-Hosting Target:** Any Linux / Oracle Always-Free VPS running **Docker (`127.0.0.1:3000`) + Cloudflare Tunnel (`cloudflared`)** with zero open inbound ports (`80`/`443`).
-- **Web-Standard Portable Codebase:** `src/domain/*` has zero runtime dependencies, `src/server/*` uses Web Crypto (`crypto.subtle`), standard Web `Request`, HTTP Supabase, and zero `next/headers` or `import 'server-only'` — keeping it portable across Node 22 Docker and standard Web runtimes *(note: MVP launch verification targets Docker + Node 22; Cloudflare Workers Free CPU benchmarking is not claimed as part of MVP)*.
+- **Primary Self-Hosting Target:** Any Linux / Oracle Always-Free VPS running **Docker (`node:22-alpine`, `127.0.0.1:3000`) + Caddy / Cloudflare Tunnel** with zero open inbound ports (`80`/`443`).
+- **Clean Layered Codebase:** `src/domain/*` is 100% pure TypeScript with zero runtime dependencies (reusable across Web, Desktop, and Android), while `src/server/*` targets standard Node.js Docker (`output: 'standalone'`) with HTTP Supabase — zero Vercel or serverless edge-runtime lock-in.
 
 ---
 

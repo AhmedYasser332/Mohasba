@@ -23,9 +23,9 @@ Always read the authoritative specifications in `docs/` before making architectu
 
 - Never cross a phase Gate or write premature artifacts (e.g., SQL DDL before Gate 4, production code before Gate 6) without explicit user authorization.
 - Keep architecture **moderate and right-sized** for a self-hosted personal / invite-only friend-group open-source app:
-  - **Lightweight Multi-User Accounts (`0006_multi_user_accounts.sql`):** Simple `users` table (`username + PBKDF2-SHA256 password_hash + session_version`) + `INVITE_CODE` registration gate + `user_id` composite-FK tenant isolation + server-only `SESSION_SECRET` `v2` cookies. **NO** Supabase Auth, OAuth/email flows, RBAC, or billing/SaaS bloat.
+  - **Lightweight Multi-User Accounts (`0006_multi_user_accounts.sql` + `v2.1`):** Simple `users` table (`username + PBKDF2-SHA256 password_hash + session_version`), optional **Sign in with Google** (OAuth 2.0 gated by invite code for new signups, zero external Auth SaaS), DB-backed dynamic invite codes + Owner Panel (`OWNER_USERNAME`), `user_id` composite-FK tenant isolation, and server-only `SESSION_SECRET` `v2` cookies. **NO** Supabase Auth, Clerk, RBAC, or billing/SaaS bloat.
   - **NO** Redis, Kafka, microservices, or third-party sync SaaS.
-  - **NO** Vercel hosting — Primary Launch Target is **Oracle / Linux VPS Docker (`output: 'standalone'`) + Cloudflare Tunnel / Caddy**, with **Cloudflare Workers (`@opennextjs/cloudflare`)** as the supported Open-Source serverless target.
+  - **NO** Vercel or Cloudflare Workers (`workerd`) server targets — Single Official Self-Hosting Target is **Oracle / Linux VPS Docker (`output: 'standalone'`, Node 20/22) + Caddy / Cloudflare Tunnel**.
 
 ---
 
@@ -34,10 +34,9 @@ Always read the authoritative specifications in `docs/` before making architectu
 - **One-Way Dependency Boundaries:**
   - `src/domain/*` MUST stay 100% pure TypeScript (zero imports from `react`, `next/*`, `@supabase/*`, DOM, or Node-only APIs).
   - `src/client/*` MUST NEVER import `src/server/*`.
-  - Keep cron-shared `src/server/*` modules free of `import 'server-only'` so Cloudflare `wrangler` bundling (`scheduled()`) never breaks.
 - **Server-Only Database Access:** Browser never talks directly to Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys; Postgres RLS stays default-deny; `commit_sync_batch` RPC explicitly revokes `EXECUTE` from `PUBLIC`, `anon`, and `authenticated`.
-- **Web Standards Portability:** Use Web Crypto (`crypto.subtle`) and HTTP `@supabase/supabase-js` so identical code runs on both Node 20 Docker (VPS) and Cloudflare Workers (`workerd`).
-- **UI & Accessibility:** Enforce `docs/02b-anti-ai-slop-guide.md`, `docs/02-ux-design-system.md` §6, Dual Desktop (`1440px`) + Mobile (`390px`) parity, and **zero music / melodic audio**.
+- **Server Runtime Standard (Docker / Node.js):** `src/server/*` targets standard **Node.js 20/22 Docker** (so battle-tested Node packages such as `web-push` are allowed), while `src/domain/*` stays 100% pure TypeScript with zero Node/DOM dependencies so Web, Desktop (`Tauri`), and Android (`Capacitor`) share it cleanly.
+- **UI & Accessibility:** Enforce `docs/02b-anti-ai-slop-guide.md`, `docs/02-ux-design-system.md` §6, Dual Desktop (`1440px`) + Mobile (`360px`) parity, and **zero music / melodic audio**.
 
 ---
 
