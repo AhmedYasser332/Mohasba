@@ -16,6 +16,26 @@ export interface AuthenticatedUser {
   id: string;
   username: string;
   sessionVersion: number;
+  displayName: string | null;
+  isOwner: boolean;
+  hasPassword: boolean;
+  googleLinked: boolean;
+  googleEmail: string | null;
+}
+
+export function requireOwner(
+  user: AuthenticatedUser,
+  requestId: string,
+): Response | null {
+  if (!user.isOwner) {
+    return jsonError({
+      status: 403,
+      code: 'OWNER_REQUIRED',
+      message: 'Owner access required.',
+      requestId,
+    });
+  }
+  return null;
 }
 
 export interface RateLimitPolicy {
@@ -48,6 +68,21 @@ export const RATE_LIMIT_POLICIES = {
   pwChangeUser: {
     maxAttempts: 5,
     lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
+  resetIp: {
+    maxAttempts: 10,
+    lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
+  resetUser: {
+    maxAttempts: 5,
+    lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
+  pushTestUser: {
+    maxAttempts: 5,
+    lockMs: 15 * 60_000,
     windowMs: 15 * 60_000,
   },
 } as const satisfies Record<string, RateLimitPolicy>;
@@ -106,7 +141,7 @@ export async function constantTimeStringEqual(
   return diff === 0;
 }
 
-function getEffectiveSessionSecret(config: RuntimeConfig): string {
+export function getEffectiveSessionSecret(config: RuntimeConfig): string {
   if (config.sessionSecret && config.sessionSecret.length > 0) {
     return config.sessionSecret;
   }
@@ -223,7 +258,7 @@ export function parseCookieHeader(
   return null;
 }
 
-function isHttpsContext(req: Request, config: RuntimeConfig): boolean {
+export function isHttpsContext(req: Request, config: RuntimeConfig): boolean {
   if (req.headers.get('x-forwarded-proto')?.toLowerCase() === 'https') {
     return true;
   }
@@ -557,12 +592,18 @@ export async function guardAppRequest(
       username?: unknown;
       session_version?: unknown;
       is_active?: unknown;
+      display_name?: unknown;
+      google_sub?: unknown;
+      google_email?: unknown;
+      password_hash?: unknown;
     } | null = null;
     let dbError: { message?: string } | null = null;
     try {
       const result = await supabase
         .from('users')
-        .select('id, username, session_version, is_active')
+        .select(
+          'id, username, session_version, is_active, display_name, google_sub, google_email, password_hash',
+        )
         .eq('id', parsed.userId)
         .maybeSingle();
       data = result.data;
@@ -601,10 +642,32 @@ export async function guardAppRequest(
       };
     }
 
+    const username = String(data.username);
+    const displayName =
+      typeof data.display_name === 'string' && data.display_name.trim().length > 0
+        ? data.display_name.trim()
+        : null;
+    const googleSub =
+      typeof data.google_sub === 'string' && data.google_sub.trim().length > 0
+        ? data.google_sub.trim()
+        : null;
+    const googleEmail =
+      typeof data.google_email === 'string' && data.google_email.trim().length > 0
+        ? data.google_email.trim()
+        : null;
+    const passwordHash = String(data.password_hash ?? '');
+
     authenticatedUser = {
       id: String(data.id),
-      username: String(data.username),
+      username,
       sessionVersion: Number(data.session_version),
+      displayName,
+      isOwner: Boolean(
+        config.ownerUsername && username.toLowerCase() === config.ownerUsername,
+      ),
+      hasPassword: passwordHash.startsWith('pbkdf2_sha256$'),
+      googleLinked: Boolean(googleSub),
+      googleEmail,
     };
   }
 

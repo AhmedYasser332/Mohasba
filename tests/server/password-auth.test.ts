@@ -7,9 +7,13 @@ import {
 } from '@/server/access/password';
 import {
   createSessionToken,
+  guardAppRequest,
   isSetupIncomplete,
+  requireOwner,
   verifySessionToken,
+  type AuthenticatedUser,
 } from '@/server/access/guard';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { RuntimeConfig } from '@/server/config';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -22,6 +26,12 @@ function makeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
     sessionSecret: 'session-secret-min-32-chars-00000001',
     inviteCode: 'invite-test-code',
     appUrl: 'http://127.0.0.1:3000',
+    ownerUsername: null,
+    googleClientId: null,
+    googleClientSecret: null,
+    vapidPublicKey: null,
+    vapidPrivateKey: null,
+    vapidSubject: null,
     nodeEnv: 'test',
     isProduction: false,
     ...overrides,
@@ -122,5 +132,65 @@ describe('v2 HMAC session tokens & setup readiness', () => {
     expect(
       isSetupIncomplete(makeConfig({ isProduction: false, sessionSecret: null })),
     ).toBe(false);
+  });
+
+  it('populates enriched AuthenticatedUser in guardAppRequest and enforces requireOwner', async () => {
+    const config = makeConfig({ ownerUsername: 'ahmed' });
+    const token = await createSessionToken(config, {
+      id: USER_ID,
+      sessionVersion: 2,
+    });
+    const req = new Request('http://127.0.0.1:3000/api/bootstrap', {
+      headers: { cookie: `mohasba_session=${encodeURIComponent(token)}` },
+    });
+
+    const mockSupabase = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: {
+                id: USER_ID,
+                username: 'ahmed',
+                session_version: 2,
+                is_active: true,
+                display_name: 'أحمد',
+                google_sub: 'google-sub-123',
+                google_email: 'ahmed@example.com',
+                password_hash: '!GOOGLE_ONLY!',
+              },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    } as unknown as SupabaseClient;
+
+    const guard = await guardAppRequest(req, config, mockSupabase, 'req-1');
+    expect(guard.ok).toBe(true);
+    if (!guard.ok || !guard.user) {
+      throw new Error('Expected authenticated user');
+    }
+    expect(guard.user).toEqual<AuthenticatedUser>({
+      id: USER_ID,
+      username: 'ahmed',
+      sessionVersion: 2,
+      displayName: 'أحمد',
+      isOwner: true,
+      hasPassword: false,
+      googleLinked: true,
+      googleEmail: 'ahmed@example.com',
+    });
+
+    expect(requireOwner(guard.user, 'req-1')).toBeNull();
+
+    const nonOwnerRes = requireOwner(
+      { ...guard.user, username: 'other', isOwner: false },
+      'req-2',
+    );
+    expect(nonOwnerRes).not.toBeNull();
+    expect(nonOwnerRes?.status).toBe(403);
+    const body = (await nonOwnerRes?.json()) as { error: { code: string } };
+    expect(body.error.code).toBe('OWNER_REQUIRED');
   });
 });

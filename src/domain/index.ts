@@ -1,5 +1,7 @@
 export * from './types';
 export * from './auth-rules';
+export * from './badge';
+export * from './changelog';
 export * from './uuid-scope';
 export * from './shortcuts';
 export * from './daily-wrapup';

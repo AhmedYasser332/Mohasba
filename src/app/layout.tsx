@@ -4,6 +4,7 @@ import './globals.css';
 import './ux-tooltips.css';
 import './ux-actions-dialogs.css';
 import './ux-tutorial.css';
+import './ux-v21.css';
 
 const readexPro = Readex_Pro({
   subsets: ['arabic', 'latin'],

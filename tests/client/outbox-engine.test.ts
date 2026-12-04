@@ -53,6 +53,10 @@ function makeSettings(): AppSettings {
     default_week_mode: 'standard',
     enter_key_mode: 'editor',
     keyboard_shortcuts: {},
+    workspace_epoch: 1,
+    web_push_enabled: true,
+    app_badge_mode: 'current_period',
+    last_seen_changelog_version: null,
   };
 }
 

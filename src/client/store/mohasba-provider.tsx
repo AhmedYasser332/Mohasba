@@ -10,8 +10,10 @@ import React, {
   useState,
 } from 'react';
 import {
+  APP_VERSION,
   addDaysIso,
   applyDisabledDaysScheduleUpdate,
+  computeAppBadgeCount,
   detectNewlyCompletedMilestone,
   diffDaysIso,
   get48hCatchUpItems,
@@ -25,14 +27,17 @@ import {
   planMosqueDone,
   planNormalDay,
   planPeriodDone,
+  resolveActionEffectiveBoundPeriodId,
   resolveActiveWindow,
   resolveCellAvailability,
   resolveIslamicDate,
   scoreLoggedCell,
   type Action,
   type ActiveWindowResolution,
+  type AnnouncementItem,
   type AppSettings,
   type AuthUser,
+  type BellNotificationItem,
   type CatchUpItem,
   type DailyLog,
   type NtfySource,
@@ -53,6 +58,7 @@ import {
   computeBackoffMs,
   computeSyncBadgeState,
   OutboxEngine,
+  setLocalWorkspaceEpoch,
   SYNC_BROADCAST_CHANNEL,
   type BootstrapPayload,
   type CellMutationInput,
@@ -70,6 +76,7 @@ import {
   recordDebugEvent,
 } from '../observability/debug-log';
 import { emitCompletionCelebration } from '../utils/celebration';
+import { detectFriendlyDeviceLabel } from '../utils/device-label';
 import { formatArabicDateFull } from '../components/cell-display';
 
 const DEFAULT_PROVIDER_HOLD_MS = 0;
@@ -137,6 +144,24 @@ export interface MohasbaContextValue {
   hydrated: boolean;
   authStatus: AuthStatus;
   currentUser: AuthUser | null;
+  appVersion: string;
+  webPushConfigured: boolean;
+  epochMismatch: { serverWorkspaceEpoch: number } | null;
+  resolveEpochMismatch: (
+    exportFirst: boolean,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  bellNotifications: BellNotificationItem[];
+  bellAnnouncements: AnnouncementItem[];
+  bellUnreadCount: number;
+  bellLoading: boolean;
+  refreshBell: () => Promise<void>;
+  markBellRead: (payload: {
+    notification_ids?: string[];
+    announcement_ids?: string[];
+    dismiss_announcement_ids?: string[];
+    mark_all_read?: boolean;
+  }) => Promise<void>;
+  markChangelogSeen: (version?: string) => Promise<void>;
   isOnline: boolean;
   isSyncing: boolean;
   ntfyConfigured: boolean;
@@ -209,9 +234,26 @@ export interface MohasbaContextValue {
     username: string,
     password: string,
     inviteCode: string,
+    displayName?: string | null,
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  completeGoogleSignup: (payload: {
+    username: string;
+    display_name?: string | null;
+    invite_code?: string;
+  }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  resetPasswordWithToken: (payload: {
+    username: string;
+    token: string;
+    new_password: string;
+  }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  updateProfile: (
+    displayName: string | null,
+  ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  signOutAllDevices: () => Promise<CrudResponse<{ ok: true }>>;
+  startGoogleLink: () => Promise<CrudResponse<{ authorize_url: string }>>;
+  unlinkGoogle: () => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   changePassword: (
-    currentPassword: string,
+    currentPassword: string | null | undefined,
     newPassword: string,
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   initOnboarding: (
@@ -271,7 +313,10 @@ export interface MohasbaContextValue {
     input: Record<string, unknown>,
     options?: { optimistic?: boolean },
   ) => Promise<CrudResponse>;
-  importBackupChunk: (payload: Record<string, unknown>) => Promise<CrudResponse>;
+  importBackupChunk: (
+    payload: Record<string, unknown>,
+    options?: { bumpWorkspaceEpoch?: boolean },
+  ) => Promise<CrudResponse>;
   signOut: () => Promise<{ ok: boolean; errorMessage?: string }>;
   applySwUpdate: () => void;
 }
@@ -334,6 +379,118 @@ function parseRetryAfterHeader(res: Response): number | undefined {
   return Number.isFinite(sec) && sec > 0 ? Math.ceil(sec) : undefined;
 }
 
+type BadgeNavigator = Navigator & {
+  setAppBadge?: (contents?: number) => Promise<void>;
+  clearAppBadge?: () => Promise<void>;
+};
+
+function clearBrowserAppBadge(): void {
+  if (typeof navigator === 'undefined') return;
+  const nav = navigator as BadgeNavigator;
+  if (typeof nav.clearAppBadge === 'function') {
+    void nav.clearAppBadge().catch(() => {});
+  }
+}
+
+async function getCurrentBrowserPushSubscription(): Promise<PushSubscription | null> {
+  if (
+    typeof window === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator)
+  ) {
+    return null;
+  }
+  try {
+    const reg =
+      (await navigator.serviceWorker.getRegistration('/')) ??
+      (await navigator.serviceWorker.getRegistration());
+    if (!reg || !('pushManager' in reg) || !reg.pushManager) {
+      return null;
+    }
+    return await reg.pushManager.getSubscription();
+  } catch {
+    return null;
+  }
+}
+
+async function getCurrentBrowserPushEndpoint(): Promise<string | null> {
+  const sub = await getCurrentBrowserPushSubscription();
+  const endpoint = sub?.endpoint?.trim();
+  return endpoint && endpoint.length > 0 ? endpoint : null;
+}
+
+async function syncBrowserPushSubscriptionHygiene(params: {
+  webPushConfigured: boolean;
+  webPushEnabled: boolean;
+}): Promise<void> {
+  const sub = await getCurrentBrowserPushSubscription();
+  if (!sub) return;
+
+  if (!params.webPushEnabled) {
+    const endpoint =
+      sub.endpoint ||
+      (typeof sub.toJSON === 'function' ? sub.toJSON().endpoint : undefined);
+    if (endpoint) {
+      await fetch('/api/push/unsubscribe', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
+        body: JSON.stringify({ endpoint }),
+      }).catch(() => {});
+    }
+    await sub.unsubscribe().catch(() => {});
+    return;
+  }
+
+  if (!params.webPushConfigured) {
+    return;
+  }
+
+  const json = typeof sub.toJSON === 'function' ? sub.toJSON() : {};
+  const endpoint = sub.endpoint || json.endpoint;
+  const p256dh = json.keys?.p256dh;
+  const auth = json.keys?.auth;
+  if (!endpoint || !p256dh || !auth) {
+    return;
+  }
+
+  await fetch('/api/push/subscribe', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'fetch',
+    },
+    body: JSON.stringify({
+      endpoint,
+      keys: { p256dh, auth },
+      device_label: detectFriendlyDeviceLabel(),
+    }),
+  }).catch(() => {});
+}
+
+function triggerJsonDownloadFromProvider(filename: string, data: unknown): void {
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return;
+  }
+  const blob = new Blob([JSON.stringify(data, null, 2)], {
+    type: 'application/json',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export function MohasbaProvider({
   children,
   dbName,
@@ -346,6 +503,19 @@ export function MohasbaProvider({
   const [hydrated, setHydrated] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus>('checking');
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [appVersion, setAppVersion] = useState<string>(APP_VERSION);
+  const [webPushConfigured, setWebPushConfigured] = useState(false);
+  const [epochMismatch, setEpochMismatch] = useState<{
+    serverWorkspaceEpoch: number;
+  } | null>(null);
+  const [bellNotifications, setBellNotifications] = useState<
+    BellNotificationItem[]
+  >([]);
+  const [bellAnnouncements, setBellAnnouncements] = useState<
+    AnnouncementItem[]
+  >([]);
+  const [bellUnreadCount, setBellUnreadCount] = useState(0);
+  const [bellLoading, setBellLoading] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   const [ntfyConfigured, setNtfyConfigured] = useState(false);
@@ -405,6 +575,8 @@ export function MohasbaProvider({
   const authStatusRef = useRef<AuthStatus>(authStatus);
   const flushInFlightRef = useRef(false);
   const reflushRequestedRef = useRef(false);
+  const flushPausedRef = useRef(0);
+  const deferredFlushWhilePausedRef = useRef(false);
   const lastBootstrapPullAtRef = useRef<number>(0);
   const lastUndoTargetRef = useRef<LastUndoMemoryEntry | null>(null);
   const flushOutboxRef = useRef<() => Promise<FlushResult>>(async () => ({
@@ -414,10 +586,12 @@ export function MohasbaProvider({
     attentionCount: 0,
     remainingActiveCount: 0,
   }));
+  const refreshBellRef = useRef<() => Promise<void>>(async () => {});
   const refreshBootstrapRef = useRef<
     (options?: {
       full?: boolean;
       flushAfter?: boolean;
+      forceReplaceEpoch?: boolean;
       _isWakeRetry?: boolean;
     }) => Promise<boolean>
   >(async () => false);
@@ -447,6 +621,12 @@ export function MohasbaProvider({
       setLastSyncedAt(state.lastSyncedAt);
       setConsecutiveFailures(state.consecutiveFailures);
       setHasAuthError(state.hasAuthError);
+      const localEpoch = state.workspaceEpoch;
+      if (state.outbox.length === 0 && localEpoch !== null) {
+        setEpochMismatch((prev) =>
+          prev && localEpoch >= prev.serverWorkspaceEpoch ? null : prev,
+        );
+      }
       setHydrated(true);
       return state;
     },
@@ -456,6 +636,13 @@ export function MohasbaProvider({
   const resetClientSessionState = useCallback(() => {
     if (!mountedRef.current) return;
     setCurrentUser(null);
+    setAppVersion(APP_VERSION);
+    setWebPushConfigured(false);
+    setEpochMismatch(null);
+    setBellNotifications([]);
+    setBellAnnouncements([]);
+    setBellUnreadCount(0);
+    setBellLoading(false);
     setSettings(null);
     setPeriods([]);
     setActions([]);
@@ -475,6 +662,18 @@ export function MohasbaProvider({
   }, [resetOptimisticSchemaQueueState]);
 
   const flushOutbox = useCallback(async (): Promise<FlushResult> => {
+    if (flushPausedRef.current > 0) {
+      deferredFlushWhilePausedRef.current = true;
+      return {
+        ok: true,
+        reason: 'locked',
+        flushedCount: 0,
+        appliedCount: 0,
+        attentionCount: 0,
+        remainingActiveCount: 0,
+      };
+    }
+
     if (flushInFlightRef.current) {
       reflushRequestedRef.current = true;
       return {
@@ -502,19 +701,39 @@ export function MohasbaProvider({
         await schemaQueueRef.current;
       }
       do {
+        if (flushPausedRef.current > 0) {
+          deferredFlushWhilePausedRef.current = true;
+          break;
+        }
         reflushRequestedRef.current = false;
+        const flushEpoch = sessionEpochRef.current;
         const res = await engine.flushOutbox({
           releaseAllHolds: false,
           ifAvailableLock: true,
         });
         lastResult = res;
+        if (flushEpoch !== sessionEpochRef.current) {
+          break;
+        }
         await syncStateFromIdb();
+        if (flushEpoch !== sessionEpochRef.current) {
+          break;
+        }
 
         if (res.reason === 'auth_required') {
+          setEpochMismatch(null);
           setAuthStatus('locked');
           break;
         }
         if (res.reason === 'user_mismatch') {
+          break;
+        }
+        if (res.reason === 'workspace_epoch_mismatch') {
+          if (mountedRef.current) {
+            setEpochMismatch({
+              serverWorkspaceEpoch: res.serverWorkspaceEpoch ?? 1,
+            });
+          }
           break;
         }
         if (res.reason === 'offline') {
@@ -588,6 +807,7 @@ export function MohasbaProvider({
       options: {
         full?: boolean;
         flushAfter?: boolean;
+        forceReplaceEpoch?: boolean;
         _isWakeRetry?: boolean;
       } = {},
     ): Promise<boolean> => {
@@ -662,6 +882,7 @@ export function MohasbaProvider({
               ...timing,
               reqId,
             });
+            setEpochMismatch(null);
             setAuthStatus('locked');
             await syncStateFromIdb();
             return false;
@@ -740,6 +961,7 @@ export function MohasbaProvider({
               if (fullRes.status === 401) {
                 await fullRes.body?.cancel().catch(() => {});
                 await engine.markAuthRequired('AUTH_REQUIRED');
+                setEpochMismatch(null);
                 setAuthStatus('locked');
                 return false;
               }
@@ -755,11 +977,67 @@ export function MohasbaProvider({
             }
           }
 
+          if (
+            !isDifferentUser &&
+            !hasLegacyUnattributedCache &&
+            effectiveIsDelta &&
+            state.workspaceEpoch !== null &&
+            effectivePayload.settings.workspace_epoch !== state.workspaceEpoch &&
+            state.outbox.length === 0
+          ) {
+            const fullRes = await fetch('/api/bootstrap', {
+              method: 'GET',
+              credentials: 'same-origin',
+              cache: 'no-store',
+              signal: controller.signal,
+            });
+            if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
+              return false;
+            }
+            if (fullRes.status === 401) {
+              await fullRes.body?.cancel().catch(() => {});
+              await engine.markAuthRequired('AUTH_REQUIRED');
+              setEpochMismatch(null);
+              setAuthStatus('locked');
+              return false;
+            }
+            if (!fullRes.ok) {
+              await fullRes.body?.cancel().catch(() => {});
+              return false;
+            }
+            effectivePayload = (await fullRes.json()) as BootstrapPayload;
+            effectiveIsDelta = false;
+            if (epoch !== sessionEpochRef.current || controller.signal.aborted) {
+              return false;
+            }
+          }
+
           const idbStart = performance.now();
-          await engine.mergeBootstrapIntoIdb(effectivePayload, {
+          const mergeRes = await engine.mergeBootstrapIntoIdb(effectivePayload, {
             isDelta: effectiveIsDelta,
+            forceReplaceEpoch: options.forceReplaceEpoch,
           });
           const idbMs = performance.now() - idbStart;
+          if (!mergeRes.applied) {
+            if (mergeRes.reason === 'workspace_epoch_mismatch') {
+              if (mountedRef.current) {
+                setCurrentUser(effectivePayload.user);
+                setAppVersion(effectivePayload.app_version ?? APP_VERSION);
+                setWebPushConfigured(
+                  Boolean(effectivePayload.web_push_configured),
+                );
+                setAuthStatus('unlocked');
+                setEpochMismatch({
+                  serverWorkspaceEpoch:
+                    mergeRes.serverWorkspaceEpoch ??
+                    effectivePayload.settings.workspace_epoch ??
+                    1,
+                });
+              }
+              await syncStateFromIdb({ allowDuringPostSync: true });
+            }
+            return false;
+          }
           recordDebugEvent({
             level: netMs > 1800 ? 'warn' : 'info',
             kind: 'api',
@@ -776,6 +1054,9 @@ export function MohasbaProvider({
           }
           if (mountedRef.current) {
             setCurrentUser(effectivePayload.user);
+            setAppVersion(effectivePayload.app_version ?? APP_VERSION);
+            setWebPushConfigured(Boolean(effectivePayload.web_push_configured));
+            setEpochMismatch(null);
             setNtfyConfigured(Boolean(effectivePayload.ntfy_configured));
             setNtfySource(
               effectivePayload.ntfy_source ??
@@ -788,6 +1069,11 @@ export function MohasbaProvider({
           }
           lastBootstrapPullAtRef.current = Date.now();
           await syncStateFromIdb({ allowDuringPostSync: true });
+          void syncBrowserPushSubscriptionHygiene({
+            webPushConfigured: Boolean(effectivePayload.web_push_configured),
+            webPushEnabled: effectivePayload.settings.web_push_enabled ?? true,
+          });
+          void refreshBellRef.current();
           if (options.flushAfter) {
             void flushOutboxRef.current();
           }
@@ -897,6 +1183,7 @@ export function MohasbaProvider({
           }
         }
         if (mountedRef.current) {
+          setEpochMismatch(null);
           setAuthStatus('locked');
         }
         return;
@@ -945,6 +1232,7 @@ export function MohasbaProvider({
             // keep pendingLogout
           }
           if (mountedRef.current) {
+            setEpochMismatch(null);
             setAuthStatus('locked');
           }
           return;
@@ -1466,9 +1754,14 @@ export function MohasbaProvider({
     lastUndoTargetRef.current = null;
     setActiveUndoToast(null);
     if (res.reason === 'auth_required') {
+      setEpochMismatch(null);
       setAuthStatus('locked');
     } else if (res.reason === 'user_mismatch') {
       void refreshBootstrap({ full: true });
+    } else if (res.reason === 'workspace_epoch_mismatch' && mountedRef.current) {
+      setEpochMismatch({
+        serverWorkspaceEpoch: res.serverWorkspaceEpoch ?? 1,
+      });
     }
     return res;
   }, [engine, refreshBootstrap, syncStateFromIdb]);
@@ -1478,7 +1771,11 @@ export function MohasbaProvider({
       url: string,
       method: 'POST' | 'PATCH' | 'DELETE',
       body?: Record<string, unknown>,
-      options: { skipDrain?: boolean; skipRefresh?: boolean } = {},
+      options: {
+        skipDrain?: boolean;
+        skipRefresh?: boolean;
+        onSuccessBeforeRefresh?: (data: T) => Promise<void>;
+      } = {},
     ): Promise<CrudResponse<T>> => {
       if (schemaPendingCountRef.current > 0) {
         await schemaQueueRef.current;
@@ -1493,7 +1790,9 @@ export function MohasbaProvider({
                 ? 'AUTH_REQUIRED'
                 : drainResult.reason === 'user_mismatch'
                   ? 'USER_MISMATCH'
-                  : 'DRAIN_BLOCKED',
+                  : drainResult.reason === 'workspace_epoch_mismatch'
+                    ? 'WORKSPACE_EPOCH_MISMATCH'
+                    : 'DRAIN_BLOCKED',
             errorMessage:
               drainResult.reason === 'offline'
                 ? 'Offline: connect to internet before editing settings or targets.'
@@ -1501,7 +1800,9 @@ export function MohasbaProvider({
                   ? 'Sign in required to sync pending edits.'
                   : drainResult.reason === 'user_mismatch'
                     ? 'Active session switched to another account. Reloading...'
-                    : 'Pending edits could not finish syncing yet.',
+                    : drainResult.reason === 'workspace_epoch_mismatch'
+                      ? 'تم تحديث الجدول أو تصفيره من جهاز آخر — يرجى حل تعارض المزامنة أولاً.'
+                      : 'Pending edits could not finish syncing yet.',
             drainResult,
           };
         }
@@ -1527,6 +1828,7 @@ export function MohasbaProvider({
 
         if (res.status === 401) {
           await engine.markAuthRequired('AUTH_REQUIRED');
+          setEpochMismatch(null);
           setAuthStatus('locked');
           const err = await parseApiError(res);
           recordDebugEvent({
@@ -1577,6 +1879,9 @@ export function MohasbaProvider({
           ...timing,
           reqId,
         });
+        if (options.onSuccessBeforeRefresh) {
+          await options.onSuccessBeforeRefresh(data);
+        }
         if (!options.skipRefresh) {
           await refreshBootstrap({ full: true });
         }
@@ -1656,6 +1961,7 @@ export function MohasbaProvider({
 
         if (mountedRef.current) {
           setCurrentUser(data.user);
+          setEpochMismatch(null);
           setAuthStatus('unlocked');
         }
         await refreshBootstrap({ full: true });
@@ -1683,16 +1989,25 @@ export function MohasbaProvider({
       username: string,
       password: string,
       inviteCode: string,
+      displayName?: string | null,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
+        const trimmedDisplayName =
+          typeof displayName === 'string' && displayName.trim().length > 0
+            ? displayName.trim()
+            : null;
         const res = await fetch('/api/auth/register', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
           credentials: 'same-origin',
           body: JSON.stringify({
             username,
             password,
             invite_code: inviteCode,
+            ...(trimmedDisplayName ? { display_name: trimmedDisplayName } : {}),
           }),
         });
         if (!res.ok) {
@@ -1725,6 +2040,7 @@ export function MohasbaProvider({
 
         if (mountedRef.current) {
           setCurrentUser(data.user);
+          setEpochMismatch(null);
           setAuthStatus('unlocked');
         }
         await refreshBootstrap({ full: true });
@@ -1745,20 +2061,365 @@ export function MohasbaProvider({
     ],
   );
 
+  const completeGoogleSignup = useCallback(
+    async (payload: {
+      username: string;
+      display_name?: string | null;
+      invite_code?: string;
+    }): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+      try {
+        const trimmedDisplay =
+          typeof payload.display_name === 'string' &&
+          payload.display_name.trim().length > 0
+            ? payload.display_name.trim()
+            : null;
+        const res = await fetch('/api/auth/google/complete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            username: payload.username,
+            display_name: trimmedDisplay,
+            invite_code: payload.invite_code ?? '',
+          }),
+        });
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            retryAfterSec: parseRetryAfterHeader(res),
+          };
+        }
+        const data = (await res.json()) as { ok: true; user: AuthUser };
+        sessionEpochRef.current += 1;
+        resetOptimisticSchemaQueueState();
+        bootstrapAbortRef.current?.abort();
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        if (inFlightBootstrapRef.current) {
+          await inFlightBootstrapRef.current.catch(() => {});
+        }
+        clearDebugEvents();
+        clearUiLocalStorageKeys();
+        resetClientSessionState();
+        await engine.wipeForAccountSwitch({
+          nextUser: data.user,
+          reason: 'login',
+        });
+
+        if (mountedRef.current) {
+          setCurrentUser(data.user);
+          setEpochMismatch(null);
+          setAuthStatus('unlocked');
+        }
+        await refreshBootstrap({ full: true });
+        return { ok: true, data };
+      } catch {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'Network request failed.',
+        };
+      }
+    },
+    [
+      engine,
+      refreshBootstrap,
+      resetClientSessionState,
+      resetOptimisticSchemaQueueState,
+    ],
+  );
+
+  const resetPasswordWithToken = useCallback(
+    async (payload: {
+      username: string;
+      token: string;
+      new_password: string;
+    }): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+      try {
+        const res = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            retryAfterSec: parseRetryAfterHeader(res),
+          };
+        }
+        const data = (await res.json()) as { ok: true; user: AuthUser };
+        sessionEpochRef.current += 1;
+        resetOptimisticSchemaQueueState();
+        bootstrapAbortRef.current?.abort();
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        if (inFlightBootstrapRef.current) {
+          await inFlightBootstrapRef.current.catch(() => {});
+        }
+        const existingState = await engine.readHydrationState();
+        const switchingAccount =
+          existingState.currentUser !== null &&
+          existingState.currentUser.id !== data.user.id;
+        const hasStaleUnattributed =
+          existingState.currentUser === null &&
+          (existingState.settings !== null ||
+            existingState.logs.length > 0 ||
+            existingState.outbox.length > 0);
+
+        if (switchingAccount || hasStaleUnattributed) {
+          clearDebugEvents();
+          clearUiLocalStorageKeys();
+          resetClientSessionState();
+          await engine.wipeForAccountSwitch({
+            nextUser: data.user,
+            reason: switchingAccount ? 'user_switched' : 'login',
+          });
+        } else {
+          await engine.setCurrentUser(data.user, { broadcast: true });
+        }
+
+        if (mountedRef.current) {
+          setCurrentUser(data.user);
+          setEpochMismatch(null);
+          setAuthStatus('unlocked');
+        }
+        await refreshBootstrap({ full: true });
+        await flushOutbox();
+        return { ok: true, data };
+      } catch {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'Network request failed.',
+        };
+      }
+    },
+    [
+      engine,
+      flushOutbox,
+      refreshBootstrap,
+      resetClientSessionState,
+      resetOptimisticSchemaQueueState,
+    ],
+  );
+
+  const updateProfile = useCallback(
+    async (
+      displayName: string | null,
+    ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+      try {
+        const res = await fetch('/api/auth/profile', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify({ display_name: displayName }),
+        });
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
+            await engine.markAuthRequired('AUTH_REQUIRED');
+            if (mountedRef.current) {
+              setEpochMismatch(null);
+              setAuthStatus('locked');
+            }
+          }
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            errorDetails: err.details,
+          };
+        }
+        const data = (await res.json()) as { ok: true; user: AuthUser };
+        await engine.setCurrentUser(data.user);
+        if (mountedRef.current) {
+          setCurrentUser(data.user);
+        }
+        return { ok: true, data };
+      } catch {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'Network request failed.',
+        };
+      }
+    },
+    [engine],
+  );
+
+  const signOutAllDevices = useCallback(async (): Promise<
+    CrudResponse<{ ok: true }>
+  > => {
+    try {
+      const currentPushEndpoint = await getCurrentBrowserPushEndpoint();
+      const res = await fetch('/api/auth/signout-all', {
+        method: 'POST',
+        headers: {
+          'X-Requested-With': 'fetch',
+          ...(currentPushEndpoint ? { 'Content-Type': 'application/json' } : {}),
+        },
+        credentials: 'same-origin',
+        ...(currentPushEndpoint
+          ? {
+              body: JSON.stringify({
+                current_push_endpoint: currentPushEndpoint,
+              }),
+            }
+          : {}),
+      });
+      if (!res.ok) {
+        const err = await parseApiError(res);
+        if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
+          await engine.markAuthRequired('AUTH_REQUIRED');
+          if (mountedRef.current) {
+            setEpochMismatch(null);
+            setAuthStatus('locked');
+          }
+        }
+        return {
+          ok: false,
+          errorCode: err.code,
+          errorMessage: err.message,
+          errorDetails: err.details,
+        };
+      }
+      const data = (await res.json()) as { ok: true; user?: AuthUser };
+      if (data.user) {
+        await engine.setCurrentUser(data.user);
+        if (mountedRef.current) {
+          setCurrentUser(data.user);
+        }
+      }
+      return { ok: true, data: { ok: true } };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        errorMessage: 'Network request failed.',
+      };
+    }
+  }, [engine]);
+
+  const startGoogleLink = useCallback(async (): Promise<
+    CrudResponse<{ authorize_url: string }>
+  > => {
+    try {
+      const res = await fetch('/api/auth/google/link-start', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'fetch' },
+        credentials: 'same-origin',
+      });
+      if (!res.ok) {
+        const err = await parseApiError(res);
+        if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
+          await engine.markAuthRequired('AUTH_REQUIRED');
+          if (mountedRef.current) {
+            setEpochMismatch(null);
+            setAuthStatus('locked');
+          }
+        }
+        return {
+          ok: false,
+          errorCode: err.code,
+          errorMessage: err.message,
+          errorDetails: err.details,
+        };
+      }
+      const data = (await res.json()) as { authorize_url: string };
+      return { ok: true, data };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        errorMessage: 'Network request failed.',
+      };
+    }
+  }, [engine]);
+
+  const unlinkGoogle = useCallback(async (): Promise<
+    CrudResponse<{ ok: true; user: AuthUser }>
+  > => {
+    try {
+      const res = await fetch('/api/auth/google/unlink', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'fetch' },
+        credentials: 'same-origin',
+      });
+      if (!res.ok) {
+        const err = await parseApiError(res);
+        if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
+          await engine.markAuthRequired('AUTH_REQUIRED');
+          if (mountedRef.current) {
+            setEpochMismatch(null);
+            setAuthStatus('locked');
+          }
+        }
+        return {
+          ok: false,
+          errorCode: err.code,
+          errorMessage: err.message,
+          errorDetails: err.details,
+        };
+      }
+      const data = (await res.json()) as { ok: true; user: AuthUser };
+      await engine.setCurrentUser(data.user);
+      if (mountedRef.current) {
+        setCurrentUser(data.user);
+      }
+      return { ok: true, data };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        errorMessage: 'Network request failed.',
+      };
+    }
+  }, [engine]);
+
   const changePassword = useCallback(
     async (
-      currentPassword: string,
+      currentPassword: string | null | undefined,
       newPassword: string,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
+        const currentPushEndpoint = await getCurrentBrowserPushEndpoint();
+        const body: Record<string, unknown> = {
+          new_password: newPassword,
+        };
+        if (typeof currentPassword === 'string' && currentPassword.length > 0) {
+          body.current_password = currentPassword;
+        }
+        if (currentPushEndpoint) {
+          body.current_push_endpoint = currentPushEndpoint;
+        }
         const res = await fetch('/api/auth/change-password', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
           credentials: 'same-origin',
-          body: JSON.stringify({
-            current_password: currentPassword,
-            new_password: newPassword,
-          }),
+          body: JSON.stringify(body),
         });
         if (!res.ok) {
           const err = await parseApiError(res);
@@ -1766,6 +2427,7 @@ export function MohasbaProvider({
           if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
             await engine.markAuthRequired('AUTH_REQUIRED');
             if (mountedRef.current) {
+              setEpochMismatch(null);
               setAuthStatus('locked');
             }
           }
@@ -1777,6 +2439,10 @@ export function MohasbaProvider({
           };
         }
         const data = (await res.json()) as { ok: true; user: AuthUser };
+        await engine.setCurrentUser(data.user);
+        if (mountedRef.current) {
+          setCurrentUser(data.user);
+        }
         return { ok: true, data };
       } catch {
         return {
@@ -1821,10 +2487,14 @@ export function MohasbaProvider({
   );
 
   const resetWorkspace = useCallback(async (): Promise<CrudResponse> => {
+    flushPausedRef.current += 1;
     try {
       const res = await fetch('/api/bootstrap/reset', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
         credentials: 'same-origin',
         body: JSON.stringify({ confirm: 'RESET_WORKSPACE' }),
       });
@@ -1832,6 +2502,7 @@ export function MohasbaProvider({
       if (res.status === 401) {
         const err = await parseApiError(res);
         await engine.markAuthRequired('AUTH_REQUIRED');
+        setEpochMismatch(null);
         setAuthStatus('locked');
         setHasAuthError(true);
         return {
@@ -1852,7 +2523,10 @@ export function MohasbaProvider({
         };
       }
 
-      const data = await res.json();
+      const data = (await res.json()) as {
+        ok: boolean;
+        settings?: AppSettings;
+      };
 
       sessionEpochRef.current += 1;
       resetOptimisticSchemaQueueState();
@@ -1866,9 +2540,16 @@ export function MohasbaProvider({
       await engine.wipeForAccountSwitch({
         nextUser: prevState.currentUser,
       });
+      if (typeof data?.settings?.workspace_epoch === 'number') {
+        await setLocalWorkspaceEpoch(
+          data.settings.workspace_epoch,
+          engine.dbName,
+        );
+      }
       clearUiLocalStorageKeys();
 
       if (mountedRef.current) {
+        setEpochMismatch(null);
         setPeriods([]);
         setActions([]);
         setTargetVersions([]);
@@ -1886,6 +2567,16 @@ export function MohasbaProvider({
         errorCode: 'NETWORK_ERROR',
         errorMessage: 'Network request failed.',
       };
+    } finally {
+      flushPausedRef.current = Math.max(0, flushPausedRef.current - 1);
+      if (
+        flushPausedRef.current === 0 &&
+        deferredFlushWhilePausedRef.current &&
+        mountedRef.current
+      ) {
+        deferredFlushWhilePausedRef.current = false;
+        void flushOutboxRef.current();
+      }
     }
   }, [engine, refreshBootstrap, resetOptimisticSchemaQueueState]);
 
@@ -2173,6 +2864,7 @@ export function MohasbaProvider({
 
         if (res.status === 401) {
           await engine.markAuthRequired('AUTH_REQUIRED');
+          setEpochMismatch(null);
           setAuthStatus('locked');
           const err = await parseApiError(res);
           return {
@@ -2605,9 +3297,197 @@ export function MohasbaProvider({
   );
 
   const importBackupChunk = useCallback(
-    (payload: Record<string, unknown>) =>
-      executeOnlineCrud('/api/import', 'POST', payload),
-    [executeOnlineCrud],
+    async (
+      payload: Record<string, unknown>,
+      options?: { bumpWorkspaceEpoch?: boolean },
+    ): Promise<CrudResponse> => {
+      flushPausedRef.current += 1;
+      try {
+        const requestPayload = options?.bumpWorkspaceEpoch
+          ? { ...payload, bump_workspace_epoch: true }
+          : payload;
+        return await executeOnlineCrud<{
+          ok: true;
+          remap_mode?: string;
+          workspace_epoch?: number;
+        }>('/api/import', 'POST', requestPayload, {
+          onSuccessBeforeRefresh: async (data) => {
+            if (typeof data?.workspace_epoch === 'number') {
+              await setLocalWorkspaceEpoch(data.workspace_epoch, engine.dbName);
+              if (mountedRef.current) {
+                setEpochMismatch(null);
+              }
+            }
+          },
+        });
+      } finally {
+        flushPausedRef.current = Math.max(0, flushPausedRef.current - 1);
+        if (
+          flushPausedRef.current === 0 &&
+          deferredFlushWhilePausedRef.current &&
+          mountedRef.current
+        ) {
+          deferredFlushWhilePausedRef.current = false;
+          void flushOutboxRef.current();
+        }
+      }
+    },
+    [engine.dbName, executeOnlineCrud],
+  );
+
+  const resolveEpochMismatch = useCallback(
+    async (
+      exportFirst: boolean,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (exportFirst) {
+        const snapshot = await engine.buildOfflineEmergencyExport();
+        triggerJsonDownloadFromProvider(
+          `mohasba-epoch-backup-${new Date().toISOString().slice(0, 10)}.json`,
+          snapshot,
+        );
+      }
+      const onlineNow =
+        isOnline &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false);
+      if (!onlineNow) {
+        return {
+          ok: false,
+          error:
+            'أنت غير متصل بالإنترنت — تم حفظ النسخة الاحتياطية إن اخترتها، أعد المحاولة عند عودة الاتصال.',
+        };
+      }
+      const ok = await refreshBootstrap({
+        full: true,
+        forceReplaceEpoch: true,
+      });
+      await syncStateFromIdb({ allowDuringPostSync: true });
+      if (!ok) {
+        return {
+          ok: false,
+          error:
+            'تعذر تحديث الجدول من الخادم حالياً — تأكد من الاتصال وأعد المحاولة.',
+        };
+      }
+      if (mountedRef.current) {
+        setEpochMismatch(null);
+      }
+      return { ok: true };
+    },
+    [engine, isOnline, refreshBootstrap, syncStateFromIdb],
+  );
+
+  const refreshBell = useCallback(async (): Promise<void> => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
+    const epoch = sessionEpochRef.current;
+    if (mountedRef.current) {
+      setBellLoading(true);
+    }
+    try {
+      const res = await fetch('/api/notifications', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (epoch !== sessionEpochRef.current || !mountedRef.current) {
+        return;
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        return;
+      }
+      const data = (await res.json()) as {
+        notifications?: BellNotificationItem[];
+        announcements?: AnnouncementItem[];
+        unread_count?: number;
+      };
+      if (epoch !== sessionEpochRef.current || !mountedRef.current) {
+        return;
+      }
+      setBellNotifications(
+        Array.isArray(data.notifications) ? data.notifications : [],
+      );
+      setBellAnnouncements(
+        Array.isArray(data.announcements) ? data.announcements : [],
+      );
+      setBellUnreadCount(
+        typeof data.unread_count === 'number' ? data.unread_count : 0,
+      );
+    } catch {
+      // Best-effort bell fetch; ignore network failures
+    } finally {
+      if (mountedRef.current) {
+        setBellLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshBellRef.current = refreshBell;
+  }, [refreshBell]);
+
+  const markBellRead = useCallback(
+    async (payload: {
+      notification_ids?: string[];
+      announcement_ids?: string[];
+      dismiss_announcement_ids?: string[];
+      mark_all_read?: boolean;
+    }): Promise<void> => {
+      try {
+        const res = await fetch('/api/notifications/read', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify(payload),
+        });
+        if (res.status === 401) {
+          await engine.markAuthRequired('AUTH_REQUIRED');
+          if (mountedRef.current) {
+            setEpochMismatch(null);
+            setAuthStatus('locked');
+          }
+          return;
+        }
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          void refreshBell();
+          return;
+        }
+        const data = (await res.json()) as {
+          notifications?: BellNotificationItem[];
+          announcements?: AnnouncementItem[];
+          unread_count?: number;
+        };
+        if (!mountedRef.current) return;
+        if (Array.isArray(data.notifications)) {
+          setBellNotifications(data.notifications);
+        }
+        if (Array.isArray(data.announcements)) {
+          setBellAnnouncements(data.announcements);
+        }
+        if (typeof data.unread_count === 'number') {
+          setBellUnreadCount(data.unread_count);
+        }
+      } catch {
+        // Ignore transient offline errors
+      }
+    },
+    [engine, refreshBell],
+  );
+
+  const markChangelogSeen = useCallback(
+    async (version?: string): Promise<void> => {
+      const targetVersion = version?.trim() || appVersion || APP_VERSION;
+      await updateSettings(
+        { last_seen_changelog_version: targetVersion },
+        { optimistic: true },
+      );
+    },
+    [appVersion, updateSettings],
   );
 
   const signOut = useCallback(async (): Promise<{
@@ -2619,11 +3499,21 @@ export function MohasbaProvider({
     bootstrapAbortRef.current?.abort();
     if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
 
+    const pushSub = await getCurrentBrowserPushSubscription();
+    const pushEndpoint = pushSub?.endpoint?.trim() || null;
+
     let logoutSucceeded = false;
     try {
       const res = await fetch('/api/logout', {
         method: 'POST',
         credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'fetch',
+          ...(pushEndpoint ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(pushEndpoint
+          ? { body: JSON.stringify({ push_endpoint: pushEndpoint }) }
+          : {}),
       });
       if (res.ok || res.status === 401) {
         logoutSucceeded = true;
@@ -2632,6 +3522,8 @@ export function MohasbaProvider({
     } catch {
       logoutSucceeded = false;
     } finally {
+      await pushSub?.unsubscribe().catch(() => {});
+      clearBrowserAppBadge();
       if (inFlightBootstrapRef.current) {
         await inFlightBootstrapRef.current.catch(() => false);
       }
@@ -2780,11 +3672,138 @@ export function MohasbaProvider({
     return ids;
   }, [actions, logsByKey, periods, targetVersions, todayIslamicDate]);
 
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    const nav = navigator as BadgeNavigator;
+    if (
+      typeof nav.setAppBadge !== 'function' &&
+      typeof nav.clearAppBadge !== 'function'
+    ) {
+      return;
+    }
+    if (authStatus !== 'unlocked' || !settings || !todayIslamicDate) {
+      clearBrowserAppBadge();
+      return;
+    }
+
+    const mode = settings.app_badge_mode ?? 'current_period';
+    if (mode === 'off') {
+      clearBrowserAppBadge();
+      return;
+    }
+
+    const resolution =
+      activeWindowResolution ?? resolveActiveWindow(nowMs, periods, settings);
+    const { primaryWindow, activeWindows, windows3Day } = resolution;
+    const activeTimePeriods = periods
+      .filter(
+        (p) =>
+          p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, todayIslamicDate),
+      )
+      .sort((a, b) => a.sort_order - b.sort_order);
+    const periodsById = new Map(periods.map((p) => [p.id, p]));
+    const windowLookup = new Map(
+      windows3Day
+        .filter((w) => w.islamicDate === todayIslamicDate)
+        .map((w) => [w.periodId, w]),
+    );
+    const liveOpenPeriodIds = new Set(activeWindows.map((w) => w.periodId));
+
+    let todayTotalRemaining = 0;
+    let activePeriodRemaining = 0;
+
+    for (const action of actions) {
+      if (!isActionActiveOnDate(action, todayIslamicDate)) continue;
+      const parentPeriod = periodsById.get(action.period_id);
+      if (!parentPeriod || !isPeriodActiveOnDate(parentPeriod, todayIslamicDate)) {
+        continue;
+      }
+
+      const log =
+        logsByKey.get(makeCellKey(action.id, todayIslamicDate)) ?? null;
+      const avail = resolveCellAvailability(action, log, todayIslamicDate);
+      if (!avail.isActive || !avail.isEnabled) continue;
+      if (log?.status != null) continue;
+
+      todayTotalRemaining += 1;
+
+      if (primaryWindow) {
+        const targetDate = primaryWindow.islamicDate;
+        const windowLog =
+          targetDate === todayIslamicDate
+            ? log
+            : (logsByKey.get(makeCellKey(action.id, targetDate)) ?? null);
+        if (windowLog?.status != null) continue;
+        if (!isActionActiveOnDate(action, targetDate)) continue;
+        if (!isPeriodActiveOnDate(parentPeriod, targetDate)) continue;
+        const windowAvail = resolveCellAvailability(
+          action,
+          windowLog,
+          targetDate,
+        );
+        if (!windowAvail.isActive || !windowAvail.isEnabled) continue;
+
+        let belongsToPrimary = action.period_id === primaryWindow.periodId;
+        if (!belongsToPrimary) {
+          const boundPeriodId = resolveActionEffectiveBoundPeriodId({
+            action,
+            activeTimePeriods,
+            windowLookup,
+            liveOpenPeriodIds,
+            log: windowLog,
+            isToday: targetDate === todayIslamicDate,
+            isPastDay: targetDate < todayIslamicDate,
+            nowMs,
+          });
+          belongsToPrimary = boundPeriodId === primaryWindow.periodId;
+        }
+
+        if (belongsToPrimary) {
+          activePeriodRemaining += 1;
+        }
+      }
+    }
+
+    const badgeCount = computeAppBadgeCount({
+      mode,
+      activePeriodRemaining,
+      todayTotalRemaining,
+      openQadaaCount: openQadaaQueue.length,
+    });
+
+    if (badgeCount <= 0) {
+      clearBrowserAppBadge();
+    } else if (typeof nav.setAppBadge === 'function') {
+      void nav.setAppBadge(badgeCount).catch(() => {});
+    }
+  }, [
+    actions,
+    activeWindowResolution,
+    authStatus,
+    logsByKey,
+    nowMs,
+    openQadaaQueue.length,
+    periods,
+    settings,
+    todayIslamicDate,
+  ]);
+
   const value = useMemo<MohasbaContextValue>(
     () => ({
       hydrated,
       authStatus,
       currentUser,
+      appVersion,
+      webPushConfigured,
+      epochMismatch,
+      resolveEpochMismatch,
+      bellNotifications,
+      bellAnnouncements,
+      bellUnreadCount,
+      bellLoading,
+      refreshBell,
+      markBellRead,
+      markChangelogSeen,
       isOnline,
       isSyncing,
       ntfyConfigured,
@@ -2830,6 +3849,12 @@ export function MohasbaProvider({
       drainBeforeCrud,
       login,
       register,
+      completeGoogleSignup,
+      resetPasswordWithToken,
+      updateProfile,
+      signOutAllDevices,
+      startGoogleLink,
+      unlinkGoogle,
       changePassword,
       initOnboarding,
       mergeTemplate,
@@ -2860,12 +3885,18 @@ export function MohasbaProvider({
       activeUndoToast,
       activeWindowResolution,
       adaptingActionIds,
+      appVersion,
       applySwUpdate,
       authStatus,
       batchUpdateActions,
+      bellAnnouncements,
+      bellLoading,
+      bellNotifications,
+      bellUnreadCount,
       buildOfflineExport,
       catchUp48hItems,
       changePassword,
+      completeGoogleSignup,
       createAction,
       createPeriod,
       createTargetVersion,
@@ -2877,6 +3908,7 @@ export function MohasbaProvider({
       dismissSchemaSyncNotice,
       dismissUndoToast,
       drainBeforeCrud,
+      epochMismatch,
       exportAndDiscardAttentionItem,
       fetchLogsRange,
       flushOutbox,
@@ -2897,6 +3929,8 @@ export function MohasbaProvider({
       login,
       logs,
       logsByKey,
+      markBellRead,
+      markChangelogSeen,
       mergeTemplate,
       nowMs,
       ntfyConfigured,
@@ -2906,16 +3940,21 @@ export function MohasbaProvider({
       openQadaaQueue,
       outbox,
       periods,
+      refreshBell,
       refreshBootstrap,
       register,
       reorderSchema,
+      resetPasswordWithToken,
       resetWorkspace,
+      resolveEpochMismatch,
       retryAttentionItem,
       revealNtfyTopicUrl,
       schemaPendingCount,
       schemaSyncNotice,
       settings,
       signOut,
+      signOutAllDevices,
+      startGoogleLink,
       swUpdateAvailable,
       syncBadge,
       targetVersions,
@@ -2924,16 +3963,23 @@ export function MohasbaProvider({
       undoBatch,
       undoLastAction,
       undoMutation,
+      unlinkGoogle,
       updateAction,
       updatePeriod,
+      updateProfile,
       updateSettings,
       updateTargetVersion,
+      webPushConfigured,
     ],
   );
 
   return (
     <MohasbaContext.Provider value={value}>{children}</MohasbaContext.Provider>
   );
+}
+
+export function useOptionalMohasba(): MohasbaContextValue | null {
+  return useContext(MohasbaContext);
 }
 
 export function useMohasba(): MohasbaContextValue {

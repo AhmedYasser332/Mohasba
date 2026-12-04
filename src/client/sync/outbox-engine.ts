@@ -18,9 +18,11 @@ import {
 } from '@/domain';
 import {
   DEFAULT_DB_NAME,
+  getMetaValue,
   openClientDb,
   runReadOnlyTx,
   runReadWriteTx,
+  setMetaValue,
   wipeAllLocalData,
   type LocalDailyLog,
   type MetaRecord,
@@ -93,7 +95,9 @@ export interface FlushResult {
     | 'locked'
     | 'auth_required'
     | 'user_mismatch'
+    | 'workspace_epoch_mismatch'
     | 'network_error';
+  serverWorkspaceEpoch?: number;
   flushedCount: number;
   appliedCount: number;
   attentionCount: number;
@@ -102,13 +106,21 @@ export interface FlushResult {
 
 export interface DrainBeforeCrudResult {
   ok: boolean;
-  reason?: 'offline' | 'auth_required' | 'user_mismatch' | 'network_error';
+  reason?:
+    | 'offline'
+    | 'auth_required'
+    | 'user_mismatch'
+    | 'workspace_epoch_mismatch'
+    | 'network_error';
+  serverWorkspaceEpoch?: number;
   remainingActiveCount: number;
   remainingAttentionCount: number;
 }
 
 export interface BootstrapPayload {
   server_now: string;
+  app_version?: string;
+  web_push_configured?: boolean;
   user: AuthUser;
   ntfy_configured: boolean;
   ntfy_source?: NtfySource;
@@ -276,6 +288,45 @@ export function computeSyncBadgeState(params: {
 export function computeBackoffMs(consecutiveFailures: number): number {
   if (consecutiveFailures <= 0) return 0;
   return Math.min(60_000, 1_000 * 2 ** (consecutiveFailures - 1));
+}
+
+function normalizeEpochValue(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1
+    ? value
+    : null;
+}
+
+export async function getLocalWorkspaceEpoch(
+  dbName: string = DEFAULT_DB_NAME,
+): Promise<number | null> {
+  const raw = await getMetaValue('workspace_epoch', dbName);
+  return normalizeEpochValue(raw);
+}
+
+export async function setLocalWorkspaceEpoch(
+  epoch: number | null,
+  dbName: string = DEFAULT_DB_NAME,
+): Promise<void> {
+  const normalized = epoch === null ? null : normalizeEpochValue(epoch);
+  await setMetaValue('workspace_epoch', normalized, dbName);
+}
+
+export async function clearOutboxForEpochRefresh(
+  dbName: string = DEFAULT_DB_NAME,
+): Promise<void> {
+  await runReadWriteTx(
+    ['outbox', 'logs', 'meta'],
+    async (tx) => {
+      await Promise.all([
+        tx.objectStore('outbox').clear(),
+        tx.objectStore('logs').clear(),
+        tx.objectStore('meta').put({ key: 'workspace_epoch', value: null }),
+        tx.objectStore('meta').put({ key: 'last_bootstrap_at', value: null }),
+        tx.objectStore('meta').put({ key: 'consecutive_failures', value: 0 }),
+      ]);
+    },
+    dbName,
+  );
 }
 
 function generateUuid(): string {
@@ -448,6 +499,7 @@ export class OutboxEngine {
         const metaStore = tx.objectStore('meta');
         await metaStore.put({ key: 'current_user_id', value: user.id });
         await metaStore.put({ key: 'current_username', value: user.username });
+        await metaStore.put({ key: 'current_user_profile', value: user });
         await metaStore.put({ key: 'pending_logout', value: false });
         await metaStore.put({ key: 'last_auth_error', value: null });
       },
@@ -479,6 +531,17 @@ export class OutboxEngine {
   }
 
   /**
+   * Clears local outbox and stale pre-epoch logs under the sync drain lock so
+   * an in-flight drain can never race with an epoch mismatch refresh.
+   */
+  async clearOutboxForEpochRefresh(): Promise<void> {
+    await this.withDrainLock(false, async () => {
+      await clearOutboxForEpochRefresh(this.dbName);
+    });
+    this.emitBroadcast('wipe');
+  }
+
+  /**
    * Acquires the cross-tab sync drain lock before wiping all local IDB stores so
    * an in-flight flush can never race with sign-out or account switching.
    */
@@ -504,6 +567,10 @@ export class OutboxEngine {
               await metaStore.put({
                 key: 'current_username',
                 value: options.nextUser.username,
+              });
+              await metaStore.put({
+                key: 'current_user_profile',
+                value: options.nextUser,
               });
               await metaStore.put({ key: 'pending_logout', value: false });
             }
@@ -853,6 +920,7 @@ export class OutboxEngine {
   private async markNextBatchInFlight(): Promise<{
     deviceId: string;
     userId: string | null;
+    expectedWorkspaceEpoch: number | null;
     userMismatch: boolean;
     batch: OutboxItem[];
   }> {
@@ -863,12 +931,16 @@ export class OutboxEngine {
         const metaStore = tx.objectStore('meta');
         const outboxStore = tx.objectStore('outbox');
 
-        const deviceId = await getOrCreateDeviceIdInTx(metaStore);
-        const userRec = await metaStore.get('current_user_id');
+        const [deviceId, userRec, epochRec] = await Promise.all([
+          getOrCreateDeviceIdInTx(metaStore),
+          metaStore.get('current_user_id'),
+          metaStore.get('workspace_epoch'),
+        ]);
         const currentUserId =
           typeof userRec?.value === 'string' && userRec.value.length > 0
             ? userRec.value
             : null;
+        const expectedWorkspaceEpoch = normalizeEpochValue(epochRec?.value);
 
         const pending = await outboxStore.index('by_state').getAll('pending');
         pending.sort((a, b) => {
@@ -880,6 +952,7 @@ export class OutboxEngine {
           return {
             deviceId,
             userId: currentUserId,
+            expectedWorkspaceEpoch,
             userMismatch: false,
             batch: [],
           };
@@ -893,6 +966,7 @@ export class OutboxEngine {
           return {
             deviceId,
             userId: currentUserId,
+            expectedWorkspaceEpoch,
             userMismatch: true,
             batch: [],
           };
@@ -914,6 +988,7 @@ export class OutboxEngine {
         return {
           deviceId,
           userId: currentUserId,
+          expectedWorkspaceEpoch,
           userMismatch: false,
           batch: updatedBatch,
         };
@@ -1194,6 +1269,7 @@ export class OutboxEngine {
         const {
           deviceId,
           userId: batchUserId,
+          expectedWorkspaceEpoch,
           userMismatch,
           batch,
         } = await this.markNextBatchInFlight();
@@ -1224,6 +1300,9 @@ export class OutboxEngine {
             body: JSON.stringify({
               device_id: deviceId,
               expected_user_id: batchUserId,
+              ...(expectedWorkspaceEpoch !== null
+                ? { expected_workspace_epoch: expectedWorkspaceEpoch }
+                : {}),
               mutations: batch.map(toSyncMutation),
             }),
             signal:
@@ -1284,11 +1363,21 @@ export class OutboxEngine {
 
         if (response.status === 409) {
           let errCode = '';
+          let serverWorkspaceEpoch: number | undefined;
           try {
             const parsedErr = (await response.json()) as {
-              error?: { code?: string };
+              error?: {
+                code?: string;
+                details?: { server_workspace_epoch?: unknown };
+              };
             };
             errCode = parsedErr.error?.code ?? '';
+            const rawServerEpoch =
+              parsedErr.error?.details?.server_workspace_epoch;
+            const normalizedEpoch = normalizeEpochValue(rawServerEpoch);
+            if (normalizedEpoch !== null) {
+              serverWorkspaceEpoch = normalizedEpoch;
+            }
           } catch {
             // ignore
           }
@@ -1308,6 +1397,31 @@ export class OutboxEngine {
             return {
               ok: false,
               reason: 'user_mismatch' as const,
+              flushedCount,
+              appliedCount,
+              attentionCount,
+              remainingActiveCount: remaining,
+            };
+          }
+          if (errCode === 'WORKSPACE_EPOCH_MISMATCH') {
+            recordDebugEvent({
+              level: 'warn',
+              kind: 'sync',
+              name: 'POST /api/sync',
+              status: 409,
+              netMs,
+              ...timing,
+              reqId,
+              detail: `WORKSPACE_EPOCH_MISMATCH: server_epoch=${serverWorkspaceEpoch ?? 'unknown'}`,
+            });
+            await this.revertInFlightToPending(batchUserId, mutationIds);
+            const remaining = await this.getActiveOutboxCount();
+            return {
+              ok: false,
+              reason: 'workspace_epoch_mismatch' as const,
+              ...(serverWorkspaceEpoch !== undefined
+                ? { serverWorkspaceEpoch }
+                : {}),
               flushedCount,
               appliedCount,
               attentionCount,
@@ -1498,9 +1612,14 @@ export class OutboxEngine {
           ? 'auth_required'
           : flushRes.reason === 'user_mismatch'
             ? 'user_mismatch'
-            : flushRes.reason === 'offline'
-              ? 'offline'
-              : 'network_error',
+            : flushRes.reason === 'workspace_epoch_mismatch'
+              ? 'workspace_epoch_mismatch'
+              : flushRes.reason === 'offline'
+                ? 'offline'
+                : 'network_error',
+      ...(flushRes.serverWorkspaceEpoch !== undefined
+        ? { serverWorkspaceEpoch: flushRes.serverWorkspaceEpoch }
+        : {}),
       remainingActiveCount: counts.activeCount,
       remainingAttentionCount: counts.attentionCount,
     };
@@ -1512,12 +1631,16 @@ export class OutboxEngine {
    */
   async mergeBootstrapIntoIdb(
     payload: BootstrapPayload,
-    options: { isDelta?: boolean } = {},
+    options: { isDelta?: boolean; forceReplaceEpoch?: boolean } = {},
   ): Promise<{
+    applied: boolean;
+    reason?: 'aborted' | 'workspace_epoch_mismatch';
+    serverWorkspaceEpoch?: number;
     skippedDirtyCells: string[];
     mergedLogCount: number;
   }> {
     const isDelta = options.isDelta ?? false;
+    const forceReplaceEpoch = options.forceReplaceEpoch ?? false;
     const nowIso = new Date(this.nowFn()).toISOString();
 
     const lockResult = await this.withDrainLock(false, async () =>
@@ -1529,10 +1652,14 @@ export class OutboxEngine {
           const outboxStore = tx.objectStore('outbox');
           const metaStore = tx.objectStore('meta');
 
-          const [pendingLogoutRec, userIdRec] = await Promise.all([
-            metaStore.get('pending_logout'),
-            metaStore.get('current_user_id'),
-          ]);
+          const [pendingLogoutRec, userIdRec, localEpochRec, fetchedOutboxItems] =
+            await Promise.all([
+              metaStore.get('pending_logout'),
+              metaStore.get('current_user_id'),
+              metaStore.get('workspace_epoch'),
+              outboxStore.getAll(),
+            ]);
+          let outboxItems = fetchedOutboxItems;
           const existingUserId =
             typeof userIdRec?.value === 'string' && userIdRec.value.length > 0
               ? userIdRec.value
@@ -1541,7 +1668,51 @@ export class OutboxEngine {
             pendingLogoutRec?.value === true ||
             (existingUserId !== null && existingUserId !== payload.user.id)
           ) {
-            return { skippedDirtyCells: [] as string[], mergedLogCount: 0, aborted: true };
+            return {
+              applied: false,
+              reason: 'aborted' as const,
+              skippedDirtyCells: [] as string[],
+              mergedLogCount: 0,
+              aborted: true,
+            };
+          }
+
+          const localEpoch = normalizeEpochValue(localEpochRec?.value);
+          const serverEpoch =
+            normalizeEpochValue(payload.settings.workspace_epoch) ?? 1;
+
+          // Bootstrap-vs-Outbox Epoch Guard: NEVER overwrite local IDB or localEpoch
+          // while un-synced edits exist from a previous workspace epoch unless explicitly forced.
+          if (
+            !forceReplaceEpoch &&
+            localEpoch !== null &&
+            serverEpoch !== localEpoch &&
+            outboxItems.length > 0
+          ) {
+            return {
+              applied: false,
+              reason: 'workspace_epoch_mismatch' as const,
+              serverWorkspaceEpoch: serverEpoch,
+              skippedDirtyCells: [] as string[],
+              mergedLogCount: 0,
+              aborted: true,
+            };
+          }
+
+          if (forceReplaceEpoch) {
+            await Promise.all([
+              outboxStore.clear(),
+              logsStore.clear(),
+              metaStore.put({ key: 'consecutive_failures', value: 0 }),
+            ]);
+            outboxItems = [];
+          } else if (
+            localEpoch !== null &&
+            serverEpoch !== localEpoch &&
+            outboxItems.length === 0 &&
+            !isDelta
+          ) {
+            await logsStore.clear();
           }
 
           await Promise.all([
@@ -1568,7 +1739,6 @@ export class OutboxEngine {
           ]);
 
           const validActionIds = new Set(payload.actions.map((a) => a.id));
-          const outboxItems = await outboxStore.getAll();
           const dirtyCellKeys = new Set<string>();
 
           // Prune attention_needed outbox items whose parent action was permanently deleted
@@ -1663,6 +1833,14 @@ export class OutboxEngine {
             key: 'current_username',
             value: payload.user.username,
           });
+          await metaStore.put({
+            key: 'current_user_profile',
+            value: payload.user,
+          });
+          await metaStore.put({
+            key: 'workspace_epoch',
+            value: serverEpoch,
+          });
           await metaStore.put({ key: 'pending_logout', value: false });
           await metaStore.put({ key: 'last_synced_at', value: payload.server_now });
           await metaStore.put({
@@ -1671,7 +1849,12 @@ export class OutboxEngine {
           });
           await metaStore.put({ key: 'last_auth_error', value: null });
 
-          return { skippedDirtyCells, mergedLogCount, aborted: false };
+          return {
+            applied: true,
+            skippedDirtyCells,
+            mergedLogCount,
+            aborted: false,
+          };
         },
         this.dbName,
       ),
@@ -1679,12 +1862,23 @@ export class OutboxEngine {
 
     const summary = lockResult.acquired
       ? lockResult.value
-      : { skippedDirtyCells: [] as string[], mergedLogCount: 0, aborted: true };
+      : {
+          applied: false,
+          reason: 'aborted' as const,
+          skippedDirtyCells: [] as string[],
+          mergedLogCount: 0,
+          aborted: true,
+        };
 
     if (!summary.aborted) {
       this.emitBroadcast('bootstrap');
     }
     return {
+      applied: summary.applied,
+      ...(summary.reason ? { reason: summary.reason } : {}),
+      ...(summary.serverWorkspaceEpoch !== undefined
+        ? { serverWorkspaceEpoch: summary.serverWorkspaceEpoch }
+        : {}),
       skippedDirtyCells: summary.skippedDirtyCells,
       mergedLogCount: summary.mergedLogCount,
     };
@@ -1930,6 +2124,7 @@ export class OutboxEngine {
   async readHydrationState(): Promise<{
     currentUser: AuthUser | null;
     pendingLogout: boolean;
+    workspaceEpoch: number | null;
     settings: AppSettings | null;
     periods: Period[];
     actions: Action[];
@@ -1962,7 +2157,9 @@ export class OutboxEngine {
           authRec,
           userIdRec,
           usernameRec,
+          userProfileRec,
           pendingLogoutRec,
+          epochRec,
         ] = await Promise.all([
           snapshotStore.get('settings'),
           snapshotStore.get('periods'),
@@ -1976,7 +2173,9 @@ export class OutboxEngine {
           metaStore.get('last_auth_error'),
           metaStore.get('current_user_id'),
           metaStore.get('current_username'),
+          metaStore.get('current_user_profile'),
           metaStore.get('pending_logout'),
+          metaStore.get('workspace_epoch'),
         ]);
 
         const currentUserId =
@@ -1987,13 +2186,18 @@ export class OutboxEngine {
           typeof usernameRec?.value === 'string' && usernameRec.value.length > 0
             ? usernameRec.value
             : null;
+        const profile = userProfileRec?.value as AuthUser | null | undefined;
+        const currentUser =
+          profile && currentUserId && profile.id === currentUserId
+            ? profile
+            : currentUserId && currentUsername
+              ? { id: currentUserId, username: currentUsername }
+              : null;
 
         return {
-          currentUser:
-            currentUserId && currentUsername
-              ? { id: currentUserId, username: currentUsername }
-              : null,
+          currentUser,
           pendingLogout: pendingLogoutRec?.value === true,
+          workspaceEpoch: normalizeEpochValue(epochRec?.value),
           settings: (settingsRec?.value as AppSettings | undefined) ?? null,
           periods: (periodsRec?.value as Period[] | undefined) ?? [],
           actions: (actionsRec?.value as Action[] | undefined) ?? [],

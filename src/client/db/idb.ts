@@ -2,12 +2,13 @@ import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from '
 import type {
   Action,
   AppSettings,
+  AuthUser,
   AvailabilityOverride,
   CellStatus,
   DailyLog,
   Period,
   TargetVersion,
-} from '@/domain/types';
+} from '@/domain';
 
 export const DEFAULT_DB_NAME = 'mohasba-db';
 export const DB_VERSION = 1;
@@ -71,23 +72,27 @@ export type MetaKey =
   | 'device_id'
   | 'current_user_id'
   | 'current_username'
+  | 'current_user_profile'
   | 'pending_logout'
   | 'last_synced_at'
   | 'last_bootstrap_at'
   | 'schema_version'
   | 'consecutive_failures'
-  | 'last_auth_error';
+  | 'last_auth_error'
+  | 'workspace_epoch';
 
 export interface MetaValueMap {
   device_id: string;
   current_user_id: string | null;
   current_username: string | null;
+  current_user_profile: AuthUser | null;
   pending_logout: boolean;
   last_synced_at: string | null;
   last_bootstrap_at: string | null;
   schema_version: number;
   consecutive_failures: number;
   last_auth_error: string | null;
+  workspace_epoch: number | null;
 }
 
 export type MetaRecord<K extends MetaKey = MetaKey> = {

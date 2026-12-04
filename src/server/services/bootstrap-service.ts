@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthUser } from '@/domain/auth-rules';
+import { APP_VERSION } from '@/domain/changelog';
 import {
   addDaysIso,
   parseIsoDateParts,
@@ -23,6 +24,8 @@ import {
 } from '@/domain/types';
 import { deriveUserScopedUuid, scopeBundleForUser } from '@/domain/uuid-scope';
 import type { z } from 'zod';
+import type { AuthenticatedUser } from '../access/guard';
+import { isWebPushConfigured, type RuntimeConfig } from '../config';
 import {
   buildNtfyStatusMeta,
   fetchAppSettings,
@@ -36,10 +39,15 @@ import { fetchAllDailyLogsKeyset } from '../db/pagination';
 import { ServiceError } from '../errors';
 import { writeAuditLog } from '../observability/logger';
 import { assertValidIanaTimezone } from '../validation';
+import { toAuthUser } from './auth-service';
 import { updateSettings, type SettingsPatchSchema } from './crud-service';
+
+const LAST_SEEN_THROTTLE_MS = 15 * 60 * 1000;
 
 export interface BootstrapResponse {
   server_now: string;
+  app_version: string;
+  web_push_configured: boolean;
   user: AuthUser;
   ntfy_configured: boolean;
   ntfy_source: NtfySource;
@@ -52,12 +60,57 @@ export interface BootstrapResponse {
   daily_logs: DailyLog[];
 }
 
+function normalizeBootstrapUser(user: AuthenticatedUser | AuthUser): AuthUser {
+  if ('isOwner' in user) {
+    return toAuthUser(user);
+  }
+  return {
+    id: user.id,
+    username: user.username,
+    display_name: user.display_name ?? null,
+    is_owner: user.is_owner ?? false,
+    has_password: user.has_password ?? true,
+    google_linked: user.google_linked ?? false,
+    google_email: user.google_email ?? null,
+  };
+}
+
+async function stampLastSeenThrottled(
+  supabase: SupabaseClient,
+  userId: string,
+  nowIso: string,
+): Promise<void> {
+  try {
+    const { data, error } = await supabase
+      .from('users')
+      .select('last_seen_at')
+      .eq('id', userId)
+      .maybeSingle();
+    if (error) {
+      return;
+    }
+    const prevMs = data?.last_seen_at
+      ? Date.parse(String(data.last_seen_at))
+      : NaN;
+    const nowMs = Date.parse(nowIso);
+    if (!Number.isFinite(prevMs) || nowMs - prevMs > LAST_SEEN_THROTTLE_MS) {
+      await supabase
+        .from('users')
+        .update({ last_seen_at: nowIso })
+        .eq('id', userId);
+    }
+  } catch {
+    // Best-effort activity stamp; never fail bootstrap
+  }
+}
+
 export async function getBootstrap(params: {
   supabase: SupabaseClient;
-  user: AuthUser;
+  config?: RuntimeConfig;
+  user: AuthenticatedUser | AuthUser;
   since?: string | null;
 }): Promise<BootstrapResponse> {
-  const { supabase, user, since } = params;
+  const { supabase, config, user, since } = params;
   const userId = user.id;
 
   let sinceMs: number | null = null;
@@ -164,9 +217,13 @@ export async function getBootstrap(params: {
     ntfyAccessTokenDb,
   });
 
+  await stampLastSeenThrottled(supabase, userId, serverNow);
+
   return {
     server_now: serverNow,
-    user: { id: user.id, username: user.username },
+    app_version: APP_VERSION,
+    web_push_configured: config ? isWebPushConfigured(config) : false,
+    user: normalizeBootstrapUser(user),
     ...ntfyMeta,
     settings,
     periods,
@@ -667,6 +724,7 @@ export async function resetWorkspaceForOnboarding(params: {
       'Reset workspace schedule and logs to return to 3-level onboarding wizard (preferences preserved).',
     context: {
       preserved_settings: true,
+      workspace_epoch: settings.workspace_epoch,
       deleted_counts:
         deletedCounts && typeof deletedCounts === 'object'
           ? deletedCounts

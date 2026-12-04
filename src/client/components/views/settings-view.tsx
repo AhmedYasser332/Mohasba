@@ -9,6 +9,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import {
+  APP_VERSION,
   AR_STRINGS,
   DEFAULT_KEYBOARD_SHORTCUTS,
   normalizeShortcutChord,
@@ -21,21 +22,43 @@ import {
   IconBell,
   IconCalendar,
   IconCross,
+  IconDownload,
   IconExpiredAlert,
   IconKeyboard,
   IconLock,
   IconNow,
+  IconRefresh,
   IconSettings,
   IconTarget,
 } from '../icons';
+import { AccountSecuritySection } from '../settings/account-security-section';
 import { ActionsSection } from '../settings/actions-section';
 import { BackupAuditSection } from '../settings/backup-audit-section';
 import { GeneralPreferencesSection } from '../settings/general-section';
 import { NtfySection } from '../settings/ntfy-section';
+import { OwnerPanelSection } from '../settings/owner-panel-section';
 import { PeriodsSection } from '../settings/periods-section';
 import { RolloverLocationSection } from '../settings/rollover-location-section';
 import { ShortcutsSection } from '../settings/shortcuts-section';
 import { Tooltip } from '../tooltip';
+
+function IconServerShield() {
+  return (
+    <svg
+      className="icon icon-sm"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" />
+      <path d="M9.5 12l1.8 1.8 3.2-3.6" />
+    </svg>
+  );
+}
 
 export type SettingsSectionKey =
   | 'general'
@@ -44,7 +67,9 @@ export type SettingsSectionKey =
   | 'rollover'
   | 'ntfy'
   | 'shortcuts'
-  | 'backup';
+  | 'backup'
+  | 'account'
+  | 'owner';
 
 const VALID_SECTION_KEYS = new Set<string>([
   'general',
@@ -54,6 +79,8 @@ const VALID_SECTION_KEYS = new Set<string>([
   'ntfy',
   'shortcuts',
   'backup',
+  'account',
+  'owner',
 ]);
 
 const ACTIVE_SECTION_STORAGE_KEY = 'mohasba.ui.settings-active-section';
@@ -188,11 +215,11 @@ const NAV_SECTIONS: readonly NavSectionDefinition[] = [
   {
     key: 'ntfy',
     groupId: 'timing',
-    navLabel: 'التنبيهات و ntfy',
+    navLabel: 'التنبيهات',
     paneTitle: AR_STRINGS.settings.ntfySectionTitle,
-    subtitle: 'ربط قناة الإشعارات الخاصة وساعات الهدوء والملخص الليلي وتنبيهات كل فترة موقوتة.',
-    tooltipDesc: 'إعداد قناة ntfy، اختبار التنبيه، ساعات الهدوء، الملخص الليلي، وتوقيت تنبيه كل فترة.',
-    keywords: 'تنبيهات إشعارات ntfy قناة رابط توكن هدوء ملخص ليلي نسخ احتياطي تذكير',
+    subtitle: 'تفعيل إشعارات الجهاز المباشرة (Web Push) وساعات الهدوء والملخص الليلي وقناة ntfy البديلة.',
+    tooltipDesc: 'إشعارات Web Push المباشرة، ساعات الهدوء، الملخص الليلي، توقيت كل فترة، وإعدادات ntfy البديلة.',
+    keywords: 'تنبيهات إشعارات web push إشعار جهاز ntfy قناة رابط توكن هدوء ملخص ليلي نسخ احتياطي تذكير',
     icon: <IconBell size="sm" />,
   },
   {
@@ -208,25 +235,55 @@ const NAV_SECTIONS: readonly NavSectionDefinition[] = [
   {
     key: 'backup',
     groupId: 'system',
-    navLabel: 'النسخ الاحتياطي والحساب',
-    paneTitle: 'النسخ الاحتياطي والحساب',
-    subtitle: 'تصدير واستيراد JSON، ترقية القوالب بأمان، سجل الأحداث والتشخيص، وإدارة الجلسة.',
-    tooltipDesc: 'نسخة كاملة أو طوارئ، استيراد، دمج القوالب، تصفير آمن، سجل الأحداث، كلمة المرور، والخروج.',
-    keywords: 'نسخ احتياطي تصدير استيراد json قوالب تصفير سجل أحداث تشخيص أداء حساب كلمة مرور خروج',
+    navLabel: 'النسخ الاحتياطي والسجلات',
+    paneTitle: 'النسخ الاحتياطي والسجلات',
+    subtitle: 'تصدير واستيراد JSON، ترقية القوالب بأمان، تصفير الجدول، وسجل الأحداث والتشخيص.',
+    tooltipDesc: 'نسخة كاملة أو طوارئ، استيراد، دمج القوالب، تصفير آمن، سجل الأحداث والتشخيص.',
+    keywords: 'نسخ احتياطي تصدير استيراد json قوالب تصفير سجل أحداث تشخيص أداء',
+    icon: <IconDownload size="sm" />,
+  },
+  {
+    key: 'account',
+    groupId: 'system',
+    navLabel: 'الحساب والأمان',
+    paneTitle: 'الحساب والأمان',
+    subtitle: 'الهوية والاسم الظاهر، ربط حساب Google، تعيين أو تغيير كلمة المرور، وإدارة الجلسات.',
+    tooltipDesc: 'الاسم الظاهر، ربط أو فك ربط Google، كلمة المرور، تسجيل الخروج من كل الأجهزة أو هذا الجهاز.',
+    keywords: 'حساب أمان هوية اسم ظاهر google جوجل ربط فك كلمة مرور جلسات خروج',
     icon: <IconLock size="sm" />,
+  },
+  {
+    key: 'owner',
+    groupId: 'system',
+    navLabel: 'إدارة السيرفر',
+    paneTitle: 'إدارة السيرفر',
+    subtitle: 'لوحة تحكم مدير السيرفر: صحة الخدمة، سياسة التسجيل، أكواد الدعوة، حسابات الأصدقاء، والإعلانات.',
+    tooltipDesc: 'إدارة الخادم، الدعوات، حسابات الأعضاء بخصوصية تامة، وإعلانات الجرس.',
+    keywords: 'إدارة سيرفر مالك owner دعوات تسجيل حسابات إعلانات صحة',
+    icon: <IconServerShield />,
   },
 ];
 
 interface SettingsViewProps {
   onStatusMessage?: (msg: string) => void;
+  initialSection?: string | null;
+  onConsumeInitialSection?: () => void;
+  onOpenChangelog?: () => void;
+  onCheckForUpdates?: () => void;
   requestedSection?: { key: SettingsSectionKey; nonce: number } | null;
 }
 
 export function SettingsView({
   onStatusMessage,
+  initialSection,
+  onConsumeInitialSection,
+  onOpenChangelog,
+  onCheckForUpdates,
   requestedSection,
 }: SettingsViewProps) {
   const {
+    currentUser,
+    appVersion,
     isOnline,
     settings,
     periods,
@@ -235,20 +292,42 @@ export function SettingsView({
     outbox,
   } = useMohasba();
 
-  const [activeSection, setActiveSection] = useActiveSettingsSection();
+  const isOwner = Boolean(currentUser?.is_owner);
+  const [rawActiveSection, setActiveSection] = useActiveSettingsSection();
+  const activeSection: SettingsSectionKey =
+    rawActiveSection === 'owner' && !isOwner ? 'general' : rawActiveSection;
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
-    if (requestedSection && VALID_SECTION_KEYS.has(requestedSection.key)) {
+    if (!initialSection) return;
+    if (
+      VALID_SECTION_KEYS.has(initialSection) &&
+      (initialSection !== 'owner' || isOwner)
+    ) {
+      setActiveSection(initialSection as SettingsSectionKey);
+    }
+    onConsumeInitialSection?.();
+  }, [initialSection, isOwner, onConsumeInitialSection, setActiveSection]);
+
+  useEffect(() => {
+    if (
+      requestedSection &&
+      VALID_SECTION_KEYS.has(requestedSection.key) &&
+      (requestedSection.key !== 'owner' || isOwner)
+    ) {
       setActiveSection(requestedSection.key);
     }
-  }, [requestedSection, setActiveSection]);
+  }, [requestedSection, isOwner, setActiveSection]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleOpenSection = (e: Event) => {
       const detail = (e as CustomEvent<unknown>).detail;
-      if (typeof detail === 'string' && VALID_SECTION_KEYS.has(detail)) {
+      if (
+        typeof detail === 'string' &&
+        VALID_SECTION_KEYS.has(detail) &&
+        (detail !== 'owner' || isOwner)
+      ) {
         setActiveSection(detail as SettingsSectionKey);
       }
     };
@@ -259,7 +338,7 @@ export function SettingsView({
         handleOpenSection,
       );
     };
-  }, [setActiveSection]);
+  }, [isOwner, setActiveSection]);
 
   const navGroupsRef = useRef<HTMLElement | null>(null);
 
@@ -314,23 +393,29 @@ export function SettingsView({
     [outbox],
   );
 
+  const visibleNavSections = useMemo(
+    () => NAV_SECTIONS.filter((sec) => sec.key !== 'owner' || isOwner),
+    [isOwner],
+  );
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredSections = useMemo(() => {
-    if (!normalizedQuery) return NAV_SECTIONS;
-    return NAV_SECTIONS.filter(
+    if (!normalizedQuery) return visibleNavSections;
+    return visibleNavSections.filter(
       (sec) =>
         sec.navLabel.toLowerCase().includes(normalizedQuery) ||
         sec.paneTitle.toLowerCase().includes(normalizedQuery) ||
         sec.subtitle.toLowerCase().includes(normalizedQuery) ||
         sec.keywords.toLowerCase().includes(normalizedQuery),
     );
-  }, [normalizedQuery]);
+  }, [normalizedQuery, visibleNavSections]);
 
   const activeDef = useMemo(
     () =>
-      NAV_SECTIONS.find((sec) => sec.key === activeSection) ?? NAV_SECTIONS[0]!,
-    [activeSection],
+      visibleNavSections.find((sec) => sec.key === activeSection) ??
+      visibleNavSections[0]!,
+    [activeSection, visibleNavSections],
   );
 
   const renderNavMeta = (key: SettingsSectionKey): React.ReactNode => {
@@ -368,6 +453,12 @@ export function SettingsView({
             {attentionCount}
           </span>
         ) : null;
+      case 'account':
+        return currentUser?.google_linked ? (
+          <span className="settings-status-dot is-on" aria-label="Google مرتبط" />
+        ) : null;
+      case 'owner':
+        return <span className="settings-nav-badge">مالك</span>;
       default:
         return null;
     }
@@ -427,6 +518,23 @@ export function SettingsView({
             <span className="count-chip">JSON</span>
           </>
         );
+      case 'account':
+        return (
+          <>
+            {currentUser?.username && (
+              <span className="count-chip">
+                <bdi dir="ltr">@{currentUser.username}</bdi>
+              </span>
+            )}
+            <span
+              className={`rate-pill ${currentUser?.google_linked ? 'good' : 'warn'}`}
+            >
+              {currentUser?.google_linked ? 'Google مرتبط' : 'بدون Google'}
+            </span>
+          </>
+        );
+      case 'owner':
+        return <span className="rate-pill good">مدير السيرفر</span>;
     }
   };
 
@@ -446,8 +554,55 @@ export function SettingsView({
         return <ShortcutsSection />;
       case 'backup':
         return <BackupAuditSection onStatusMessage={onStatusMessage} />;
+      case 'account':
+        return <AccountSecuritySection onStatusMessage={onStatusMessage} />;
+      case 'owner':
+        return isOwner ? (
+          <OwnerPanelSection onStatusMessage={onStatusMessage} />
+        ) : (
+          <GeneralPreferencesSection />
+        );
     }
   };
+
+  const displayVersion = appVersion || APP_VERSION;
+
+  const renderVersionFooterCard = (variant: 'desktop' | 'mobile') => (
+    <div
+      className={`settings-version-footer is-${variant}`}
+      data-testid={
+        variant === 'desktop'
+          ? 'settings-version-footer'
+          : 'settings-version-footer-mobile'
+      }
+    >
+      <div className="settings-version-meta">
+        <span className="settings-version-title">
+          جدول المحاسبة · <bdi dir="ltr">v{displayVersion}</bdi>
+        </span>
+      </div>
+      <div className="settings-version-actions">
+        <button
+          type="button"
+          className="btn btn-sm"
+          data-testid={`settings-open-changelog-${variant}`}
+          onClick={() => onOpenChangelog?.()}
+        >
+          <span>سجل التحديثات</span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          data-testid={`settings-check-updates-${variant}`}
+          disabled={!isOnline}
+          onClick={() => onCheckForUpdates?.()}
+        >
+          <IconRefresh size="sm" />
+          <span>فحص التحديثات</span>
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="settings-page" aria-label={AR_STRINGS.settings.title}>
@@ -576,6 +731,8 @@ export function SettingsView({
               })
             )}
           </nav>
+
+          {renderVersionFooterCard('desktop')}
         </aside>
 
         <section
@@ -600,6 +757,8 @@ export function SettingsView({
           </div>
         </section>
       </div>
+
+      {renderVersionFooterCard('mobile')}
     </div>
   );
 }

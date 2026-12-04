@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import type {
+  AppBadgeMode,
   DefaultHomeView,
   DefaultWeekMode,
   EnterKeyMode,
@@ -117,6 +118,33 @@ const CROSSHAIR_MOTION_OPTIONS: ReadonlyArray<{
   },
 ];
 
+const APP_BADGE_MODE_OPTIONS: ReadonlyArray<{
+  value: AppBadgeMode;
+  label: string;
+  desc: string;
+}> = [
+  {
+    value: 'off',
+    label: 'مغلق',
+    desc: 'لا يعرض أي عدّاد رقمي على أيقونة التطبيق المثبت.',
+  },
+  {
+    value: 'current_period',
+    label: 'المتبقي في الفترة الحالية',
+    desc: 'يعرض عدد الأعمال المتبقية غير المسجلة في الفترة النشطة الآن.',
+  },
+  {
+    value: 'today_remaining',
+    label: 'متبقي اليوم كله',
+    desc: 'يعرض إجمالي الأعمال غير المسجلة المتبقية في يومك المحاسبي.',
+  },
+  {
+    value: 'open_qadaa',
+    label: 'القضاء المفتوح',
+    desc: 'يعرض عدد بنود القضاء المفتوحة التي تنتظر التسديد.',
+  },
+];
+
 export function GeneralPreferencesSection() {
   const { settings, isOnline, updateSettings } = useMohasba();
   const crosshairPrefs = useCrosshairPrefs();
@@ -151,6 +179,7 @@ export function GeneralPreferencesSection() {
       show_normal_day_badge: boolean;
       exclude_multi_bound_from_bulk_done: boolean;
       ntfy_multi_bound_last_only: boolean;
+      app_badge_mode: AppBadgeMode;
     }>,
     successText: string,
   ) => {
@@ -419,6 +448,56 @@ export function GeneralPreferencesSection() {
                   onChange={(e) => setCelebrationsEnabled(e.target.checked)}
                 />
               </label>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-title" id="app-badge-mode-label">
+                عدّاد أيقونة التطبيق (<bdi dir="ltr">App Badge</bdi>)
+              </span>
+              <span className="settings-row-desc">
+                يحدّث الرقم الظاهر على أيقونة التطبيق المثبت (PWA) في أنظمة الهواتف والحاسوب الداعمة.
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <div
+                className="pref-seg-group"
+                role="radiogroup"
+                aria-labelledby="app-badge-mode-label"
+                data-testid="pref-app-badge-mode"
+              >
+                {APP_BADGE_MODE_OPTIONS.map((opt) => {
+                  const checked =
+                    (settings.app_badge_mode ?? 'current_period') === opt.value;
+                  return (
+                    <Tooltip
+                      key={opt.value}
+                      content={opt.label}
+                      description={opt.desc}
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={checked}
+                        className="pref-seg-btn"
+                        data-testid={`pref-app-badge-${opt.value}`}
+                        disabled={!isOnline}
+                        onClick={() => {
+                          if (!checked) {
+                            commitPatch(
+                              { app_badge_mode: opt.value },
+                              `تم ضبط عدّاد أيقونة التطبيق إلى «${opt.label}».`,
+                            );
+                          }
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    </Tooltip>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

@@ -138,3 +138,113 @@ self.addEventListener('fetch', (event) => {
     );
   }
 });
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    (async () => {
+      let payload = null;
+      if (event.data) {
+        try {
+          payload = event.data.json();
+        } catch {
+          try {
+            const rawText = event.data.text();
+            if (rawText) {
+              payload = { body: rawText };
+            }
+          } catch {
+            payload = null;
+          }
+        }
+      }
+
+      const title =
+        payload && typeof payload.title === 'string' && payload.title.trim()
+          ? payload.title.trim()
+          : 'جدول المحاسبة';
+      const body =
+        payload && typeof payload.body === 'string' && payload.body.trim()
+          ? payload.body.trim()
+          : 'تذكير جديد بالمحاسبة اليومية.';
+      const tag =
+        payload && typeof payload.tag === 'string' && payload.tag.trim()
+          ? payload.tag.trim()
+          : 'mohasba-reminder';
+      const rawUrl =
+        payload && typeof payload.url === 'string' && payload.url.trim()
+          ? payload.url.trim()
+          : '/';
+
+      await self.registration.showNotification(title, {
+        body,
+        icon: '/icons/icon-192.png',
+        badge: '/icons/badge-96.png',
+        tag,
+        dir: 'rtl',
+        lang: 'ar',
+        data: { url: rawUrl },
+      });
+
+      if (
+        payload &&
+        typeof payload.badgeCount === 'number' &&
+        Number.isFinite(payload.badgeCount) &&
+        payload.badgeCount >= 0
+      ) {
+        const count = Math.floor(payload.badgeCount);
+        if (typeof navigator !== 'undefined' && typeof navigator.setAppBadge === 'function') {
+          navigator.setAppBadge(count).catch(() => {});
+        }
+      }
+    })(),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+
+  const rawTarget =
+    event.notification?.data && typeof event.notification.data.url === 'string'
+      ? event.notification.data.url
+      : '/';
+
+  let targetUrl = `${self.location.origin}/`;
+  try {
+    const resolved = new URL(rawTarget, self.location.origin);
+    if (resolved.origin === self.location.origin) {
+      targetUrl = resolved.href;
+    }
+  } catch {
+    targetUrl = `${self.location.origin}/`;
+  }
+
+  event.waitUntil(
+    (async () => {
+      const windowClients = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+
+      for (const client of windowClients) {
+        try {
+          const clientUrl = new URL(client.url);
+          if (clientUrl.origin === self.location.origin && 'focus' in client) {
+            await client.focus();
+            if ('navigate' in client) {
+              try {
+                await client.navigate(targetUrl);
+              } catch {
+                await self.clients.openWindow(targetUrl);
+              }
+            }
+            return;
+          }
+        } catch {
+          // ignore invalid client URL
+        }
+      }
+
+      await self.clients.openWindow(targetUrl);
+    })(),
+  );
+});

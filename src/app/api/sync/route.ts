@@ -9,6 +9,7 @@ export const dynamic = 'force-dynamic';
 const SyncRequestSchema = z.object({
   device_id: z.string().uuid(),
   expected_user_id: z.string().uuid().optional(),
+  expected_workspace_epoch: z.number().int().min(1).optional(),
   mutations: z.array(SyncMutationSchema).min(1).max(50),
 });
 
@@ -43,6 +44,7 @@ export async function POST(req: Request): Promise<Response> {
         userId: user.id,
         deviceId: body.data.device_id,
         mutations: body.data.mutations,
+        expectedWorkspaceEpoch: body.data.expected_workspace_epoch,
         requestId,
       });
 

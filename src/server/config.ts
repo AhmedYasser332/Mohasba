@@ -5,6 +5,12 @@ export interface RuntimeConfig {
   sessionSecret: string | null;
   inviteCode: string | null;
   appUrl: string | null;
+  ownerUsername: string | null;
+  googleClientId: string | null;
+  googleClientSecret: string | null;
+  vapidPublicKey: string | null;
+  vapidPrivateKey: string | null;
+  vapidSubject: string | null;
   nodeEnv: string;
   isProduction: boolean;
 }
@@ -14,9 +20,61 @@ function trimToNull(value: string | undefined): string | null {
   return trimmed ? trimmed : null;
 }
 
+function isValidHttpUrl(value: string | null): boolean {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isValidVapidSubject(value: string | null): boolean {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:') {
+      return Boolean(parsed.hostname);
+    }
+    if (parsed.protocol === 'mailto:') {
+      return parsed.pathname.trim().length > 0;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true only when Google OAuth 2.0 + PKCE has both credentials AND a valid
+ * http(s) APP_URL (required behind Docker/Caddy reverse proxies for redirect_uri).
+ */
+export function isGoogleOAuthConfigured(config: RuntimeConfig): boolean {
+  return Boolean(
+    config.googleClientId &&
+      config.googleClientSecret &&
+      isValidHttpUrl(config.appUrl),
+  );
+}
+
+/**
+ * Returns true only when Native Web Push has both VAPID keys AND a valid RFC 8292
+ * subject (`mailto:` address or `https:` URL).
+ */
+export function isWebPushConfigured(config: RuntimeConfig): boolean {
+  return Boolean(
+    config.vapidPublicKey &&
+      config.vapidPrivateKey &&
+      isValidVapidSubject(config.vapidSubject),
+  );
+}
+
 /**
  * Loads server runtime configuration from an injected env map (defaults to `process.env`).
- * Keeps `src/server/*` free of hidden globals for Node 20 and Cloudflare Workers parity.
  */
 export function loadRuntimeConfig(
   env: Record<string, string | undefined> = process.env,
@@ -34,6 +92,7 @@ export function loadRuntimeConfig(
   }
 
   const nodeEnv = trimToNull(env.NODE_ENV) ?? 'development';
+  const rawOwner = trimToNull(env.OWNER_USERNAME);
 
   return {
     supabaseUrl,
@@ -42,6 +101,12 @@ export function loadRuntimeConfig(
     sessionSecret: trimToNull(env.SESSION_SECRET),
     inviteCode: trimToNull(env.INVITE_CODE),
     appUrl: trimToNull(env.APP_URL),
+    ownerUsername: rawOwner ? rawOwner.toLowerCase() : null,
+    googleClientId: trimToNull(env.GOOGLE_CLIENT_ID),
+    googleClientSecret: trimToNull(env.GOOGLE_CLIENT_SECRET),
+    vapidPublicKey: trimToNull(env.VAPID_PUBLIC_KEY),
+    vapidPrivateKey: trimToNull(env.VAPID_PRIVATE_KEY),
+    vapidSubject: trimToNull(env.VAPID_SUBJECT),
     nodeEnv,
     isProduction: nodeEnv === 'production',
   };

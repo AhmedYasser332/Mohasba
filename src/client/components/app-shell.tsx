@@ -14,9 +14,11 @@ import {
   SHORTCUT_DEFINITIONS,
   formatShortcutKeycaps,
   getShortcutDefinition,
+  isSafeInternalHref,
   isShortcutCustomized,
   matchesShortcutEvent,
   resolveEffectiveShortcuts,
+  shouldShowWhatsNewModal,
   type ExportSnapshot,
 } from '@/domain';
 import {
@@ -28,13 +30,16 @@ import {
   recordDebugEvent,
 } from '../observability/debug-log';
 import { usePersistedNullableBoolean } from '../utils/disclosure-storage';
+import { AnnouncementBanner, AnnouncementModal } from './announcement-banner';
 import { AppDialog } from './app-dialog';
 import { AuthGate } from './auth-gate';
+import { BellInbox, type BellInboxTab } from './bell-inbox';
 import { CelebrationLayer } from './celebration-layer';
 import {
   CellEditorDialog,
   type CellEditorTarget,
 } from './cell-editor-dialog';
+import { EpochMismatchDialog } from './epoch-mismatch-dialog';
 import {
   IconAnalytics,
   IconCross,
@@ -53,6 +58,7 @@ import {
 import { OnboardingWizard } from './onboarding/onboarding-wizard';
 import { OnboardingTutorial } from './onboarding-tutorial';
 import { Tooltip } from './tooltip';
+import { WhatsNewModal } from './whats-new-modal';
 import { AnalyticsView } from './views/analytics-view';
 import { NowView } from './views/now-view';
 import { QadaaView } from './views/qadaa-view';
@@ -67,6 +73,7 @@ interface UrlParamsState {
   period: string | null;
   date: string | null;
   tab: string | null;
+  section: string | null;
 }
 
 const VALID_VIEWS = new Set<AppView>([
@@ -94,6 +101,7 @@ function parseUrlParams(search: string): UrlParamsState {
     period: params.get('period'),
     date,
     tab: params.get('tab'),
+    section: params.get('section'),
   };
 }
 
@@ -107,6 +115,8 @@ function buildSearchString(state: UrlParamsState): string {
     if (state.date) params.set('date', state.date);
   } else if (state.view === 'qadaa' && state.tab) {
     params.set('tab', state.tab);
+  } else if (state.view === 'settings' && state.section) {
+    params.set('section', state.section);
   }
   const qs = params.toString();
   return qs ? `?${qs}` : '/';
@@ -231,6 +241,9 @@ export function MohasbaAppShell() {
     hydrated,
     authStatus,
     currentUser,
+    epochMismatch,
+    bellAnnouncements,
+    markBellRead,
     isOnline,
     isSyncing,
     isIosA2hsPromptVisible,
@@ -257,6 +270,8 @@ export function MohasbaAppShell() {
     buildOfflineExport,
     login,
     register,
+    completeGoogleSignup,
+    resetPasswordWithToken,
     initOnboarding,
     importBackupChunk,
     signOut,
@@ -268,6 +283,7 @@ export function MohasbaAppShell() {
     period: null,
     date: null,
     tab: null,
+    section: null,
   });
   const theme = useSyncExternalStore(
     subscribeThemeChange,
@@ -283,6 +299,12 @@ export function MohasbaAppShell() {
   const [userNavigated, setUserNavigated] = useState(false);
   const [hasExplicitInitialUrl, setHasExplicitInitialUrl] = useState(false);
   const [syncPopoverOpen, setSyncPopoverOpen] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [bellTab, setBellTab] = useState<BellInboxTab>('notifications');
+  const [whatsNewDismissedForUserId, setWhatsNewDismissedForUserId] = useState<
+    string | null
+  >(null);
+  const [tutorialOverlayOpen, setTutorialOverlayOpen] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
   const [iosNoticeDismissed, setIosNoticeDismissed] = useState(false);
 
@@ -302,6 +324,26 @@ export function MohasbaAppShell() {
   const [manualSyncing, setManualSyncing] = useState(false);
 
   useEffect(() => installGlobalDebugErrorHandlers(), []);
+
+  const currentUserDismissKey = currentUser?.id ?? '__anon__';
+  const whatsNewDismissedSession =
+    whatsNewDismissedForUserId === currentUserDismissKey;
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+      return;
+    }
+    const checkTutorial = () => {
+      setTutorialOverlayOpen(
+        document.querySelector('[data-testid="onboarding-tutorial-overlay"]') !==
+          null,
+      );
+    };
+    checkTutorial();
+    const observer = new MutationObserver(checkTutorial);
+    observer.observe(document.body, { childList: true });
+    return () => observer.disconnect();
+  }, []);
 
   const syncWrapRef = useRef<HTMLDivElement | null>(null);
   const syncBadgeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -395,7 +437,8 @@ export function MohasbaAppShell() {
         params.has('view') ||
         params.has('period') ||
         params.has('date') ||
-        params.has('tab');
+        params.has('tab') ||
+        params.has('section');
       setHasExplicitInitialUrl(hasParams);
       setUrlState(parseUrlParams(window.location.search));
     };
@@ -439,6 +482,7 @@ export function MohasbaAppShell() {
         period: null,
         date: null,
         tab: null,
+        section: null,
       });
       window.history.replaceState(null, '', target);
     }
@@ -459,6 +503,7 @@ export function MohasbaAppShell() {
           period: null,
           date: null,
           tab: view === 'qadaa' ? tab : null,
+          section: null,
         },
         'push',
       );
@@ -476,12 +521,86 @@ export function MohasbaAppShell() {
           period: null,
           date: null,
           tab: null,
+          section: null,
         },
         'replace',
       );
     },
     [updateUrlState],
   );
+
+  const handleConsumeInitialSection = useCallback(() => {
+    setUrlState((prev) =>
+      prev.section === null ? prev : { ...prev, section: null },
+    );
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('section')) {
+        params.delete('section');
+        const qs = params.toString();
+        window.history.replaceState(null, '', qs ? `?${qs}` : '/');
+      }
+    }
+  }, []);
+
+  const navigateInternalHref = useCallback(
+    (href: string) => {
+      if (!isSafeInternalHref(href) || typeof window === 'undefined') return;
+      const url = new URL(href, window.location.origin);
+      const nextState = parseUrlParams(url.search);
+      setShellMessage(null);
+      setSignedOutNotice(false);
+      setBellOpen(false);
+      setSyncPopoverOpen(false);
+      updateUrlState(nextState, 'push');
+    },
+    [updateUrlState],
+  );
+
+  const handleOpenChangelog = useCallback(() => {
+    setSyncPopoverOpen(false);
+    setBellTab('whats_new');
+    setBellOpen(true);
+  }, []);
+
+  const handleCheckForUpdates = useCallback(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      setSignedOutNotice(false);
+      setShellMessageAutoClear(true);
+      setShellMessage('أنت تستخدم أحدث إصدار متاح من التطبيق.');
+      setShellMessageSeq((seq) => seq + 1);
+      return;
+    }
+    void navigator.serviceWorker
+      .getRegistration()
+      .then(async (reg) => {
+        if (!reg) {
+          setSignedOutNotice(false);
+          setShellMessageAutoClear(true);
+          setShellMessage('أنت تستخدم أحدث إصدار متاح من التطبيق.');
+          setShellMessageSeq((seq) => seq + 1);
+          return;
+        }
+        await reg.update();
+        setSignedOutNotice(false);
+        if (reg.waiting || swUpdateAvailable) {
+          setShellMessageAutoClear(false);
+          setShellMessage(
+            'يتوفر تحديث جديد — اضغط «تحديث الآن» في أعلى الصفحة.',
+          );
+        } else {
+          setShellMessageAutoClear(true);
+          setShellMessage('تم التحقق — تطبيقك محدّث على آخر إصدار.');
+        }
+        setShellMessageSeq((seq) => seq + 1);
+      })
+      .catch(() => {
+        setSignedOutNotice(false);
+        setShellMessageAutoClear(true);
+        setShellMessage('تعذر التحقق من التحديثات حالياً — حاول لاحقاً.');
+        setShellMessageSeq((seq) => seq + 1);
+      });
+  }, [swUpdateAvailable]);
 
   useEffect(() => {
     if (!shellMessage || !shellMessageAutoClear) return;
@@ -655,6 +774,7 @@ export function MohasbaAppShell() {
               view: 'now',
               date: null,
               period: null,
+              section: null,
             },
             'replace',
           );
@@ -739,6 +859,7 @@ export function MohasbaAppShell() {
               view: 'now',
               date: null,
               period: null,
+              section: null,
             },
             'replace',
           );
@@ -795,6 +916,7 @@ export function MohasbaAppShell() {
             view: settings?.default_home_view ?? 'now',
             date: null,
             period: null,
+            section: null,
           },
           'replace',
         );
@@ -931,6 +1053,62 @@ export function MohasbaAppShell() {
     () => formatLastSynced(lastSyncedAt),
     [lastSyncedAt],
   );
+
+  // Modal Priority Queue: EpochMismatchDialog > Onboarding/Tutorial > AnnouncementModal > WhatsNewModal
+  const tutorialDismissedLocal =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return (
+          window.localStorage.getItem('mohasba.ui.tutorial-dismissed') !== null
+        );
+      } catch {
+        return false;
+      }
+    })();
+
+  const isTutorialPending =
+    showWorkspaceViews &&
+    settings !== null &&
+    settings.tutorial_completed_at === null &&
+    !tutorialDismissedLocal;
+  const isTutorialBlocking = tutorialOverlayOpen || isTutorialPending;
+  const isEpochModalActive = authStatus === 'unlocked' && epochMismatch !== null;
+  const isOtherDialogOpen = cellEditorTarget !== null || shortcutsHelpOpen;
+
+  const activeModalAnnouncement = useMemo(() => {
+    if (!showWorkspaceViews) return null;
+    const modals = bellAnnouncements.filter(
+      (item) => item.display_mode === 'modal' && !item.dismissed_at,
+    );
+    if (modals.length === 0) return null;
+    return (
+      [...modals].sort((a, b) =>
+        b.created_at.localeCompare(a.created_at),
+      )[0] ?? null
+    );
+  }, [bellAnnouncements, showWorkspaceViews]);
+
+  const showAnnouncementModal =
+    !isEpochModalActive &&
+    showWorkspaceViews &&
+    !isTutorialBlocking &&
+    !isOtherDialogOpen &&
+    activeModalAnnouncement !== null;
+
+  const showWhatsNewModal =
+    !isEpochModalActive &&
+    showWorkspaceViews &&
+    !isTutorialBlocking &&
+    !isOtherDialogOpen &&
+    !showAnnouncementModal &&
+    !whatsNewDismissedSession &&
+    settings !== null &&
+    shouldShowWhatsNewModal({
+      lastSeenVersion: settings.last_seen_changelog_version ?? null,
+      onboardingCompleted: settings.onboarding_completed,
+      tutorialCompletedAt: settings.tutorial_completed_at ?? null,
+    });
 
   return (
     <div
@@ -1106,7 +1284,10 @@ export function MohasbaAppShell() {
                   aria-label={syncLabel}
                   aria-expanded={syncPopoverOpen}
                   aria-controls="sync-popover-panel"
-                  onClick={() => setSyncPopoverOpen((prev) => !prev)}
+                  onClick={() => {
+                    setBellOpen(false);
+                    setSyncPopoverOpen((prev) => !prev);
+                  }}
                 >
                   {syncBadge.state === 'syncing' ? (
                     <span className="sync-spinner" aria-hidden="true" />
@@ -1128,6 +1309,21 @@ export function MohasbaAppShell() {
                   )}
                 </button>
               </Tooltip>
+
+              {showWorkspaceViews && (
+                <BellInbox
+                  open={bellOpen}
+                  activeTab={bellTab}
+                  onOpenChange={(next) => {
+                    setBellOpen(next);
+                    if (next) {
+                      setSyncPopoverOpen(false);
+                    }
+                  }}
+                  onTabChange={setBellTab}
+                  onNavigateHref={navigateInternalHref}
+                />
+              )}
 
               <Tooltip
                 content={themeTooltipLabel}
@@ -1400,6 +1596,8 @@ export function MohasbaAppShell() {
               outboxCount={outbox.length}
               onLogin={login}
               onRegister={register}
+              onCompleteGoogleSignup={completeGoogleSignup}
+              onResetPasswordWithToken={resetPasswordWithToken}
               onDownloadEmergencyExport={handleDownloadEmergencyExport}
               onSuccess={() => {
                 setShellMessage(null);
@@ -1439,6 +1637,10 @@ export function MohasbaAppShell() {
             </section>
           )}
 
+          {showWorkspaceViews && (
+            <AnnouncementBanner onNavigateHref={navigateInternalHref} />
+          )}
+
           {/* 5 Core Views (Eagerly Bundled for Offline Tab Switching) */}
           {showWorkspaceViews && effectiveUrlState.view === 'now' && (
             <NowView
@@ -1449,6 +1651,7 @@ export function MohasbaAppShell() {
                     ...effectiveUrlState,
                     view: 'now',
                     date: d === todayIslamicDate ? null : d,
+                    section: null,
                   },
                   'replace',
                 )
@@ -1456,7 +1659,12 @@ export function MohasbaAppShell() {
               selectedPeriodId={effectiveUrlState.period}
               onSelectPeriodId={(periodId) =>
                 updateUrlState(
-                  { ...effectiveUrlState, view: 'now', period: periodId },
+                  {
+                    ...effectiveUrlState,
+                    view: 'now',
+                    period: periodId,
+                    section: null,
+                  },
                   'replace',
                 )
               }
@@ -1467,6 +1675,7 @@ export function MohasbaAppShell() {
                     view: 'now',
                     date: d === todayIslamicDate ? null : d,
                     period: periodId,
+                    section: null,
                   },
                   'replace',
                 )
@@ -1478,6 +1687,7 @@ export function MohasbaAppShell() {
                     view: 'now',
                     date: null,
                     period: null,
+                    section: null,
                   },
                   'replace',
                 )
@@ -1502,7 +1712,7 @@ export function MohasbaAppShell() {
               activeTab={effectiveUrlState.tab}
               onSelectTab={(tab) =>
                 updateUrlState(
-                  { ...effectiveUrlState, view: 'qadaa', tab },
+                  { ...effectiveUrlState, view: 'qadaa', tab, section: null },
                   'replace',
                 )
               }
@@ -1517,6 +1727,10 @@ export function MohasbaAppShell() {
 
           {showWorkspaceViews && effectiveUrlState.view === 'settings' && (
             <SettingsView
+              initialSection={effectiveUrlState.section}
+              onConsumeInitialSection={handleConsumeInitialSection}
+              onOpenChangelog={handleOpenChangelog}
+              onCheckForUpdates={handleCheckForUpdates}
               onStatusMessage={(msg) => {
                 setShellMessageAutoClear(false);
                 if (msg === 'signed_out') {
@@ -1559,11 +1773,13 @@ export function MohasbaAppShell() {
       {/* Subtle Architectural Completion Milestones Layer */}
       <CelebrationLayer />
 
-      {/* Live Spotlight Onboarding Tutorial */}
-      <OnboardingTutorial
-        activeView={effectiveUrlState.view}
-        onNavigateView={handleTourNavigate}
-      />
+      {/* Live Spotlight Onboarding Tutorial (Suppressed while EpochMismatchDialog is active) */}
+      {!isEpochModalActive && (
+        <OnboardingTutorial
+          activeView={effectiveUrlState.view}
+          onNavigateView={handleTourNavigate}
+        />
+      )}
 
       {/* Live 5-Second Undo Toast */}
       {activeUndoToast && (
@@ -1773,6 +1989,31 @@ export function MohasbaAppShell() {
           </div>
         </div>
       </AppDialog>
+
+      {/* Priority 1: Non-Destructive Workspace Epoch Mismatch Dialog */}
+      {authStatus === 'unlocked' && epochMismatch !== null && (
+        <EpochMismatchDialog />
+      )}
+
+      {/* Priority 3: Owner Modal Announcement */}
+      <AnnouncementModal
+        open={showAnnouncementModal}
+        announcement={activeModalAnnouncement}
+        onNavigateHref={navigateInternalHref}
+        onDismiss={(id) => {
+          void markBellRead({ dismiss_announcement_ids: [id] });
+        }}
+      />
+
+      {/* Priority 4: One-Time What's New Modal */}
+      <WhatsNewModal
+        open={showWhatsNewModal}
+        onClose={() => setWhatsNewDismissedForUserId(currentUserDismissKey)}
+        onOpenFullChangelog={() => {
+          setWhatsNewDismissedForUserId(currentUserDismissKey);
+          handleOpenChangelog();
+        }}
+      />
     </div>
   );
 }

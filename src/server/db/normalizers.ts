@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { AppBadgeModeSchema } from '@/domain/badge';
 import {
   DefaultHomeViewSchema,
   DefaultWeekModeSchema,
@@ -23,6 +24,10 @@ export function normalizeAppSettingsRow(
   const parsedShortcuts = KeyboardShortcutsMapSchema.safeParse(
     row.keyboard_shortcuts ?? {},
   );
+  const parsedBadgeMode = AppBadgeModeSchema.safeParse(row.app_badge_mode);
+  const rawEpoch = Number(row.workspace_epoch);
+  const workspaceEpoch =
+    Number.isInteger(rawEpoch) && rawEpoch >= 1 ? rawEpoch : 1;
 
   return {
     id: 1,
@@ -81,6 +86,20 @@ export function normalizeAppSettingsRow(
       ? parsedEnterKeyMode.data
       : 'editor',
     keyboard_shortcuts: parsedShortcuts.success ? parsedShortcuts.data : {},
+    workspace_epoch: workspaceEpoch,
+    web_push_enabled:
+      row.web_push_enabled === undefined || row.web_push_enabled === null
+        ? true
+        : Boolean(row.web_push_enabled),
+    app_badge_mode: parsedBadgeMode.success
+      ? parsedBadgeMode.data
+      : 'current_period',
+    last_seen_changelog_version:
+      row.last_seen_changelog_version === null ||
+      row.last_seen_changelog_version === undefined ||
+      String(row.last_seen_changelog_version).trim() === ''
+        ? null
+        : String(row.last_seen_changelog_version).trim(),
     created_at:
       row.created_at === undefined ? undefined : String(row.created_at),
     updated_at:

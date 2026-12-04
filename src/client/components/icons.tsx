@@ -436,3 +436,77 @@ export function IconNote(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconSparkles(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+      <path d="M19 3v3" />
+      <path d="M17.5 4.5h3" />
+      <path d="M5 17v3" />
+      <path d="M3.5 18.5h3" />
+    </SvgIcon>
+  );
+}
+
+export function IconBolt(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <polygon points="13 2 4 14 12 14 11 22 20 10 12 10 13 2" />
+    </SvgIcon>
+  );
+}
+
+export function IconWrench(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a1.5 1.5 0 0 0 2.1 2.1l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.2 2.2-2.1-2.1 2.2-2.2z" />
+    </SvgIcon>
+  );
+}
+
+export function IconMegaphone(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M3 11v2a1 1 0 0 0 1 1h2l4 5h2l-2-5h3l6 3V6l-6 3H4a1 1 0 0 0-1 1z" />
+      <path d="M19 9.5a3 3 0 0 1 0 5" />
+    </SvgIcon>
+  );
+}
+
+export function IconShield(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M12 3l7 3v5c0 4.8-3 8.8-7 10-4-1.2-7-5.2-7-10V6l7-3z" />
+      <polyline points="9.5 12 11.2 13.8 14.8 10.2" />
+    </SvgIcon>
+  );
+}
+
+export function IconAlertTriangle(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M10.3 3.9L2.2 18a1.7 1.7 0 0 0 1.5 2.5h16.6a1.7 1.7 0 0 0 1.5-2.5L13.7 3.9a1.9 1.9 0 0 0-3.4 0z" />
+      <line x1="12" y1="9" x2="12" y2="13.5" />
+      <circle cx="12" cy="17" r="0.6" />
+    </SvgIcon>
+  );
+}
+
+export function IconArrowLeft(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <line x1="19" y1="12" x2="5" y2="12" />
+      <polyline points="11 18 5 12 11 6" />
+    </SvgIcon>
+  );
+}
+
+export function IconCheckCircle(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <polyline points="8.5 12.5 11 15 15.5 9.5" />
+    </SvgIcon>
+  );
+}

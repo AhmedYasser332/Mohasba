@@ -23,8 +23,6 @@ import {
 import {
   IconCopy,
   IconDownload,
-  IconExpiredAlert,
-  IconLogOut,
   IconPlus,
   IconRefresh,
   IconTrash,
@@ -63,9 +61,7 @@ export function BackupAuditSection({
   onStatusMessage,
 }: BackupAuditSectionProps) {
   const {
-    currentUser,
     isOnline,
-    isIosA2hsPromptVisible,
     periods,
     actions,
     targetVersions,
@@ -82,8 +78,6 @@ export function BackupAuditSection({
     retryAttentionItem,
     discardAttentionItem,
     exportAndDiscardAttentionItem,
-    changePassword,
-    signOut,
   } = useMohasba();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -110,19 +104,6 @@ export function BackupAuditSection({
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
-
-  const [confirmSignOut, setConfirmSignOut] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-
-  const [pwFormOpen, setPwFormOpen] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [pwBusy, setPwBusy] = useState(false);
-  const [pwFeedback, setPwFeedback] = useState<{
-    text: string;
-    isError: boolean;
-  } | null>(null);
 
   const [diagOpen, setDiagOpen] = useState(false);
   const diagEvents = useSyncExternalStore(
@@ -298,17 +279,20 @@ export function BackupAuditSection({
         `جاري استيراد البيانات الأساسية (${firstBatch.length} من ${logsToImport.length} سجل)...`,
       );
 
-      const firstRes = await importBackupChunk({
-        schema_version: 1,
-        settings: {
-          ...parsed.settings,
-          onboarding_completed: true,
+      const firstRes = await importBackupChunk(
+        {
+          schema_version: 1,
+          settings: {
+            ...parsed.settings,
+            onboarding_completed: true,
+          },
+          periods: parsed.periods ?? [],
+          actions: parsed.actions ?? [],
+          target_versions: parsed.target_versions ?? [],
+          daily_logs: firstBatch,
         },
-        periods: parsed.periods ?? [],
-        actions: parsed.actions ?? [],
-        target_versions: parsed.target_versions ?? [],
-        daily_logs: firstBatch,
-      });
+        { bumpWorkspaceEpoch: true },
+      );
 
       if (!firstRes.ok) {
         setBackupFeedback({
@@ -394,79 +378,6 @@ export function BackupAuditSection({
     setAuditOpen(nextOpen);
     if (nextOpen && isOnline) {
       void fetchAuditLogs();
-    }
-  };
-
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isOnline || pwBusy) return;
-
-    setPwFeedback(null);
-    if (!currentPassword) {
-      setPwFeedback({ text: 'أدخل كلمة المرور الحالية.', isError: true });
-      return;
-    }
-    if (newPassword.length < 6 || newPassword.length > 128) {
-      setPwFeedback({
-        text: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.',
-        isError: true,
-      });
-      return;
-    }
-    if (newPassword !== confirmNewPassword) {
-      setPwFeedback({
-        text: 'كلمتا المرور الجديدتان غير متطابقتين.',
-        isError: true,
-      });
-      return;
-    }
-
-    setPwBusy(true);
-    try {
-      const res = await changePassword(currentPassword, newPassword);
-      if (res.ok) {
-        setCurrentPassword('');
-        setNewPassword('');
-        setConfirmNewPassword('');
-        const msg =
-          'تم تحديث كلمة المرور بنجاح وإنهاء جميع الجلسات على الأجهزة الأخرى.';
-        setPwFeedback({ text: msg, isError: false });
-        onStatusMessage?.(msg);
-      } else if (res.errorCode === 'INVALID_CURRENT_PASSWORD') {
-        setPwFeedback({
-          text: 'كلمة المرور الحالية غير صحيحة.',
-          isError: true,
-        });
-      } else if (res.errorCode === 'RATE_LIMITED') {
-        setPwFeedback({
-          text: res.retryAfterSec
-            ? `محاولات متكررة — انتظر ${res.retryAfterSec} ثانية.`
-            : AR_STRINGS.errors.rateLimited,
-          isError: true,
-        });
-      } else {
-        setPwFeedback({
-          text: res.errorMessage ?? 'تعذر تحديث كلمة المرور.',
-          isError: true,
-        });
-      }
-    } finally {
-      setPwBusy(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    setSigningOut(true);
-    try {
-      const res = await signOut();
-      if (res.ok) {
-        setConfirmSignOut(false);
-        onStatusMessage?.('تم تسجيل الخروج بنجاح ومسح البيانات المحلية.');
-      } else {
-        onStatusMessage?.(res.errorMessage ?? 'تعذر تسجيل الخروج.');
-      }
-    } finally {
-      setSigningOut(false);
     }
   };
 
@@ -1015,230 +926,6 @@ export function BackupAuditSection({
                       ))}
                   </div>
                 )}
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Group 4: Account & Security */}
-      <section
-        className="settings-group"
-        data-testid="settings-account-section"
-        aria-labelledby="account-security-group"
-      >
-        <div className="settings-group-header">
-          <div className="settings-group-heading">
-            <h3 id="account-security-group" className="settings-group-title">
-              الحساب والأمان
-            </h3>
-            <p className="settings-group-desc">
-              إدارة كلمة المرور وجلسة الدخول على هذا المتصفح.
-            </p>
-          </div>
-          {currentUser && (
-            <div className="settings-group-actions">
-              <span
-                className="target-tag nums"
-                data-testid="settings-user-badge"
-              >
-                <bdi dir="ltr">@{currentUser.username}</bdi>
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="settings-group-body">
-          <div className="settings-row is-vertical">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="settings-row-info">
-                <span className="settings-row-title">كلمة المرور والجلسات</span>
-                <span className="settings-row-desc">
-                  تغيير كلمة المرور يبقي جلستك الحالية مفتوحة وينهى جميع الجلسات على الأجهزة الأخرى فوراً.
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn"
-                data-testid="change-password-toggle-btn"
-                aria-expanded={pwFormOpen}
-                disabled={!isOnline}
-                onClick={() => {
-                  setPwFormOpen((prev) => !prev);
-                  setPwFeedback(null);
-                }}
-              >
-                <span>{pwFormOpen ? 'إخفاء' : 'تغيير كلمة المرور'}</span>
-              </button>
-            </div>
-
-            {pwFormOpen && (
-              <form
-                className="password-change-form"
-                data-testid="change-password-form"
-                onSubmit={(e) => {
-                  void handleChangePassword(e);
-                }}
-                noValidate
-              >
-                <div className="field-grid">
-                  <label className="field-label">
-                    <span>كلمة المرور الحالية</span>
-                    <input
-                      type="password"
-                      className="field-input"
-                      autoComplete="current-password"
-                      data-testid="current-password-input"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                    />
-                  </label>
-                  <label className="field-label">
-                    <span>كلمة المرور الجديدة (6 أحرف على الأقل)</span>
-                    <input
-                      type="password"
-                      className="field-input"
-                      autoComplete="new-password"
-                      data-testid="new-password-input"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                    />
-                  </label>
-                  <label className="field-label">
-                    <span>تأكيد كلمة المرور الجديدة</span>
-                    <input
-                      type="password"
-                      className="field-input"
-                      autoComplete="new-password"
-                      data-testid="confirm-new-password-input"
-                      value={confirmNewPassword}
-                      onChange={(e) => setConfirmNewPassword(e.target.value)}
-                    />
-                  </label>
-                </div>
-                {pwFeedback && (
-                  <div
-                    className={`status-note ${pwFeedback.isError ? 'is-error' : ''}`}
-                    data-testid="change-password-feedback"
-                    role="status"
-                  >
-                    {pwFeedback.text}
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="submit"
-                    className="btn btn-live"
-                    data-testid="change-password-submit-btn"
-                    disabled={!isOnline || pwBusy}
-                    aria-busy={pwBusy}
-                  >
-                    {pwBusy && (
-                      <span className="btn-spinner" aria-hidden="true" />
-                    )}
-                    <span>
-                      {pwBusy ? 'جاري التحديث...' : 'حفظ كلمة المرور الجديدة'}
-                    </span>
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-
-          {isIosA2hsPromptVisible && (
-            <div className="settings-row is-vertical">
-              <div className="confirm-banner" role="note">
-                <strong>{AR_STRINGS.sync.iosAddToHomeTitle}</strong>
-                <span>{AR_STRINGS.sync.iosAddToHomeBody}</span>
-              </div>
-            </div>
-          )}
-
-          {syncBadge.activeCount > 0 && (
-            <div className="settings-row is-vertical">
-              <div
-                className="confirm-banner"
-                data-testid="signout-unsynced-warning"
-                role="alert"
-              >
-                <div className="flex items-center gap-2">
-                  <IconExpiredAlert size="sm" />
-                  <span>{AR_STRINGS.settings.signOutUnsyncedWarning}</span>
-                </div>
-                <div>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      void handleEmergencyExport();
-                    }}
-                  >
-                    <IconDownload size="sm" />
-                    <span>{AR_STRINGS.settings.exportEmergencyButton}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div className="settings-row is-vertical">
-            {confirmSignOut ? (
-              <div
-                className="confirm-banner"
-                data-testid="signout-confirm-banner"
-                role="alert"
-              >
-                <span>
-                  هل تريد تأكيد تسجيل الخروج؟ سيتم إنهاء الجلسة ومسح البيانات المخزنة محلياً على هذا المتصفح.
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    data-testid="signout-confirm-btn"
-                    disabled={signingOut}
-                    onClick={() => {
-                      void handleSignOut();
-                    }}
-                  >
-                    <IconLogOut size="sm" />
-                    <span>
-                      {signingOut
-                        ? 'جاري تسجيل الخروج...'
-                        : 'تأكيد تسجيل الخروج'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={signingOut}
-                    onClick={() => setConfirmSignOut(false)}
-                  >
-                    إلغاء
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="settings-row-info">
-                  <span className="settings-row-title">
-                    {AR_STRINGS.settings.signOutButton}
-                  </span>
-                  <span className="settings-row-desc">
-                    تسجيل الخروج يمسح البيانات المخزنة محلياً على هذا المتصفح بعد إنهاء الجلسة.
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  data-testid="signout-btn"
-                  disabled={signingOut}
-                  onClick={() => setConfirmSignOut(true)}
-                >
-                  <IconLogOut size="sm" />
-                  <span>{AR_STRINGS.settings.signOutButton}</span>
-                </button>
               </div>
             )}
           </div>

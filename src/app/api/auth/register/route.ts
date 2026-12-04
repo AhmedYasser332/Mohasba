@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { NewPasswordSchema, UsernameSchema } from '@/domain/auth-rules';
+import {
+  DisplayNameSchema,
+  NewPasswordSchema,
+  UsernameSchema,
+} from '@/domain/auth-rules';
 import {
   buildSessionSetCookieHeader,
   hashClientIp,
@@ -14,7 +18,8 @@ export const dynamic = 'force-dynamic';
 const RegisterBodySchema = z.object({
   username: UsernameSchema,
   password: NewPasswordSchema,
-  invite_code: z.string().min(1).max(128),
+  display_name: DisplayNameSchema.nullable().optional(),
+  invite_code: z.string().max(128).optional().default(''),
 });
 
 export async function POST(req: Request): Promise<Response> {
@@ -43,6 +48,7 @@ export async function POST(req: Request): Promise<Response> {
         ipHash,
         username: body.data.username,
         password: body.data.password,
+        displayName: body.data.display_name ?? null,
         inviteCode: body.data.invite_code,
         requestId,
       });

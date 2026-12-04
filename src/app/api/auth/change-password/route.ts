@@ -8,8 +8,9 @@ import { changeUserPassword } from '@/server/services/auth-service';
 export const dynamic = 'force-dynamic';
 
 const ChangePasswordBodySchema = z.object({
-  current_password: LoginPasswordSchema,
+  current_password: LoginPasswordSchema.optional(),
   new_password: NewPasswordSchema,
+  current_push_endpoint: z.string().trim().min(1).max(2048).nullable().optional(),
 });
 
 export async function POST(req: Request): Promise<Response> {
@@ -36,6 +37,7 @@ export async function POST(req: Request): Promise<Response> {
         user,
         currentPassword: body.data.current_password,
         newPassword: body.data.new_password,
+        currentPushEndpoint: body.data.current_push_endpoint ?? null,
         requestId,
       });
 

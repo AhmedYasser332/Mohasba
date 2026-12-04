@@ -18,7 +18,23 @@ import {
   normalizeTargetVersionRow,
 } from '../db/normalizers';
 import { normalizeDailyLogRow } from '../db/pagination';
+import { ServiceError } from '../errors';
 import { writeAuditLog } from '../observability/logger';
+
+function extractWorkspaceEpochMismatch(rpcData: unknown): number | null {
+  if (
+    rpcData &&
+    typeof rpcData === 'object' &&
+    !Array.isArray(rpcData) &&
+    (rpcData as Record<string, unknown>).workspace_epoch_mismatch === true
+  ) {
+    const rawEpoch = Number(
+      (rpcData as Record<string, unknown>).server_workspace_epoch,
+    );
+    return Number.isInteger(rawEpoch) && rawEpoch >= 1 ? rawEpoch : 1;
+  }
+  return null;
+}
 
 interface RawRpcResult {
   mutation_id: string;
@@ -40,6 +56,68 @@ function normalizeRpcResult(raw: RawRpcResult): SyncResultItem {
       : {}),
     ...(raw.error !== undefined ? { error: String(raw.error) } : {}),
   };
+}
+
+async function invokeCommitSyncBatch(params: {
+  supabase: SupabaseClient;
+  userId: string;
+  deviceId: string;
+  items: SyncCommitItem[];
+  expectedWorkspaceEpoch?: number;
+  requestId: string;
+  eventName: 'commit_sync_batch_failed' | 'commit_sync_batch_retry_failed';
+  summaryPrefix: string;
+}): Promise<SyncResultItem[]> {
+  const {
+    supabase,
+    userId,
+    deviceId,
+    items,
+    expectedWorkspaceEpoch,
+    requestId,
+    eventName,
+    summaryPrefix,
+  } = params;
+
+  const rpcArgs: Record<string, unknown> = {
+    p_user_id: userId,
+    p_items: items,
+  };
+  if (expectedWorkspaceEpoch !== undefined) {
+    rpcArgs.p_expected_workspace_epoch = expectedWorkspaceEpoch;
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc(
+    'commit_sync_batch',
+    rpcArgs,
+  );
+
+  if (rpcError) {
+    await writeAuditLog(supabase, {
+      user_id: userId,
+      level: 'ERROR',
+      category: 'SYNC',
+      event_name: eventName,
+      request_id: requestId,
+      device_id: deviceId,
+      summary: `${summaryPrefix}: ${rpcError.message}`,
+      context: { batch_size: items.length },
+      error: rpcError,
+    });
+    throw new Error(`${summaryPrefix}: ${rpcError.message}`);
+  }
+
+  const mismatchEpoch = extractWorkspaceEpochMismatch(rpcData);
+  if (mismatchEpoch !== null) {
+    throw new ServiceError(
+      409,
+      'WORKSPACE_EPOCH_MISMATCH',
+      'Workspace has been reset or updated on another device.',
+      { server_workspace_epoch: mismatchEpoch },
+    );
+  }
+
+  return ((rpcData ?? []) as RawRpcResult[]).map(normalizeRpcResult);
 }
 
 function buildDuplicatePassThroughItem(
@@ -194,10 +272,49 @@ export async function processSyncBatch(params: {
   userId: string;
   deviceId: string;
   mutations: SyncMutation[];
+  expectedWorkspaceEpoch?: number;
   requestId: string;
 }): Promise<{ server_now: string; results: SyncResultItem[] }> {
-  const { supabase, userId, deviceId, mutations, requestId } = params;
+  const {
+    supabase,
+    userId,
+    deviceId,
+    mutations,
+    expectedWorkspaceEpoch,
+    requestId,
+  } = params;
   const serverNow = new Date().toISOString();
+
+  // Up-front workspace_epoch check BEFORE prepareCommitBatch so even if every queued
+  // action_id was wiped by a workspace reset, server returns 409 WORKSPACE_EPOCH_MISMATCH.
+  if (expectedWorkspaceEpoch !== undefined) {
+    const { data: settingsRow, error: settingsErr } = await supabase
+      .from('app_settings')
+      .select('workspace_epoch')
+      .eq('user_id', userId)
+      .single();
+
+    if (settingsErr || !settingsRow) {
+      throw new Error(
+        `Sync failed reading workspace_epoch: ${settingsErr?.message ?? 'missing app_settings row'}`,
+      );
+    }
+
+    const rawEpoch = Number(
+      (settingsRow as Record<string, unknown>).workspace_epoch ?? 1,
+    );
+    const serverEpoch =
+      Number.isInteger(rawEpoch) && rawEpoch >= 1 ? rawEpoch : 1;
+
+    if (serverEpoch !== expectedWorkspaceEpoch) {
+      throw new ServiceError(
+        409,
+        'WORKSPACE_EPOCH_MISMATCH',
+        'Workspace has been reset or updated on another device.',
+        { server_workspace_epoch: serverEpoch },
+      );
+    }
+  }
 
   const uniqueMutationIds = Array.from(
     new Set(mutations.map((m) => m.mutation_id)),
@@ -315,29 +432,16 @@ export async function processSyncBatch(params: {
   });
 
   if (commitItems.length > 0) {
-    const { data: rpcData, error: rpcError } = await supabase.rpc(
-      'commit_sync_batch',
-      { p_user_id: userId, p_items: commitItems },
-    );
-
-    if (rpcError) {
-      await writeAuditLog(supabase, {
-        user_id: userId,
-        level: 'ERROR',
-        category: 'SYNC',
-        event_name: 'commit_sync_batch_failed',
-        request_id: requestId,
-        device_id: deviceId,
-        summary: `commit_sync_batch RPC failed: ${rpcError.message}`,
-        context: { batch_size: commitItems.length },
-        error: rpcError,
-      });
-      throw new Error(`commit_sync_batch failed: ${rpcError.message}`);
-    }
-
-    const firstPassResults = ((rpcData ?? []) as RawRpcResult[]).map(
-      normalizeRpcResult,
-    );
+    const firstPassResults = await invokeCommitSyncBatch({
+      supabase,
+      userId,
+      deviceId,
+      items: commitItems,
+      expectedWorkspaceEpoch,
+      requestId,
+      eventName: 'commit_sync_batch_failed',
+      summaryPrefix: 'commit_sync_batch failed',
+    });
 
     const raceIndices: number[] = [];
     for (let idx = 0; idx < firstPassResults.length; idx += 1) {
@@ -404,31 +508,16 @@ export async function processSyncBatch(params: {
       });
 
       if (retryItems.length > 0) {
-        const { data: retryRpcData, error: retryRpcErr } = await supabase.rpc(
-          'commit_sync_batch',
-          { p_user_id: userId, p_items: retryItems },
-        );
-
-        if (retryRpcErr) {
-          await writeAuditLog(supabase, {
-            user_id: userId,
-            level: 'ERROR',
-            category: 'SYNC',
-            event_name: 'commit_sync_batch_retry_failed',
-            request_id: requestId,
-            device_id: deviceId,
-            summary: `commit_sync_batch retry failed: ${retryRpcErr.message}`,
-            context: { batch_size: retryItems.length },
-            error: retryRpcErr,
-          });
-          throw new Error(
-            `commit_sync_batch retry failed: ${retryRpcErr.message}`,
-          );
-        }
-
-        const retryResults = ((retryRpcData ?? []) as RawRpcResult[]).map(
-          normalizeRpcResult,
-        );
+        const retryResults = await invokeCommitSyncBatch({
+          supabase,
+          userId,
+          deviceId,
+          items: retryItems,
+          expectedWorkspaceEpoch,
+          requestId,
+          eventName: 'commit_sync_batch_retry_failed',
+          summaryPrefix: 'commit_sync_batch retry failed',
+        });
         for (let rIdx = 0; rIdx < retryResults.length; rIdx += 1) {
           const slotIdx = retrySlotIndices[rIdx]!;
           const res = retryResults[rIdx]!;
@@ -442,6 +531,22 @@ export async function processSyncBatch(params: {
         }
       }
     }
+  } else if (
+    expectedWorkspaceEpoch !== undefined &&
+    rejectedSummaries.length > 0
+  ) {
+    // Re-verify workspace_epoch inside commit_sync_batch FOR SHARE in case a concurrent
+    // reset wiped actions between the up-front epoch read and bulk actions read.
+    await invokeCommitSyncBatch({
+      supabase,
+      userId,
+      deviceId,
+      items: [],
+      expectedWorkspaceEpoch,
+      requestId,
+      eventName: 'commit_sync_batch_failed',
+      summaryPrefix: 'commit_sync_batch epoch check failed',
+    });
   }
 
   const results = slotOutcomes.map((item, idx) => {

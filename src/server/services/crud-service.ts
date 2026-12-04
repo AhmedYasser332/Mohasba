@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { AppBadgeModeSchema } from '@/domain/badge';
 import {
   applyDisabledDaysScheduleUpdate,
   getActionBoundPeriodIds,
@@ -89,6 +90,15 @@ export const SettingsPatchSchema = z
     default_week_mode: DefaultWeekModeSchema.optional(),
     enter_key_mode: EnterKeyModeSchema.optional(),
     keyboard_shortcuts: KeyboardShortcutsMapSchema.optional(),
+    web_push_enabled: z.boolean().optional(),
+    app_badge_mode: AppBadgeModeSchema.optional(),
+    last_seen_changelog_version: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .nullable()
+      .optional(),
     ntfy_topic_url: z.string().nullable().optional(),
     ntfy_access_token: z.string().nullable().optional(),
   })

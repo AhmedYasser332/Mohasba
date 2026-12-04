@@ -49,5 +49,54 @@ export const NewPasswordSchema = z.string().min(6).max(128);
 export const AuthUserSchema = z.object({
   id: z.string().uuid(),
   username: z.string().min(3).max(24),
+  display_name: z.string().nullable().optional(),
+  is_owner: z.boolean().optional(),
+  has_password: z.boolean().optional(),
+  google_linked: z.boolean().optional(),
+  google_email: z.string().nullable().optional(),
 });
 export type AuthUser = z.infer<typeof AuthUserSchema>;
+
+/**
+ * Human-friendly display name: trimmed 1..60 chars, supports Arabic/English/spaces,
+ * rejects whitespace-only strings and ASCII control characters.
+ */
+export const DisplayNameSchema = z
+  .string()
+  .transform((value) => value.trim())
+  .refine((value) => value.length >= 1 && value.length <= 60, {
+    message: 'Display name must be between 1 and 60 characters',
+  })
+  .refine((value) => !/[\u0000-\u001F\u007F]/.test(value), {
+    message: 'Display name cannot contain control characters',
+  });
+
+/**
+ * Derives a valid, non-reserved 3..24 character username matching USERNAME_REGEX
+ * from an email address.
+ */
+export function suggestUsernameFromEmail(email: string): string {
+  const localPart = (email.split('@')[0] ?? '').toLowerCase();
+  let candidate = localPart.replace(/[^a-z0-9_-]/g, '');
+  candidate = candidate.replace(/^[_-]+/, '');
+
+  if (candidate.length === 0) {
+    candidate = 'user';
+  }
+
+  candidate = candidate.slice(0, 24);
+
+  if (candidate.length < 3) {
+    candidate = `${candidate}_user`.slice(0, 24);
+  }
+
+  if (RESERVED_USERNAMES.has(candidate)) {
+    candidate = `${candidate.slice(0, 21)}_u1`;
+  }
+
+  if (!USERNAME_REGEX.test(candidate) || RESERVED_USERNAMES.has(candidate)) {
+    return 'user_1';
+  }
+
+  return candidate;
+}

@@ -11,10 +11,10 @@ export async function GET(req: Request): Promise<Response> {
       route: '/api/bootstrap',
       requireCsrf: false,
     },
-    async ({ req: request, requestId, supabase, user }) => {
+    async ({ req: request, requestId, config, supabase, user }) => {
       const url = new URL(request.url);
       const since = url.searchParams.get('since');
-      const data = await getBootstrap({ supabase, user, since });
+      const data = await getBootstrap({ supabase, config, user, since });
       return jsonOk(data, { requestId });
     },
   );

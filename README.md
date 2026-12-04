@@ -30,13 +30,15 @@ In the Supabase Dashboard when creating your project:
 1. **Enable Data API:** `ON`
 2. **Grant API access to new tables automatically:** `OFF`
 3. **Enable Row Level Security (RLS) on new tables automatically:** `ON`
-4. Open the **SQL Editor** and run all 6 migrations in **exact numerical order**:
+4. Open the **SQL Editor** and run all 8 migrations in **exact numerical order**:
    1. [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) *(core tables, `commit_sync_batch` + `trim_audit_logs_if_needed`, default-deny RLS, `REVOKE`/`GRANT` lockdown)*
    2. [`supabase/migrations/0002_ux_preferences.sql`](supabase/migrations/0002_ux_preferences.sql) *(UX preference columns, `enter_key_mode`, `keyboard_shortcuts`, in-app `ntfy` columns)*
    3. [`supabase/migrations/0003_atomic_delete_rpcs.sql`](supabase/migrations/0003_atomic_delete_rpcs.sql) *(atomic `delete_action_atomic` + `delete_period_atomic` RPCs)*
    4. [`supabase/migrations/0004_atomic_workspace_and_unlock.sql`](supabase/migrations/0004_atomic_workspace_and_unlock.sql) *(atomic `reset_workspace_atomic` + `record_unlock_failure_atomic` RPCs)*
    5. [`supabase/migrations/0005_qadaa_dismissed.sql`](supabase/migrations/0005_qadaa_dismissed.sql) *(per-occurrence Qadaa dismissal)*
    6. [`supabase/migrations/0006_multi_user_accounts.sql`](supabase/migrations/0006_multi_user_accounts.sql) *(lightweight `users` + `system_state`, tenant-scoped composite FKs & RPCs, zero-data-loss primary user backfill)*
+   7. [`supabase/migrations/0007_stage10_power_ux.sql`](supabase/migrations/0007_stage10_power_ux.sql) *(multi-period binding, versioned disabled-days schedules, spotlight tutorial state)*
+   8. [`supabase/migrations/0008_v21_auth_owner_bell_push.sql`](supabase/migrations/0008_v21_auth_owner_bell_push.sql) *(dual identity + Google OAuth, privacy-preserving Owner Panel, dynamic invite codes, announcements & Bell Inbox, Web Push subscriptions, atomic `workspace_epoch`)*
 5. Verify in **Database → Advisors** that there are zero exposed-table warnings.
 
 ### 2. Configure Environment Variables
@@ -59,7 +61,12 @@ Required variables:
 - `SESSION_SECRET` — 64-char random hex secret (`>= 32` chars; fail-closed `503` in production if missing/short; signs `v2` session cookies & IP rate-limit hashes)
 - `CRON_SECRET` — 64-char random hex secret (authenticates `POST /api/cron/tick`)
 - `APP_URL` — Public HTTPS origin (e.g., `https://mohasba.yourdomain.com`)
-- `INVITE_CODE` *(optional)* — Shared invite code required to create new accounts via `/api/auth/register` (leave unset or remove after friends register to close new signups)
+- `INVITE_CODE` *(optional)* — Initial bootstrap invite code used strictly before creating DB invite codes in the Owner Panel
+
+Optional `v2.1` feature variables (enable seamlessly when set):
+- `OWNER_USERNAME` — Account username granted access to the **Owner Panel** (`إدارة السيرفر`) for invites, registration policy, announcements, and privacy-preserving user administration
+- `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET` — Enable optional **Sign in with Google** (OAuth 2.0 + PKCE; callback URL: `${APP_URL}/api/auth/google/callback`)
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` & `VAPID_SUBJECT` (`mailto:...` or `https://...`) — Enable native **Web Push** reminders (generate a fresh pair via `npm run generate:vapid`)
 
 Admin password reset CLI (server-only, reads password interactively or via `NEW_PASSWORD` env — never pass passwords in CLI args):
 ```bash

@@ -1,5 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  AppBadgeModeSchema,
+  computeAppBadgeCount,
+  type AppBadgeMode,
+} from '@/domain/badge';
+import {
   DAILY_WRAPUP_TAB_ID,
   countUnloggedDailyGroupActions,
 } from '@/domain/daily-wrapup';
@@ -8,6 +13,7 @@ import {
   getActionBoundPeriodIds,
   isActionActiveOnDate,
   isPeriodActiveOnDate,
+  resolveActionEffectiveBoundPeriodId,
   resolveCellAvailability,
 } from '@/domain/lifecycle';
 import {
@@ -21,14 +27,17 @@ import {
   resolveIslamicDayEndInstant,
   zonedWallClockToUtc,
 } from '@/domain/prayer-engine';
-import { get48hCatchUpItems } from '@/domain/qadaa';
+import { get48hCatchUpItems, getOpenQadaaQueue } from '@/domain/qadaa';
 import {
   makeCellKey,
+  type Action,
   type AppSettings,
   type DailyLog,
+  type Period,
   type ReminderKind,
+  type TargetVersion,
 } from '@/domain/types';
-import type { RuntimeConfig } from '../config';
+import { isWebPushConfigured, type RuntimeConfig } from '../config';
 import {
   extractNtfySecretsFromRow,
   fetchAppSettingsWithNtfySecrets,
@@ -46,6 +55,12 @@ import {
   scrubNtfySecrets,
   validateNtfyTopicUrl,
 } from '../security/ntfy-url';
+import {
+  recordPushDeliveryOutcome,
+  sendPushToSubscription,
+  type DnsLookupFn,
+  type SendNotificationFn,
+} from './web-push-service';
 
 export interface NtfyTestResult {
   ok: boolean;
@@ -153,14 +168,30 @@ export interface CronTickSummary {
   failed_users_count: number;
 }
 
+interface CronPushSubscription {
+  id: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  device_label: string;
+  session_version: number;
+  failure_count: number;
+}
+
 interface PendingDispatch {
   claimId: string;
   periodId: string | null;
   islamicDate: string;
   reminderKind: ReminderKind;
   titleAscii: string;
+  titleAr: string;
   body: string;
   clickUrl?: string;
+  relativeUrl: string;
+  pushTag: string;
+  viaNtfy: boolean;
+  viaPush: boolean;
 }
 
 interface PerUserCronStats {
@@ -169,33 +200,201 @@ interface PerUserCronStats {
   failed: number;
 }
 
-async function processUserCronTick(params: {
-  userId: string;
+function resolveUserSessionVersion(row: Record<string, unknown>): number {
+  const rawUsers = row.users;
+  const userObj = Array.isArray(rawUsers) ? rawUsers[0] : rawUsers;
+  if (userObj && typeof userObj === 'object' && 'session_version' in userObj) {
+    const ver = Number((userObj as { session_version?: unknown }).session_version);
+    if (Number.isInteger(ver) && ver >= 1) {
+      return ver;
+    }
+  }
+  return 1;
+}
+
+function resolveWebPushEnabled(
+  settings: AppSettings,
+  row: Record<string, unknown>,
+): boolean {
+  if (typeof settings.web_push_enabled === 'boolean') {
+    return settings.web_push_enabled;
+  }
+  return row.web_push_enabled === undefined || row.web_push_enabled === null
+    ? true
+    : Boolean(row.web_push_enabled);
+}
+
+function resolveAppBadgeMode(
+  settings: AppSettings,
+  row: Record<string, unknown>,
+): AppBadgeMode {
+  const fromSettings = AppBadgeModeSchema.safeParse(settings.app_badge_mode);
+  if (fromSettings.success) {
+    return fromSettings.data;
+  }
+  const fromRow = AppBadgeModeSchema.safeParse(row.app_badge_mode);
+  return fromRow.success ? fromRow.data : 'current_period';
+}
+
+function computeRemainingCountsForBadge(params: {
+  nowMs: number;
+  todayIslamicDate: string;
   settings: AppSettings;
-  ntfyTopicUrlDb: string;
+  periods: readonly Period[];
+  actions: readonly Action[];
+  logsByKey: ReadonlyMap<string, DailyLog>;
+}): { activePeriodRemaining: number; todayTotalRemaining: number } {
+  const { nowMs, todayIslamicDate, settings, periods, actions, logsByKey } =
+    params;
+
+  const { primaryWindow, activeWindows, windows3Day } = resolveActiveWindow(
+    nowMs,
+    [...periods],
+    settings,
+  );
+
+  const activeTimePeriods = periods
+    .filter(
+      (p) =>
+        p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, todayIslamicDate),
+    )
+    .sort((a, b) => a.sort_order - b.sort_order);
+
+  const periodsById = new Map(periods.map((p) => [p.id, p]));
+  const windowLookup = new Map(
+    windows3Day
+      .filter((w) => w.islamicDate === todayIslamicDate)
+      .map((w) => [w.periodId, w]),
+  );
+  const liveOpenPeriodIds = new Set(activeWindows.map((w) => w.periodId));
+
+  let todayTotalRemaining = 0;
+  let activePeriodRemaining = 0;
+
+  for (const action of actions) {
+    if (!isActionActiveOnDate(action, todayIslamicDate)) continue;
+    const parentPeriod = periodsById.get(action.period_id);
+    if (!parentPeriod || !isPeriodActiveOnDate(parentPeriod, todayIslamicDate)) {
+      continue;
+    }
+
+    const log = logsByKey.get(makeCellKey(action.id, todayIslamicDate)) ?? null;
+    const avail = resolveCellAvailability(action, log, todayIslamicDate);
+    if (!avail.isActive || !avail.isEnabled) continue;
+    if (log?.status != null) continue;
+
+    todayTotalRemaining += 1;
+
+    if (primaryWindow) {
+      const targetDate = primaryWindow.islamicDate;
+      const windowLog =
+        targetDate === todayIslamicDate
+          ? log
+          : (logsByKey.get(makeCellKey(action.id, targetDate)) ?? null);
+      if (windowLog?.status != null) continue;
+      if (!isActionActiveOnDate(action, targetDate)) continue;
+      if (!isPeriodActiveOnDate(parentPeriod, targetDate)) continue;
+      const windowAvail = resolveCellAvailability(action, windowLog, targetDate);
+      if (!windowAvail.isActive || !windowAvail.isEnabled) continue;
+
+      let belongsToPrimary = action.period_id === primaryWindow.periodId;
+      if (!belongsToPrimary) {
+        const boundPeriodId = resolveActionEffectiveBoundPeriodId({
+          action,
+          activeTimePeriods,
+          windowLookup,
+          liveOpenPeriodIds,
+          log: windowLog,
+          isToday: targetDate === todayIslamicDate,
+          isPastDay: targetDate < todayIslamicDate,
+          nowMs,
+        });
+        belongsToPrimary = boundPeriodId === primaryWindow.periodId;
+      }
+
+      if (belongsToPrimary) {
+        activePeriodRemaining += 1;
+      }
+    }
+  }
+
+  return { activePeriodRemaining, todayTotalRemaining };
+}
+
+async function processUserCronTick(params: {
+  config: RuntimeConfig;
+  userId: string;
+  userSessionVersion: number;
+  settings: AppSettings;
+  webPushEnabled: boolean;
+  appBadgeMode: AppBadgeMode;
+  ntfyTopicUrlDb: string | null;
   ntfyAccessTokenDb: string | null;
+  pushSubscriptions: CronPushSubscription[];
   appBaseUrl: string | null;
   supabase: SupabaseClient;
   nowMs: number;
   nowIso: string;
   fetchImpl: typeof fetch;
+  dnsLookupImpl?: DnsLookupFn;
+  sendNotificationImpl?: SendNotificationFn;
   requestId: string | null;
 }): Promise<PerUserCronStats> {
   const {
+    config,
     userId,
+    userSessionVersion,
     settings,
+    webPushEnabled,
+    appBadgeMode,
     ntfyTopicUrlDb,
     ntfyAccessTokenDb,
+    pushSubscriptions,
     appBaseUrl,
     supabase,
     nowMs,
     nowIso,
     fetchImpl,
+    dnsLookupImpl,
+    sendNotificationImpl,
     requestId,
   } = params;
 
-  const urlCheck = validateNtfyTopicUrl(ntfyTopicUrlDb);
-  if (!urlCheck.ok) {
+  // 1. Filter & prune stale session_version push subscriptions BEFORE eligibility check or tryClaimDispatch
+  const activePushSubs: CronPushSubscription[] = [];
+  const stalePushSubIds: string[] = [];
+  for (const sub of pushSubscriptions) {
+    if (Number(sub.session_version) === userSessionVersion) {
+      activePushSubs.push({ ...sub });
+    } else {
+      stalePushSubIds.push(sub.id);
+    }
+  }
+
+  if (stalePushSubIds.length > 0) {
+    const { error: staleErr } = await supabase
+      .from('push_subscriptions')
+      .delete()
+      .eq('user_id', userId)
+      .in('id', stalePushSubIds);
+    if (staleErr) {
+      await writeAuditLog(supabase, {
+        user_id: userId,
+        level: 'WARN',
+        category: 'CRON',
+        event_name: 'stale_push_prune_failed',
+        request_id: requestId,
+        summary: `Failed pruning stale session_version push subscriptions: ${staleErr.message}`,
+        error: staleErr,
+      });
+    }
+  }
+
+  // 2. Validate ntfy URL if configured
+  const ntfyUrlCheck = ntfyTopicUrlDb
+    ? validateNtfyTopicUrl(ntfyTopicUrlDb)
+    : null;
+  if (ntfyUrlCheck && !ntfyUrlCheck.ok && ntfyTopicUrlDb) {
     await writeAuditLog(supabase, {
       user_id: userId,
       level: 'ERROR',
@@ -205,14 +404,34 @@ async function processUserCronTick(params: {
       summary:
         'Skipped cron ntfy dispatch because stored ntfy_topic_url failed validation.',
       context: {
-        reason: urlCheck.reason,
+        reason: ntfyUrlCheck.reason,
         topic_hint: formatNtfyTopicHint(ntfyTopicUrlDb),
       },
     });
+  }
+
+  // 3. Explicit per-channel flags
+  const hasValidNtfy = Boolean(ntfyUrlCheck && ntfyUrlCheck.ok);
+  const hasValidPush =
+    isWebPushConfigured(config) &&
+    webPushEnabled &&
+    activePushSubs.length > 0;
+
+  const sendPeriodViaNtfy = hasValidNtfy && settings.ntfy_master_enabled;
+  const sendPeriodViaPush = hasValidPush;
+  const sendBackupViaNtfy = hasValidNtfy && settings.backup_reminder_enabled;
+  const sendBackupViaPush = hasValidPush && settings.backup_reminder_enabled;
+
+  if (
+    !sendPeriodViaNtfy &&
+    !sendPeriodViaPush &&
+    !sendBackupViaNtfy &&
+    !sendBackupViaPush
+  ) {
     return { dispatched: 0, skipped: 0, failed: 0 };
   }
 
-  // Quiet hours check BEFORE querying user periods/actions/logs
+  // 4. Quiet hours check BEFORE querying user periods/actions/logs
   if (isTimeInQuietHours(nowMs, settings)) {
     return { dispatched: 0, skipped: 0, failed: 0 };
   }
@@ -251,8 +470,86 @@ async function processUserCronTick(params: {
     return String(data.id);
   }
 
-  // Biweekly Backup Nudge
-  if (settings.backup_reminder_enabled) {
+  let loadedSchedule: {
+    periods: Period[];
+    actions: Action[];
+    targetVersions: TargetVersion[];
+    logs: DailyLog[];
+    logsByKey: Map<string, DailyLog>;
+  } | null = null;
+
+  async function ensureScheduleLoaded() {
+    if (loadedSchedule) {
+      return loadedSchedule;
+    }
+
+    const civilDate = formatLocalIsoDate(nowMs, settings.iana_timezone);
+    const minDate = addDaysIso(civilDate, -2);
+    const maxDate = addDaysIso(civilDate, 1);
+
+    const [periodsRes, actionsRes, targetsRes, logsRes] = await Promise.all([
+      supabase
+        .from('periods')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order'),
+      supabase
+        .from('actions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order'),
+      supabase.from('target_versions').select('*').eq('user_id', userId),
+      supabase
+        .from('daily_logs')
+        .select('*')
+        .eq('user_id', userId)
+        .gte('log_date', minDate)
+        .lte('log_date', maxDate),
+    ]);
+
+    if (periodsRes.error) {
+      throw new Error(
+        `Cron failed reading periods: ${periodsRes.error.message}`,
+      );
+    }
+    if (actionsRes.error) {
+      throw new Error(
+        `Cron failed reading actions: ${actionsRes.error.message}`,
+      );
+    }
+    if (targetsRes.error) {
+      throw new Error(
+        `Cron failed reading target_versions: ${targetsRes.error.message}`,
+      );
+    }
+    if (logsRes.error) {
+      throw new Error(
+        `Cron failed reading daily_logs: ${logsRes.error.message}`,
+      );
+    }
+
+    const periods = (periodsRes.data ?? []).map((r) =>
+      normalizePeriodRow(r as Record<string, unknown>),
+    );
+    const actions = (actionsRes.data ?? []).map((r) =>
+      normalizeActionRow(r as Record<string, unknown>),
+    );
+    const targetVersions = (targetsRes.data ?? []).map((r) =>
+      normalizeTargetVersionRow(r as Record<string, unknown>),
+    );
+    const logs = (logsRes.data ?? []).map((r) =>
+      normalizeDailyLogRow(r as Record<string, unknown>),
+    );
+    const logsByKey = new Map<string, DailyLog>(
+      logs.map((l) => [makeCellKey(l.action_id, l.log_date), l]),
+    );
+
+    loadedSchedule = { periods, actions, targetVersions, logs, logsByKey };
+    return loadedSchedule;
+  }
+
+  // 5. Biweekly Backup Nudge
+  if (sendBackupViaNtfy || sendBackupViaPush) {
     const { data: lastBackup, error: lastBackupErr } = await supabase
       .from('reminder_dispatches')
       .select('islamic_date')
@@ -291,71 +588,23 @@ async function processUserCronTick(params: {
             islamicDate: todayIslamicDate,
             reminderKind: 'backup_nudge',
             titleAscii: 'Mohasba Tracker - Backup Reminder',
+            titleAr: 'جدول المحاسبة — تذكير النسخ الاحتياطي',
             body: 'تذكير دوري: احفظ نسخة احتياطية كاملة (JSON) من جدول المحاسبة من الإعدادات.',
+            relativeUrl: '/?view=settings',
             clickUrl: appBaseUrl ? `${appBaseUrl}/?view=settings` : undefined,
+            pushTag: `mohasba-backup-${todayIslamicDate}`,
+            viaNtfy: sendBackupViaNtfy,
+            viaPush: sendBackupViaPush,
           });
         }
       }
     }
   }
 
-  // Period Reminders + Nightly Backlog Digest
-  if (settings.ntfy_master_enabled) {
-    const civilDate = formatLocalIsoDate(nowMs, settings.iana_timezone);
-    const minDate = addDaysIso(civilDate, -2);
-    const maxDate = addDaysIso(civilDate, 1);
-
-    const [periodsRes, actionsRes, targetsRes, logsRes] = await Promise.all([
-      supabase
-        .from('periods')
-        .select('*')
-        .eq('user_id', userId)
-        .order('sort_order'),
-      supabase
-        .from('actions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('sort_order'),
-      supabase.from('target_versions').select('*').eq('user_id', userId),
-      supabase
-        .from('daily_logs')
-        .select('*')
-        .eq('user_id', userId)
-        .gte('log_date', minDate)
-        .lte('log_date', maxDate),
-    ]);
-
-    if (periodsRes.error) {
-      throw new Error(`Cron failed reading periods: ${periodsRes.error.message}`);
-    }
-    if (actionsRes.error) {
-      throw new Error(`Cron failed reading actions: ${actionsRes.error.message}`);
-    }
-    if (targetsRes.error) {
-      throw new Error(
-        `Cron failed reading target_versions: ${targetsRes.error.message}`,
-      );
-    }
-    if (logsRes.error) {
-      throw new Error(`Cron failed reading daily_logs: ${logsRes.error.message}`);
-    }
-
-    const periods = (periodsRes.data ?? []).map((r) =>
-      normalizePeriodRow(r as Record<string, unknown>),
-    );
-    const actions = (actionsRes.data ?? []).map((r) =>
-      normalizeActionRow(r as Record<string, unknown>),
-    );
-    const targetVersions = (targetsRes.data ?? []).map((r) =>
-      normalizeTargetVersionRow(r as Record<string, unknown>),
-    );
-    const logs = (logsRes.data ?? []).map((r) =>
-      normalizeDailyLogRow(r as Record<string, unknown>),
-    );
-
-    const logsByKey = new Map<string, DailyLog>(
-      logs.map((l) => [makeCellKey(l.action_id, l.log_date), l]),
-    );
+  // 6. Period Reminders + Nightly Backlog Digest
+  if (sendPeriodViaNtfy || sendPeriodViaPush) {
+    const { periods, actions, targetVersions, logs, logsByKey } =
+      await ensureScheduleLoaded();
 
     const { windows3Day } = resolveActiveWindow(nowMs, periods, settings);
 
@@ -444,6 +693,7 @@ async function processUserCronTick(params: {
         '{{period}}',
         w.period.title,
       );
+      const relativeUrl = `/?period=${encodeURIComponent(w.periodId)}&date=${encodeURIComponent(w.islamicDate)}`;
 
       dispatchesToSend.push({
         claimId,
@@ -451,10 +701,13 @@ async function processUserCronTick(params: {
         islamicDate: w.islamicDate,
         reminderKind: w.period.ntfy_mode,
         titleAscii: 'Mohasba Tracker - Period Reminder',
+        titleAr: `تذكير فترة ${w.period.title}`,
         body,
-        clickUrl: appBaseUrl
-          ? `${appBaseUrl}/?period=${encodeURIComponent(w.periodId)}&date=${encodeURIComponent(w.islamicDate)}`
-          : undefined,
+        relativeUrl,
+        clickUrl: appBaseUrl ? `${appBaseUrl}${relativeUrl}` : undefined,
+        pushTag: `mohasba-period-${w.periodId}-${w.islamicDate}`,
+        viaNtfy: sendPeriodViaNtfy,
+        viaPush: sendPeriodViaPush,
       });
     }
 
@@ -510,23 +763,17 @@ async function processUserCronTick(params: {
 
           if (claimId) {
             let body: string;
-            let clickUrl: string | undefined;
+            let relativeUrl: string;
 
             if (unloggedDailyCount > 0 && catchUp.length > 0) {
               body = `متبقي ${unloggedDailyCount} أعمال يومية مرنة اليوم و ${catchUp.length} عناصر استدراك — راجع ختام اليوم.`;
-              clickUrl = appBaseUrl
-                ? `${appBaseUrl}/?view=now&period=${encodeURIComponent(DAILY_WRAPUP_TAB_ID)}&date=${encodeURIComponent(todayIslamicDate)}`
-                : undefined;
+              relativeUrl = `/?view=now&period=${encodeURIComponent(DAILY_WRAPUP_TAB_ID)}&date=${encodeURIComponent(todayIslamicDate)}`;
             } else if (unloggedDailyCount > 0) {
               body = `متبقي ${unloggedDailyCount} أعمال يومية مرنة غير مسجّلة اليوم — افتح ختام اليوم لإتمامها.`;
-              clickUrl = appBaseUrl
-                ? `${appBaseUrl}/?view=now&period=${encodeURIComponent(DAILY_WRAPUP_TAB_ID)}&date=${encodeURIComponent(todayIslamicDate)}`
-                : undefined;
+              relativeUrl = `/?view=now&period=${encodeURIComponent(DAILY_WRAPUP_TAB_ID)}&date=${encodeURIComponent(todayIslamicDate)}`;
             } else {
               body = `يوجد ${catchUp.length} عناصر منتهية غير مسجّلة في آخر 48 ساعة — راجع الاستدراك متى تيسر.`;
-              clickUrl = appBaseUrl
-                ? `${appBaseUrl}/?view=qadaa&tab=catchup`
-                : undefined;
+              relativeUrl = '/?view=qadaa&tab=catchup';
             }
 
             dispatchesToSend.push({
@@ -535,8 +782,13 @@ async function processUserCronTick(params: {
               islamicDate: todayIslamicDate,
               reminderKind: 'nightly_digest',
               titleAscii: 'Mohasba Tracker - Nightly Backlog Digest',
+              titleAr: 'جدول المحاسبة — ختام اليوم',
               body,
-              clickUrl,
+              relativeUrl,
+              clickUrl: appBaseUrl ? `${appBaseUrl}${relativeUrl}` : undefined,
+              pushTag: `mohasba-digest-${todayIslamicDate}`,
+              viaNtfy: sendPeriodViaNtfy,
+              viaPush: sendPeriodViaPush,
             });
           }
         }
@@ -544,9 +796,80 @@ async function processUserCronTick(params: {
     }
   }
 
-  if (dispatchesToSend.length > 0) {
-    const results = await Promise.allSettled(
-      dispatchesToSend.map(async (item) => {
+  if (dispatchesToSend.length === 0) {
+    return { dispatched, skipped, failed };
+  }
+
+  // 7. Compute badgeCount once if any Web Push dispatch is pending and app_badge_mode !== 'off'
+  let badgeCount: number | undefined;
+  const hasPushDispatches = dispatchesToSend.some((d) => d.viaPush);
+
+  if (hasPushDispatches && appBadgeMode !== 'off') {
+    const { periods, actions, logsByKey } = await ensureScheduleLoaded();
+    let openQadaaCount = 0;
+
+    if (appBadgeMode === 'open_qadaa') {
+      const { data: missedRows, error: qadaaErr } = await supabase
+        .from('daily_logs')
+        .select(
+          'action_id, log_date, availability_override, status, qadaa_dismissed_at',
+        )
+        .eq('user_id', userId)
+        .eq('status', 'MISSED')
+        .is('qadaa_dismissed_at', null)
+        .lte('log_date', todayIslamicDate);
+
+      if (qadaaErr) {
+        await writeAuditLog(supabase, {
+          user_id: userId,
+          level: 'WARN',
+          category: 'CRON',
+          event_name: 'open_qadaa_badge_query_failed',
+          request_id: requestId,
+          summary: `Failed querying open Qadaa count for push badge: ${qadaaErr.message}`,
+          error: qadaaErr,
+        });
+      } else {
+        const missedLogs = (missedRows ?? []).map((r) =>
+          normalizeDailyLogRow(r as Record<string, unknown>),
+        );
+        openQadaaCount = getOpenQadaaQueue({
+          actions,
+          periods,
+          targetVersions: [],
+          logs: missedLogs,
+          todayIslamicDate,
+        }).length;
+      }
+    }
+
+    const { activePeriodRemaining, todayTotalRemaining } =
+      appBadgeMode === 'current_period' || appBadgeMode === 'today_remaining'
+        ? computeRemainingCountsForBadge({
+            nowMs,
+            todayIslamicDate,
+            settings,
+            periods,
+            actions,
+            logsByKey,
+          })
+        : { activePeriodRemaining: 0, todayTotalRemaining: 0 };
+
+    badgeCount = computeAppBadgeCount({
+      mode: appBadgeMode,
+      activePeriodRemaining,
+      todayTotalRemaining,
+      openQadaaCount,
+    });
+  }
+
+  // 8. Execute multi-channel deliveries
+  for (const item of dispatchesToSend) {
+    let successCount = 0;
+    const failureReasons: string[] = [];
+
+    if (item.viaNtfy && ntfyUrlCheck && ntfyUrlCheck.ok) {
+      try {
         const headers: Record<string, string> = {
           Title: item.titleAscii,
           Tags: 'mosque',
@@ -558,7 +881,7 @@ async function processUserCronTick(params: {
           headers.Authorization = `Bearer ${ntfyAccessTokenDb}`;
         }
 
-        const res = await fetchImpl(urlCheck.url, {
+        const res = await fetchImpl(ntfyUrlCheck.url, {
           method: 'POST',
           headers,
           body: item.body,
@@ -569,73 +892,15 @@ async function processUserCronTick(params: {
         if (!res.ok) {
           throw new Error(`ntfy HTTP ${res.status}`);
         }
-        return item;
-      }),
-    );
-
-    for (let i = 0; i < results.length; i += 1) {
-      const outcome = results[i]!;
-      const item = dispatchesToSend[i]!;
-      if (outcome.status === 'fulfilled') {
-        dispatched += 1;
-        const { error: sentUpdateErr } = await supabase
-          .from('reminder_dispatches')
-          .update({ dispatch_status: 'sent' })
-          .eq('id', item.claimId)
-          .eq('user_id', userId);
-        if (sentUpdateErr) {
-          await writeAuditLog(supabase, {
-            user_id: userId,
-            level: 'ERROR',
-            category: 'CRON',
-            event_name: 'ntfy_status_update_failed',
-            request_id: requestId,
-            entity_type: 'reminder_dispatch',
-            entity_id: item.claimId,
-            summary: `Failed updating reminder_dispatch status to sent: ${sentUpdateErr.message}`,
-            context: {
-              reminder_kind: item.reminderKind,
-              target_status: 'sent',
-            },
-            error: sentUpdateErr,
-          });
-        }
-      } else {
-        failed += 1;
-        const rawErrMsg =
-          outcome.reason instanceof Error
-            ? outcome.reason.message
-            : String(outcome.reason);
+        successCount += 1;
+      } catch (err) {
+        const rawErrMsg = err instanceof Error ? err.message : String(err);
         const scrubbedErrMsg = scrubNtfySecrets(
           rawErrMsg,
-          urlCheck.url,
+          ntfyUrlCheck.url,
           ntfyAccessTokenDb,
         );
-        const { error: failedUpdateErr } = await supabase
-          .from('reminder_dispatches')
-          .update({
-            dispatch_status: 'failed',
-            error_message: scrubbedErrMsg.slice(0, 500),
-          })
-          .eq('id', item.claimId)
-          .eq('user_id', userId);
-        if (failedUpdateErr) {
-          await writeAuditLog(supabase, {
-            user_id: userId,
-            level: 'ERROR',
-            category: 'CRON',
-            event_name: 'ntfy_status_update_failed',
-            request_id: requestId,
-            entity_type: 'reminder_dispatch',
-            entity_id: item.claimId,
-            summary: `Failed updating reminder_dispatch status to failed: ${failedUpdateErr.message}`,
-            context: {
-              reminder_kind: item.reminderKind,
-              target_status: 'failed',
-            },
-            error: failedUpdateErr,
-          });
-        }
+        failureReasons.push(`ntfy: ${scrubbedErrMsg}`);
 
         await writeAuditLog(supabase, {
           user_id: userId,
@@ -651,7 +916,124 @@ async function processUserCronTick(params: {
             period_id: item.periodId,
             islamic_date: item.islamicDate,
           },
-          error: scrubNtfyError(outcome.reason, urlCheck.url, ntfyAccessTokenDb),
+          error: scrubNtfyError(err, ntfyUrlCheck.url, ntfyAccessTokenDb),
+        });
+      }
+    }
+
+    if (item.viaPush && activePushSubs.length > 0) {
+      const prunedIds = new Set<string>();
+      const PUSH_CONCURRENCY = 5;
+
+      for (let i = 0; i < activePushSubs.length; i += PUSH_CONCURRENCY) {
+        const subBatch = activePushSubs.slice(i, i + PUSH_CONCURRENCY);
+        const subResults = await Promise.all(
+          subBatch.map(async (sub) => {
+            const result = await sendPushToSubscription({
+              config,
+              subscription: {
+                endpoint: sub.endpoint,
+                p256dh: sub.p256dh,
+                auth: sub.auth,
+              },
+              payload: {
+                title: item.titleAr,
+                body: item.body,
+                url: item.relativeUrl,
+                tag: item.pushTag,
+                ...(badgeCount !== undefined ? { badgeCount } : {}),
+              },
+              dnsLookupImpl,
+              sendNotificationImpl,
+            });
+            const outcome = await recordPushDeliveryOutcome({
+              supabase,
+              subscriptionId: sub.id,
+              currentFailureCount: sub.failure_count,
+              result,
+              nowIso,
+            });
+            return { sub, result, pruned: outcome.pruned };
+          }),
+        );
+
+        for (const entry of subResults) {
+          if (entry.result.ok) {
+            successCount += 1;
+            entry.sub.failure_count = 0;
+          } else {
+            failureReasons.push(
+              `push(${entry.result.statusCode ?? 'err'}): ${entry.result.errorMessage ?? 'failed'}`,
+            );
+            if (entry.pruned) {
+              prunedIds.add(entry.sub.id);
+            } else {
+              entry.sub.failure_count += 1;
+            }
+          }
+        }
+      }
+
+      if (prunedIds.size > 0) {
+        for (let idx = activePushSubs.length - 1; idx >= 0; idx -= 1) {
+          if (prunedIds.has(activePushSubs[idx]!.id)) {
+            activePushSubs.splice(idx, 1);
+          }
+        }
+      }
+    }
+
+    if (successCount >= 1) {
+      dispatched += 1;
+      const { error: sentUpdateErr } = await supabase
+        .from('reminder_dispatches')
+        .update({ dispatch_status: 'sent' })
+        .eq('id', item.claimId)
+        .eq('user_id', userId);
+      if (sentUpdateErr) {
+        await writeAuditLog(supabase, {
+          user_id: userId,
+          level: 'ERROR',
+          category: 'CRON',
+          event_name: 'ntfy_status_update_failed',
+          request_id: requestId,
+          entity_type: 'reminder_dispatch',
+          entity_id: item.claimId,
+          summary: `Failed updating reminder_dispatch status to sent: ${sentUpdateErr.message}`,
+          context: {
+            reminder_kind: item.reminderKind,
+            target_status: 'sent',
+          },
+          error: sentUpdateErr,
+        });
+      }
+    } else {
+      failed += 1;
+      const combinedError =
+        failureReasons.join('; ') || 'All reminder channels failed.';
+      const { error: failedUpdateErr } = await supabase
+        .from('reminder_dispatches')
+        .update({
+          dispatch_status: 'failed',
+          error_message: combinedError.slice(0, 500),
+        })
+        .eq('id', item.claimId)
+        .eq('user_id', userId);
+      if (failedUpdateErr) {
+        await writeAuditLog(supabase, {
+          user_id: userId,
+          level: 'ERROR',
+          category: 'CRON',
+          event_name: 'ntfy_status_update_failed',
+          request_id: requestId,
+          entity_type: 'reminder_dispatch',
+          entity_id: item.claimId,
+          summary: `Failed updating reminder_dispatch status to failed: ${failedUpdateErr.message}`,
+          context: {
+            reminder_kind: item.reminderKind,
+            target_status: 'failed',
+          },
+          error: failedUpdateErr,
         });
       }
     }
@@ -667,6 +1049,8 @@ export async function runCronTick(
     now?: Date | number;
     fetchImpl?: typeof fetch;
     requestId?: string;
+    dnsLookupImpl?: DnsLookupFn;
+    sendNotificationImpl?: SendNotificationFn;
   },
 ): Promise<CronTickSummary> {
   const nowMs =
@@ -680,7 +1064,7 @@ export async function runCronTick(
   const nowIso = new Date(nowMs).toISOString();
   const todayUtcDate = nowIso.slice(0, 10);
 
-  // 1. Read system_state singleton (also keeps Supabase active even with 0 ntfy users)
+  // 1. Read system_state singleton & stamp last_cron_tick_at on every tick
   const { data: sysState, error: sysErr } = await supabase
     .from('system_state')
     .select('last_pruned_date')
@@ -689,6 +1073,29 @@ export async function runCronTick(
 
   if (sysErr) {
     throw new Error(`Cron failed reading system_state: ${sysErr.message}`);
+  }
+
+  const { error: tickStampErr } = await supabase
+    .from('system_state')
+    .upsert(
+      {
+        id: 1,
+        last_cron_tick_at: nowIso,
+        updated_at: nowIso,
+      },
+      { onConflict: 'id' },
+    );
+
+  if (tickStampErr) {
+    await writeAuditLog(supabase, {
+      level: 'ERROR',
+      category: 'CRON',
+      event_name: 'cron_tick_stamp_failed',
+      request_id: requestId,
+      summary: `Failed stamping system_state.last_cron_tick_at: ${tickStampErr.message}`,
+      context: { utc_date: todayUtcDate },
+      error: tickStampErr,
+    });
   }
 
   const lastPrunedDate =
@@ -705,6 +1112,8 @@ export async function runCronTick(
       pruneMutationsRes,
       pruneDispatchesRes,
       pruneRateLimitsRes,
+      pruneResetTokensRes,
+      pruneNotificationsRes,
       trimAuditRes,
     ] = await Promise.all([
       supabase
@@ -720,6 +1129,14 @@ export async function runCronTick(
         .delete()
         .lt('updated_at', cutoff24hIso)
         .or(`locked_until.is.null,locked_until.lt.${nowIso}`),
+      supabase
+        .from('password_reset_tokens')
+        .delete()
+        .lt('expires_at', cutoff24hIso),
+      supabase
+        .from('user_notifications')
+        .delete()
+        .lt('created_at', cutoff90dIso),
       supabase.rpc('trim_audit_logs_if_needed', {
         p_max_rows: 35000,
         p_emergency_bytes: 104857600,
@@ -744,6 +1161,18 @@ export async function runCronTick(
       pruneFailures.push({
         step: 'unlock_rate_limits',
         message: pruneRateLimitsRes.error.message,
+      });
+    }
+    if (pruneResetTokensRes.error) {
+      pruneFailures.push({
+        step: 'password_reset_tokens',
+        message: pruneResetTokensRes.error.message,
+      });
+    }
+    if (pruneNotificationsRes.error) {
+      pruneFailures.push({
+        step: 'user_notifications',
+        message: pruneNotificationsRes.error.message,
       });
     }
     if (trimAuditRes.error) {
@@ -772,6 +1201,7 @@ export async function runCronTick(
           {
             id: 1,
             last_pruned_date: todayUtcDate,
+            last_cron_tick_at: nowIso,
             updated_at: nowIso,
           },
           { onConflict: 'id' },
@@ -793,19 +1223,89 @@ export async function runCronTick(
     }
   }
 
-  // 3. Query active users with per-user ntfy configured and reminders or backup nudge enabled
-  const { data: candidateRows, error: candErr } = await supabase
-    .from('app_settings')
-    .select('*, users!inner(id, is_active)')
-    .eq('users.is_active', true)
-    .not('ntfy_topic_url', 'is', null)
-    .or('ntfy_master_enabled.eq.true,backup_reminder_enabled.eq.true');
+  // 3. Load candidates via TWO parallel PostgREST queries merged by user_id:
+  //    (a) active app_settings with ntfy_topic_url IS NOT NULL
+  //    (b) push_subscriptions (grouped by distinct user_id)
+  const [ntfyCandRes, pushSubsRes] = await Promise.all([
+    supabase
+      .from('app_settings')
+      .select('*, users!inner(id, is_active, session_version)')
+      .eq('users.is_active', true)
+      .not('ntfy_topic_url', 'is', null)
+      .or('ntfy_master_enabled.eq.true,backup_reminder_enabled.eq.true'),
+    supabase
+      .from('push_subscriptions')
+      .select(
+        'id, user_id, endpoint, p256dh, auth, device_label, session_version, failure_count',
+      ),
+  ]);
 
-  if (candErr) {
-    throw new Error(`Cron failed loading ntfy candidates: ${candErr.message}`);
+  if (ntfyCandRes.error) {
+    throw new Error(
+      `Cron failed loading ntfy candidates: ${ntfyCandRes.error.message}`,
+    );
+  }
+  if (pushSubsRes.error) {
+    throw new Error(
+      `Cron failed loading push_subscriptions: ${pushSubsRes.error.message}`,
+    );
   }
 
-  const candidates = (candidateRows ?? []) as Array<Record<string, unknown>>;
+  const pushSubsByUserId = new Map<string, CronPushSubscription[]>();
+  for (const rawSub of (pushSubsRes.data ?? []) as Array<
+    Record<string, unknown>
+  >) {
+    const uid = String(rawSub.user_id);
+    const sub: CronPushSubscription = {
+      id: String(rawSub.id),
+      user_id: uid,
+      endpoint: String(rawSub.endpoint),
+      p256dh: String(rawSub.p256dh),
+      auth: String(rawSub.auth),
+      device_label: String(rawSub.device_label ?? 'جهاز غير مسمى'),
+      session_version: Number(rawSub.session_version ?? 1),
+      failure_count: Number(rawSub.failure_count ?? 0),
+    };
+    const list = pushSubsByUserId.get(uid);
+    if (list) {
+      list.push(sub);
+    } else {
+      pushSubsByUserId.set(uid, [sub]);
+    }
+  }
+
+  const candidateMap = new Map<string, Record<string, unknown>>();
+  for (const row of (ntfyCandRes.data ?? []) as Array<
+    Record<string, unknown>
+  >) {
+    candidateMap.set(String(row.user_id), row);
+  }
+
+  const missingPushUserIds = Array.from(pushSubsByUserId.keys()).filter(
+    (uid) => !candidateMap.has(uid),
+  );
+
+  if (missingPushUserIds.length > 0) {
+    const { data: pushSettingsRows, error: pushSettingsErr } = await supabase
+      .from('app_settings')
+      .select('*, users!inner(id, is_active, session_version)')
+      .eq('users.is_active', true)
+      .in('user_id', missingPushUserIds);
+
+    if (pushSettingsErr) {
+      throw new Error(
+        `Cron failed loading push user settings: ${pushSettingsErr.message}`,
+      );
+    }
+
+    for (const row of (pushSettingsRows ?? []) as Array<
+      Record<string, unknown>
+    >) {
+      candidateMap.set(String(row.user_id), row);
+    }
+  }
+
+  const candidates = Array.from(candidateMap.values());
   const appBaseUrl = config.appUrl?.replace(/\/+$/, '') ?? null;
 
   let dispatchedCount = 0;
@@ -819,22 +1319,31 @@ export async function runCronTick(
     const settled = await Promise.allSettled(
       batch.map(async (row) => {
         const userId = String(row.user_id);
+        const userSessionVersion = resolveUserSessionVersion(row);
         const { ntfyTopicUrlDb, ntfyAccessTokenDb } =
           extractNtfySecretsFromRow(row);
-        if (!ntfyTopicUrlDb) {
-          return { dispatched: 0, skipped: 0, failed: 0 };
-        }
         const settings = normalizeAppSettingsRow(row);
+        const webPushEnabled = resolveWebPushEnabled(settings, row);
+        const appBadgeMode = resolveAppBadgeMode(settings, row);
+        const pushSubscriptions = pushSubsByUserId.get(userId) ?? [];
+
         return processUserCronTick({
+          config,
           userId,
+          userSessionVersion,
           settings,
+          webPushEnabled,
+          appBadgeMode,
           ntfyTopicUrlDb,
           ntfyAccessTokenDb,
+          pushSubscriptions,
           appBaseUrl,
           supabase,
           nowMs,
           nowIso,
           fetchImpl,
+          dnsLookupImpl: options?.dnsLookupImpl,
+          sendNotificationImpl: options?.sendNotificationImpl,
           requestId,
         });
       }),

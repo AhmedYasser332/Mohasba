@@ -1,6 +1,6 @@
 {
   "name": "mohasba-tracker",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -11,7 +11,8 @@
     "test:unit": "vitest run tests/domain tests/client tests/server --passWithNoTests",
     "test:integration": "vitest run --no-file-parallelism --testTimeout=30000 --hookTimeout=30000 tests/db tests/api",
     "test:e2e": "playwright test",
-    "auth:set-password": "node scripts/set-user-password.mjs"
+    "auth:set-password": "node scripts/set-user-password.mjs",
+    "generate:vapid": "node scripts/generate-vapid-keys.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
@@ -20,6 +21,7 @@
     "next": "^16.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "web-push": "^4.0.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
@@ -28,6 +30,7 @@
     "@types/node": "^22.13.4",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
+    "@types/web-push": "^3.6.4",
     "dotenv": "^16.4.7",
     "eslint": "^9.20.1",
     "eslint-config-next": "^16.0.0",

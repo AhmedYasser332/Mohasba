@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { AppBadgeModeSchema } from '@/domain/badge';
 import { resolveImportMerge } from '@/domain/conflict';
 import { parseIsoDateParts } from '@/domain/prayer-engine';
 import {
@@ -133,6 +134,8 @@ const ImportSettingsSchema = z
     default_week_mode: DefaultWeekModeSchema.optional(),
     enter_key_mode: EnterKeyModeSchema.optional(),
     keyboard_shortcuts: KeyboardShortcutsMapSchema.optional(),
+    web_push_enabled: z.boolean().optional(),
+    app_badge_mode: AppBadgeModeSchema.optional(),
   })
   .optional();
 
@@ -159,6 +162,7 @@ export type ImportRemapMode = z.infer<typeof ImportRemapModeSchema>;
 export const ImportChunkInputSchema = z.object({
   schema_version: z.literal(1),
   remap_mode: ImportRemapModeSchema.optional(),
+  bump_workspace_epoch: z.boolean().optional(),
   settings: ImportSettingsSchema,
   periods: z.array(PeriodSchema).optional(),
   actions: z.array(ActionSchema).optional(),
@@ -178,6 +182,7 @@ export async function processImportChunk(params: {
 }): Promise<{
   ok: true;
   remap_mode: ImportRemapMode;
+  workspace_epoch: number;
   imported: {
     periods: number;
     actions: number;
@@ -786,6 +791,41 @@ export async function processImportChunk(params: {
     logsCount = resolvedLogs.length;
   }
 
+  let workspaceEpoch: number;
+  if (input.bump_workspace_epoch === true) {
+    const { data: bumpedEpoch, error: epochErr } = await supabase.rpc(
+      'increment_workspace_epoch_atomic',
+      { p_user_id: userId },
+    );
+    if (epochErr) {
+      throw new Error(
+        `Import failed incrementing workspace_epoch: ${epochErr.message}`,
+      );
+    }
+    const parsedEpoch = Number(bumpedEpoch);
+    if (!Number.isInteger(parsedEpoch) || parsedEpoch < 1) {
+      throw new Error(
+        'Unexpected response from increment_workspace_epoch_atomic.',
+      );
+    }
+    workspaceEpoch = parsedEpoch;
+  } else {
+    const { data: settingsRow, error: epochReadErr } = await supabase
+      .from('app_settings')
+      .select('workspace_epoch')
+      .eq('user_id', userId)
+      .single();
+    if (epochReadErr || !settingsRow) {
+      throw new Error(
+        `Import failed reading workspace_epoch: ${epochReadErr?.message ?? 'missing app_settings row'}`,
+      );
+    }
+    const rawEpoch = Number(
+      (settingsRow as Record<string, unknown>).workspace_epoch ?? 1,
+    );
+    workspaceEpoch = Number.isInteger(rawEpoch) && rawEpoch >= 1 ? rawEpoch : 1;
+  }
+
   await writeAuditLog(supabase, {
     user_id: userId,
     level: 'INFO',
@@ -795,6 +835,8 @@ export async function processImportChunk(params: {
     summary: `Imported chunk: ${periodsCount} periods, ${actionsCount} actions, ${targetsCount} targets, ${logsCount} logs.`,
     context: {
       remap_mode: remapMode,
+      workspace_epoch: workspaceEpoch,
+      bumped_workspace_epoch: Boolean(input.bump_workspace_epoch),
       periods: periodsCount,
       actions: actionsCount,
       target_versions: targetsCount,
@@ -808,6 +850,7 @@ export async function processImportChunk(params: {
   return {
     ok: true,
     remap_mode: remapMode,
+    workspace_epoch: workspaceEpoch,
     imported: {
       periods: periodsCount,
       actions: actionsCount,

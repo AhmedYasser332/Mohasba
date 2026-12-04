@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AppBadgeModeSchema } from './badge';
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export const HHMM_REGEX = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -164,6 +165,10 @@ export const AppSettingsSchema = z.object({
   default_week_mode: DefaultWeekModeSchema.default('standard'),
   enter_key_mode: EnterKeyModeSchema.default('editor'),
   keyboard_shortcuts: KeyboardShortcutsMapSchema.default({}),
+  workspace_epoch: z.number().int().min(1).default(1),
+  web_push_enabled: z.boolean().default(true),
+  app_badge_mode: AppBadgeModeSchema.default('current_period'),
+  last_seen_changelog_version: z.string().nullable().default(null),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
 });
@@ -471,4 +476,133 @@ export type ExportSnapshot = z.infer<typeof ExportSnapshotSchema>;
 
 export function makeCellKey(actionId: string, logDate: string): string {
   return `${actionId}::${logDate}`;
+}
+
+export const RegistrationModeSchema = z.enum([
+  'closed',
+  'invite_only',
+  'open',
+]);
+export type RegistrationMode = z.infer<typeof RegistrationModeSchema>;
+
+export const AllowedAuthMethodsSchema = z.enum([
+  'both',
+  'google_only',
+  'password_only',
+]);
+export type AllowedAuthMethods = z.infer<typeof AllowedAuthMethodsSchema>;
+
+export const AnnouncementDisplayModeSchema = z.enum([
+  'bell_only',
+  'banner',
+  'modal',
+]);
+export type AnnouncementDisplayMode = z.infer<
+  typeof AnnouncementDisplayModeSchema
+>;
+
+export const SAFE_INTERNAL_HREF_REGEX = /^\/(\?.*)?$/;
+
+/**
+ * Validates that an internal CTA link is strictly root-relative (`/` or `/?...`)
+ * and cannot open-redirect (`//...`), inject protocols (`http:`, `javascript:`),
+ * or contain control characters.
+ */
+export function isSafeInternalHref(
+  href: string | null | undefined,
+): boolean {
+  if (typeof href !== 'string' || href.length === 0) {
+    return false;
+  }
+  if (href.startsWith('//') || /[\u0000-\u001F\u007F]/.test(href)) {
+    return false;
+  }
+  return SAFE_INTERNAL_HREF_REGEX.test(href);
+}
+
+export const NotificationKindSchema = z.enum(['security', 'system', 'account']);
+export type NotificationKind = z.infer<typeof NotificationKindSchema>;
+
+export interface BellNotificationItem {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  cta_href: string | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface AnnouncementItem {
+  id: string;
+  title: string;
+  body: string;
+  display_mode: AnnouncementDisplayMode;
+  cta_label: string | null;
+  cta_href: string | null;
+  is_active: boolean;
+  expires_at: string | null;
+  created_at: string;
+  updated_at?: string;
+  read_at?: string | null;
+  dismissed_at?: string | null;
+}
+
+export interface OwnerOverview {
+  health: {
+    total_users: number;
+    active_7d_users: number;
+    web_push_devices: number;
+    last_cron_tick_at: string | null;
+  };
+  system: {
+    registration_mode: RegistrationMode;
+    allowed_auth_methods: AllowedAuthMethods;
+    max_users: number | null;
+    google_oauth_configured: boolean;
+    web_push_configured: boolean;
+    using_env_invite_fallback: boolean;
+  };
+}
+
+export interface OwnerInviteCodeUsage {
+  username: string;
+  display_name: string | null;
+  created_at: string;
+}
+
+export interface OwnerInviteCode {
+  id: string;
+  code: string;
+  note: string | null;
+  max_uses: number | null;
+  uses_count: number;
+  expires_at: string | null;
+  is_active: boolean;
+  created_at: string;
+  used_by: OwnerInviteCodeUsage[];
+}
+
+export interface OwnerUserSummary {
+  id: string;
+  username: string;
+  display_name: string | null;
+  is_active: boolean;
+  is_owner: boolean;
+  google_linked: boolean;
+  has_password: boolean;
+  created_at: string;
+  last_seen_at: string | null;
+  invited_by_code: string | null;
+  web_push_device_count: number;
+  ntfy_configured: boolean;
+}
+
+export interface PushSubscriptionSummary {
+  id: string;
+  endpoint: string;
+  device_label: string;
+  failure_count: number;
+  last_used_at: string | null;
+  created_at: string;
 }

@@ -1,5 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthUser } from '@/domain/auth-rules';
+import { APP_VERSION } from '@/domain/changelog';
+import {
+  AllowedAuthMethodsSchema,
+  RegistrationModeSchema,
+  type AllowedAuthMethods,
+  type RegistrationMode,
+} from '@/domain/types';
 import {
   RATE_LIMIT_POLICIES,
   checkRateLimitBucket,
@@ -11,8 +18,11 @@ import {
   type AuthenticatedUser,
 } from '../access/guard';
 import { hashPassword, verifyPassword } from '../access/password';
-import type { RuntimeConfig } from '../config';
+import { isGoogleOAuthConfigured, type RuntimeConfig } from '../config';
 import { writeAuditLog } from '../observability/logger';
+import { buildPushEndpointCandidates } from './web-push-service';
+
+export const GOOGLE_ONLY_HASH = '!GOOGLE_ONLY!';
 
 export type AuthServiceResult =
   | {
@@ -28,17 +38,352 @@ export type AuthServiceResult =
       headers?: Record<string, string>;
     };
 
-export async function registerUser(params: {
+export type AuthProfileResult =
+  | {
+      ok: true;
+      user: AuthUser;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      message: string;
+    };
+
+export interface AuthSystemPolicy {
+  registration_mode: RegistrationMode;
+  allowed_auth_methods: AllowedAuthMethods;
+  max_users: number | null;
+  env_invite_fallback_disabled: boolean;
+}
+
+export interface PublicAuthConfig {
+  google_enabled: boolean;
+  registration_mode: RegistrationMode;
+  allowed_auth_methods: AllowedAuthMethods;
+  app_version: string;
+}
+
+const encoder = new TextEncoder();
+
+function toHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += (bytes[i] ?? 0).toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value));
+  return toHex(new Uint8Array(digest));
+}
+
+export function buildAuthUserFromRow(
+  row: {
+    id: unknown;
+    username: unknown;
+    display_name?: unknown;
+    password_hash?: unknown;
+    google_sub?: unknown;
+    google_email?: unknown;
+  },
+  config: RuntimeConfig,
+): AuthUser {
+  const username = String(row.username);
+  const displayName =
+    typeof row.display_name === 'string' && row.display_name.trim().length > 0
+      ? row.display_name.trim()
+      : null;
+  const googleSub =
+    typeof row.google_sub === 'string' && row.google_sub.trim().length > 0
+      ? row.google_sub.trim()
+      : null;
+  const googleEmail =
+    typeof row.google_email === 'string' && row.google_email.trim().length > 0
+      ? row.google_email.trim()
+      : null;
+  const passwordHash = String(row.password_hash ?? '');
+
+  return {
+    id: String(row.id),
+    username,
+    display_name: displayName,
+    is_owner: Boolean(
+      config.ownerUsername && username.toLowerCase() === config.ownerUsername,
+    ),
+    has_password: passwordHash.startsWith('pbkdf2_sha256$'),
+    google_linked: Boolean(googleSub),
+    google_email: googleEmail,
+  };
+}
+
+export function toAuthUser(user: AuthenticatedUser): AuthUser {
+  return {
+    id: user.id,
+    username: user.username,
+    display_name: user.displayName,
+    is_owner: user.isOwner,
+    has_password: user.hasPassword,
+    google_linked: user.googleLinked,
+    google_email: user.googleEmail,
+  };
+}
+
+export async function writeSecurityNotification(
+  supabase: SupabaseClient,
+  params: {
+    userId: string;
+    title: string;
+    body: string;
+    ctaHref?: string | null;
+  },
+): Promise<void> {
+  try {
+    await supabase.from('user_notifications').insert({
+      user_id: params.userId,
+      kind: 'security',
+      title: params.title,
+      body: params.body,
+      cta_href: params.ctaHref ?? '/?view=settings&section=account',
+    });
+  } catch {
+    // Best-effort security notification; never block auth mutation
+  }
+}
+
+export async function loadAuthSystemPolicy(
+  supabase: SupabaseClient,
+): Promise<AuthSystemPolicy> {
+  const { data, error } = await supabase
+    .from('system_state')
+    .select(
+      'registration_mode, allowed_auth_methods, max_users, env_invite_fallback_disabled',
+    )
+    .eq('id', 1)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed loading system policy: ${error.message}`);
+  }
+
+  const parsedReg = RegistrationModeSchema.safeParse(data?.registration_mode);
+  const parsedAuth = AllowedAuthMethodsSchema.safeParse(
+    data?.allowed_auth_methods,
+  );
+  const rawMax = data?.max_users;
+  const maxUsers =
+    rawMax === null || rawMax === undefined
+      ? null
+      : Number.isInteger(Number(rawMax)) && Number(rawMax) >= 1
+        ? Number(rawMax)
+        : null;
+
+  return {
+    registration_mode: parsedReg.success ? parsedReg.data : 'invite_only',
+    allowed_auth_methods: parsedAuth.success ? parsedAuth.data : 'both',
+    max_users: maxUsers,
+    env_invite_fallback_disabled: Boolean(data?.env_invite_fallback_disabled),
+  };
+}
+
+export async function getAuthConfig(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+}): Promise<PublicAuthConfig> {
+  const policy = await loadAuthSystemPolicy(params.supabase);
+  return {
+    google_enabled: isGoogleOAuthConfigured(params.config),
+    registration_mode: policy.registration_mode,
+    allowed_auth_methods: policy.allowed_auth_methods,
+    app_version: APP_VERSION,
+  };
+}
+
+type InviteResolution =
+  | { ok: true; inviteCodeId: string | null }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      message: string;
+      recordRateLimit: boolean;
+    };
+
+async function resolveInviteCodeForRegistration(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+  policy: AuthSystemPolicy;
+  inviteCode: string;
+}): Promise<InviteResolution> {
+  const { supabase, config, policy, inviteCode } = params;
+
+  if (policy.registration_mode === 'open') {
+    return { ok: true, inviteCodeId: null };
+  }
+
+  const trimmed = inviteCode.trim();
+
+  const { count, error: countErr } = await supabase
+    .from('invite_codes')
+    .select('id', { count: 'exact', head: true });
+
+  if (countErr) {
+    throw new Error(`Failed counting invite codes: ${countErr.message}`);
+  }
+
+  const dbInviteCount = count ?? 0;
+
+  // .env INVITE_CODE fallback works STRICTLY when !env_invite_fallback_disabled AND invite_codes count === 0
+  if (!policy.env_invite_fallback_disabled && dbInviteCount === 0) {
+    if (!config.inviteCode) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'REGISTRATION_DISABLED',
+        message: 'Account registration is currently disabled.',
+        recordRateLimit: false,
+      };
+    }
+
+    if (!trimmed) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'INVALID_INVITE_CODE',
+        message: 'Invalid invite code.',
+        recordRateLimit: true,
+      };
+    }
+
+    const matches = await constantTimeStringEqual(trimmed, config.inviteCode);
+    if (!matches) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'INVALID_INVITE_CODE',
+        message: 'Invalid invite code.',
+        recordRateLimit: true,
+      };
+    }
+
+    return { ok: true, inviteCodeId: null };
+  }
+
+  if (!trimmed) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'INVALID_INVITE_CODE',
+      message: 'Invite code is required.',
+      recordRateLimit: true,
+    };
+  }
+
+  const normalizedCode = trimmed.toUpperCase();
+  const { data: inviteRow, error: lookupErr } = await supabase
+    .from('invite_codes')
+    .select('id, is_active, expires_at, max_uses, uses_count')
+    .eq('code', normalizedCode)
+    .maybeSingle();
+
+  if (lookupErr) {
+    throw new Error(`Failed verifying invite code: ${lookupErr.message}`);
+  }
+
+  if (
+    !inviteRow ||
+    inviteRow.is_active !== true ||
+    (inviteRow.expires_at &&
+      Date.parse(String(inviteRow.expires_at)) <= Date.now())
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'INVALID_INVITE_CODE',
+      message: 'Invalid or expired invite code.',
+      recordRateLimit: true,
+    };
+  }
+
+  if (
+    inviteRow.max_uses !== null &&
+    inviteRow.max_uses !== undefined &&
+    Number(inviteRow.uses_count ?? 0) >= Number(inviteRow.max_uses)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'INVITE_EXHAUSTED',
+      message: 'This invite code has reached its usage limit.',
+      recordRateLimit: true,
+    };
+  }
+
+  return { ok: true, inviteCodeId: String(inviteRow.id) };
+}
+
+async function recordRegisterFailure(params: {
+  supabase: SupabaseClient;
+  ipBucket: string | null;
+  ipHash: string | null;
+  requestId: string;
+}): Promise<AuthServiceResult | null> {
+  const { supabase, ipBucket, ipHash, requestId } = params;
+  const failure = await recordRateLimitFailure(
+    supabase,
+    ipBucket,
+    RATE_LIMIT_POLICIES.registerIp,
+  );
+  if (failure.nowLocked) {
+    await writeAuditLog(supabase, {
+      level: 'WARN',
+      category: 'AUTH',
+      event_name: 'register_rate_limited',
+      request_id: requestId,
+      summary: 'Registration temporarily rate-limited after repeated failures.',
+      context: {
+        ip_hash_prefix: ipHash ? ipHash.slice(0, 12) : null,
+        attempts: failure.attempts,
+      },
+    });
+    return {
+      ok: false,
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many registration attempts. Try again shortly.',
+      headers: { 'Retry-After': String(failure.retryAfterSec) },
+    };
+  }
+  return null;
+}
+
+async function createAccountWithPolicy(params: {
   supabase: SupabaseClient;
   config: RuntimeConfig;
   ipHash: string | null;
   username: string;
-  password: string;
+  resolvePasswordHash: () => Promise<string>;
+  displayName?: string | null;
+  googleSub?: string | null;
+  googleEmail?: string | null;
   inviteCode: string;
+  authMethod: 'password' | 'google';
   requestId: string;
 }): Promise<AuthServiceResult> {
-  const { supabase, config, ipHash, username, password, inviteCode, requestId } =
-    params;
+  const {
+    supabase,
+    config,
+    ipHash,
+    username,
+    resolvePasswordHash,
+    displayName = null,
+    googleSub = null,
+    googleEmail = null,
+    inviteCode,
+    authMethod,
+    requestId,
+  } = params;
 
   const ipBucket = ipHash ? `register:ip:${ipHash}` : null;
   const rateState = await checkRateLimitBucket(supabase, ipBucket);
@@ -52,7 +397,9 @@ export async function registerUser(params: {
     };
   }
 
-  if (!config.inviteCode) {
+  const policy = await loadAuthSystemPolicy(supabase);
+
+  if (policy.registration_mode === 'closed') {
     return {
       ok: false,
       status: 403,
@@ -61,49 +408,75 @@ export async function registerUser(params: {
     };
   }
 
-  const inviteMatches = await constantTimeStringEqual(
-    inviteCode.trim(),
-    config.inviteCode,
-  );
-  if (!inviteMatches) {
-    const failure = await recordRateLimitFailure(
-      supabase,
-      ipBucket,
-      RATE_LIMIT_POLICIES.registerIp,
-    );
-    if (failure.nowLocked) {
-      await writeAuditLog(supabase, {
-        level: 'WARN',
-        category: 'AUTH',
-        event_name: 'register_rate_limited',
-        request_id: requestId,
-        summary: 'Registration temporarily rate-limited after repeated failures.',
-        context: {
-          ip_hash_prefix: ipHash ? ipHash.slice(0, 12) : null,
-          attempts: failure.attempts,
-        },
-      });
-      return {
-        ok: false,
-        status: 429,
-        code: 'RATE_LIMITED',
-        message: 'Too many registration attempts. Try again shortly.',
-        headers: { 'Retry-After': String(failure.retryAfterSec) },
-      };
-    }
+  if (
+    authMethod === 'password' &&
+    policy.allowed_auth_methods === 'google_only'
+  ) {
     return {
       ok: false,
       status: 403,
-      code: 'INVALID_INVITE_CODE',
-      message: 'Invalid invite code.',
+      code: 'AUTH_METHOD_NOT_ALLOWED',
+      message:
+        'Password registration is currently disabled. Please sign up with Google.',
     };
   }
 
-  const passwordHash = await hashPassword(password);
-  const { data, error } = await supabase.rpc('create_user_with_settings_atomic', {
-    p_username: username,
-    p_password_hash: passwordHash,
+  if (
+    authMethod === 'google' &&
+    policy.allowed_auth_methods === 'password_only'
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'AUTH_METHOD_NOT_ALLOWED',
+      message:
+        'Google registration is currently disabled. Please sign up with username and password.',
+    };
+  }
+
+  const inviteRes = await resolveInviteCodeForRegistration({
+    supabase,
+    config,
+    policy,
+    inviteCode,
   });
+
+  if (!inviteRes.ok) {
+    if (inviteRes.recordRateLimit) {
+      const lockedRes = await recordRegisterFailure({
+        supabase,
+        ipBucket,
+        ipHash,
+        requestId,
+      });
+      if (lockedRes) {
+        return lockedRes;
+      }
+    }
+    return {
+      ok: false,
+      status: inviteRes.status,
+      code: inviteRes.code,
+      message: inviteRes.message,
+    };
+  }
+
+  // Hash password ONLY after rate-limit, policy, and invite checks pass to prevent PBKDF2 CPU DoS
+  const passwordHash = await resolvePasswordHash();
+
+  const { data, error } = await supabase.rpc(
+    'create_user_with_settings_atomic_v2',
+    {
+      p_username: username,
+      p_password_hash: passwordHash,
+      p_display_name: displayName ?? null,
+      p_google_sub: googleSub ?? null,
+      p_google_email: googleEmail ?? null,
+      p_invite_code_id: inviteRes.inviteCodeId,
+      p_enforce_max_users: true,
+      p_initial_changelog_version: APP_VERSION,
+    },
+  );
 
   if (error) {
     throw new Error(`Failed to register user: ${error.message}`);
@@ -112,26 +485,65 @@ export async function registerUser(params: {
   const result = data as
     | {
         outcome?: string;
-        user?: { id?: string; username?: string; session_version?: number };
+        user?: {
+          id?: string;
+          username?: string;
+          display_name?: string | null;
+          session_version?: number;
+        };
       }
     | null
     | undefined;
 
-  if (result?.outcome === 'username_taken') {
-    const failure = await recordRateLimitFailure(
+  if (result?.outcome === 'user_limit_reached') {
+    return {
+      ok: false,
+      status: 403,
+      code: 'USER_LIMIT_REACHED',
+      message: 'Maximum number of accounts on this server has been reached.',
+    };
+  }
+
+  if (result?.outcome === 'invite_invalid') {
+    const lockedRes = await recordRegisterFailure({
       supabase,
       ipBucket,
-      RATE_LIMIT_POLICIES.registerIp,
-    );
-    if (failure.nowLocked) {
-      return {
-        ok: false,
-        status: 429,
-        code: 'RATE_LIMITED',
-        message: 'Too many registration attempts. Try again shortly.',
-        headers: { 'Retry-After': String(failure.retryAfterSec) },
-      };
-    }
+      ipHash,
+      requestId,
+    });
+    if (lockedRes) return lockedRes;
+    return {
+      ok: false,
+      status: 403,
+      code: 'INVALID_INVITE_CODE',
+      message: 'Invalid or expired invite code.',
+    };
+  }
+
+  if (result?.outcome === 'invite_exhausted') {
+    const lockedRes = await recordRegisterFailure({
+      supabase,
+      ipBucket,
+      ipHash,
+      requestId,
+    });
+    if (lockedRes) return lockedRes;
+    return {
+      ok: false,
+      status: 403,
+      code: 'INVITE_EXHAUSTED',
+      message: 'This invite code has reached its usage limit.',
+    };
+  }
+
+  if (result?.outcome === 'username_taken') {
+    const lockedRes = await recordRegisterFailure({
+      supabase,
+      ipBucket,
+      ipHash,
+      requestId,
+    });
+    if (lockedRes) return lockedRes;
     return {
       ok: false,
       status: 409,
@@ -140,20 +552,38 @@ export async function registerUser(params: {
     };
   }
 
+  if (result?.outcome === 'google_sub_taken') {
+    return {
+      ok: false,
+      status: 409,
+      code: 'GOOGLE_ACCOUNT_ALREADY_LINKED',
+      message: 'This Google account is already linked to another user.',
+    };
+  }
+
   if (
     result?.outcome !== 'created' ||
     !result.user?.id ||
     !result.user?.username
   ) {
-    throw new Error('Unexpected response from create_user_with_settings_atomic.');
+    throw new Error(
+      'Unexpected response from create_user_with_settings_atomic_v2.',
+    );
   }
 
   await clearRateLimitBucket(supabase, ipBucket);
 
-  const createdUser: AuthUser = {
-    id: String(result.user.id),
-    username: String(result.user.username),
-  };
+  const createdUser = buildAuthUserFromRow(
+    {
+      id: result.user.id,
+      username: result.user.username,
+      display_name: result.user.display_name ?? displayName ?? null,
+      password_hash: passwordHash,
+      google_sub: googleSub,
+      google_email: googleEmail,
+    },
+    config,
+  );
   const sessionVersion = Number(result.user.session_version ?? 1);
   const token = await createSessionToken(config, {
     id: createdUser.id,
@@ -164,10 +594,17 @@ export async function registerUser(params: {
     user_id: createdUser.id,
     level: 'INFO',
     category: 'AUTH',
-    event_name: 'register_succeeded',
+    event_name:
+      authMethod === 'google'
+        ? 'google_register_succeeded'
+        : 'register_succeeded',
     request_id: requestId,
-    summary: `Account @${createdUser.username} registered.`,
-    context: { has_ip: Boolean(ipHash) },
+    summary: `Account @${createdUser.username} registered (${authMethod}).`,
+    context: {
+      auth_method: authMethod,
+      has_ip: Boolean(ipHash),
+      used_db_invite: Boolean(inviteRes.inviteCodeId),
+    },
   });
 
   return {
@@ -175,6 +612,57 @@ export async function registerUser(params: {
     user: createdUser,
     token,
   };
+}
+
+export async function registerUser(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+  ipHash: string | null;
+  username: string;
+  password: string;
+  displayName?: string | null;
+  inviteCode?: string;
+  requestId: string;
+}): Promise<AuthServiceResult> {
+  return createAccountWithPolicy({
+    supabase: params.supabase,
+    config: params.config,
+    ipHash: params.ipHash,
+    username: params.username,
+    resolvePasswordHash: () => hashPassword(params.password),
+    displayName: params.displayName ?? null,
+    googleSub: null,
+    googleEmail: null,
+    inviteCode: params.inviteCode ?? '',
+    authMethod: 'password',
+    requestId: params.requestId,
+  });
+}
+
+export async function completeGoogleSignup(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+  ipHash: string | null;
+  username: string;
+  displayName?: string | null;
+  inviteCode?: string;
+  googleSub: string;
+  googleEmail: string;
+  requestId: string;
+}): Promise<AuthServiceResult> {
+  return createAccountWithPolicy({
+    supabase: params.supabase,
+    config: params.config,
+    ipHash: params.ipHash,
+    username: params.username,
+    resolvePasswordHash: async () => GOOGLE_ONLY_HASH,
+    displayName: params.displayName ?? null,
+    googleSub: params.googleSub,
+    googleEmail: params.googleEmail,
+    inviteCode: params.inviteCode ?? '',
+    authMethod: 'google',
+    requestId: params.requestId,
+  });
 }
 
 export async function loginUser(params: {
@@ -217,7 +705,9 @@ export async function loginUser(params: {
 
   const { data: userRow, error } = await supabase
     .from('users')
-    .select('id, username, password_hash, session_version, is_active')
+    .select(
+      'id, username, display_name, google_sub, google_email, password_hash, session_version, is_active',
+    )
     .eq('username', username)
     .maybeSingle();
 
@@ -290,15 +780,22 @@ export async function loginUser(params: {
     clearRateLimitBucket(supabase, userBucket),
   ]);
 
-  const authedUser: AuthUser = {
-    id: String(userRow.id),
-    username: String(userRow.username),
-  };
+  const authedUser = buildAuthUserFromRow(userRow, config);
   const sessionVersion = Number(userRow.session_version ?? 1);
   const token = await createSessionToken(config, {
     id: authedUser.id,
     sessionVersion,
   });
+
+  // Best-effort last_seen_at stamp
+  try {
+    await supabase
+      .from('users')
+      .update({ last_seen_at: new Date().toISOString() })
+      .eq('id', authedUser.id);
+  } catch {
+    // ignore best-effort activity update errors
+  }
 
   await writeAuditLog(supabase, {
     user_id: authedUser.id,
@@ -317,16 +814,52 @@ export async function loginUser(params: {
   };
 }
 
+async function advanceAndPrunePushSubscriptions(params: {
+  supabase: SupabaseClient;
+  userId: string;
+  newSessionVersion: number;
+  currentPushEndpoint?: string | null;
+}): Promise<void> {
+  const { supabase, userId, newSessionVersion, currentPushEndpoint } = params;
+  const candidates = currentPushEndpoint
+    ? buildPushEndpointCandidates(currentPushEndpoint)
+    : [];
+
+  // Advance caller's current device subscription FIRST so it is preserved
+  if (candidates.length > 0) {
+    await supabase
+      .from('push_subscriptions')
+      .update({ session_version: newSessionVersion })
+      .eq('user_id', userId)
+      .in('endpoint', candidates);
+  }
+
+  // Delete all other subscriptions belonging to older sessions
+  await supabase
+    .from('push_subscriptions')
+    .delete()
+    .eq('user_id', userId)
+    .lt('session_version', newSessionVersion);
+}
+
 export async function changeUserPassword(params: {
   supabase: SupabaseClient;
   config: RuntimeConfig;
   user: AuthenticatedUser;
-  currentPassword: string;
+  currentPassword?: string;
   newPassword: string;
+  currentPushEndpoint?: string | null;
   requestId: string;
 }): Promise<AuthServiceResult> {
-  const { supabase, config, user, currentPassword, newPassword, requestId } =
-    params;
+  const {
+    supabase,
+    config,
+    user,
+    currentPassword,
+    newPassword,
+    currentPushEndpoint,
+    requestId,
+  } = params;
 
   const pwBucket = `pwchange:user:${user.id}`;
   const rateState = await checkRateLimitBucket(supabase, pwBucket);
@@ -347,7 +880,9 @@ export async function changeUserPassword(params: {
     .maybeSingle();
 
   if (fetchErr) {
-    throw new Error(`Failed loading account for password change: ${fetchErr.message}`);
+    throw new Error(
+      `Failed loading account for password change: ${fetchErr.message}`,
+    );
   }
 
   if (!userRow || userRow.is_active !== true) {
@@ -359,40 +894,54 @@ export async function changeUserPassword(params: {
     };
   }
 
-  const currentValid = await verifyPassword(
-    currentPassword,
-    String(userRow.password_hash),
-  );
-  if (!currentValid) {
-    const failure = await recordRateLimitFailure(
-      supabase,
-      pwBucket,
-      RATE_LIMIT_POLICIES.pwChangeUser,
-    );
-    if (failure.nowLocked) {
-      await writeAuditLog(supabase, {
-        user_id: user.id,
-        level: 'WARN',
-        category: 'AUTH',
-        event_name: 'password_change_rate_limited',
-        request_id: requestId,
-        summary: 'Password change temporarily rate-limited.',
-        context: { attempts: failure.attempts },
-      });
+  // Skip current_password verification STRICTLY when userRow.password_hash === '!GOOGLE_ONLY!'
+  const isGoogleOnly = String(userRow.password_hash) === GOOGLE_ONLY_HASH;
+
+  if (!isGoogleOnly) {
+    if (!currentPassword) {
       return {
         ok: false,
-        status: 429,
-        code: 'RATE_LIMITED',
-        message: 'Too many password change attempts. Try again shortly.',
-        headers: { 'Retry-After': String(failure.retryAfterSec) },
+        status: 400,
+        code: 'CURRENT_PASSWORD_REQUIRED',
+        message: 'Current password is required.',
       };
     }
-    return {
-      ok: false,
-      status: 401,
-      code: 'INVALID_CURRENT_PASSWORD',
-      message: 'Current password is incorrect.',
-    };
+
+    const currentValid = await verifyPassword(
+      currentPassword,
+      String(userRow.password_hash),
+    );
+    if (!currentValid) {
+      const failure = await recordRateLimitFailure(
+        supabase,
+        pwBucket,
+        RATE_LIMIT_POLICIES.pwChangeUser,
+      );
+      if (failure.nowLocked) {
+        await writeAuditLog(supabase, {
+          user_id: user.id,
+          level: 'WARN',
+          category: 'AUTH',
+          event_name: 'password_change_rate_limited',
+          request_id: requestId,
+          summary: 'Password change temporarily rate-limited.',
+          context: { attempts: failure.attempts },
+        });
+        return {
+          ok: false,
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: 'Too many password change attempts. Try again shortly.',
+          headers: { 'Retry-After': String(failure.retryAfterSec) },
+        };
+      }
+      return {
+        ok: false,
+        status: 401,
+        code: 'INVALID_CURRENT_PASSWORD',
+        message: 'Current password is incorrect.',
+      };
+    }
   }
 
   const newHash = await hashPassword(newPassword);
@@ -408,7 +957,9 @@ export async function changeUserPassword(params: {
     })
     .eq('id', user.id)
     .eq('session_version', user.sessionVersion)
-    .select('session_version')
+    .select(
+      'id, username, display_name, password_hash, google_sub, google_email, session_version',
+    )
     .maybeSingle();
 
   if (updateErr) {
@@ -424,27 +975,464 @@ export async function changeUserPassword(params: {
     };
   }
 
+  const rotatedVersion = Number(updated.session_version);
+
+  await advanceAndPrunePushSubscriptions({
+    supabase,
+    userId: user.id,
+    newSessionVersion: rotatedVersion,
+    currentPushEndpoint,
+  });
+
   await clearRateLimitBucket(supabase, pwBucket);
 
-  const rotatedVersion = Number(updated.session_version);
   const token = await createSessionToken(config, {
     id: user.id,
     sessionVersion: rotatedVersion,
+  });
+
+  await writeSecurityNotification(supabase, {
+    userId: user.id,
+    title: isGoogleOnly ? 'تم إنشاء كلمة مرور لحسابك' : 'تم تغيير كلمة المرور',
+    body: isGoogleOnly
+      ? 'تم إعداد كلمة مرور لحسابك وإنهاء جميع الجلسات الأخرى.'
+      : 'تم تحديث كلمة مرور حسابك وإنهاء جميع الجلسات الأخرى بنجاح.',
   });
 
   await writeAuditLog(supabase, {
     user_id: user.id,
     level: 'INFO',
     category: 'AUTH',
-    event_name: 'password_changed',
+    event_name: isGoogleOnly ? 'password_set_for_google_account' : 'password_changed',
     request_id: requestId,
-    summary: `Password changed and other sessions revoked for @${user.username}.`,
+    summary: `Password updated and other sessions revoked for @${user.username}.`,
+    context: {
+      session_version: rotatedVersion,
+      was_google_only: isGoogleOnly,
+      preserved_current_push: Boolean(currentPushEndpoint?.trim()),
+    },
+  });
+
+  return {
+    ok: true,
+    user: buildAuthUserFromRow(updated, config),
+    token,
+  };
+}
+
+export async function signOutAllOtherSessions(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+  user: AuthenticatedUser;
+  currentPushEndpoint?: string | null;
+  requestId: string;
+}): Promise<AuthServiceResult> {
+  const { supabase, config, user, currentPushEndpoint, requestId } = params;
+
+  const nextSessionVersion = user.sessionVersion + 1;
+  const { data: updated, error: updateErr } = await supabase
+    .from('users')
+    .update({
+      session_version: nextSessionVersion,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', user.id)
+    .eq('session_version', user.sessionVersion)
+    .select(
+      'id, username, display_name, password_hash, google_sub, google_email, session_version',
+    )
+    .maybeSingle();
+
+  if (updateErr) {
+    throw new Error(`Failed revoking other sessions: ${updateErr.message}`);
+  }
+
+  if (!updated) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      message: 'Session version changed concurrently. Please sign in again.',
+    };
+  }
+
+  const rotatedVersion = Number(updated.session_version);
+
+  await advanceAndPrunePushSubscriptions({
+    supabase,
+    userId: user.id,
+    newSessionVersion: rotatedVersion,
+    currentPushEndpoint,
+  });
+
+  const token = await createSessionToken(config, {
+    id: user.id,
+    sessionVersion: rotatedVersion,
+  });
+
+  await writeSecurityNotification(supabase, {
+    userId: user.id,
+    title: 'تسجيل الخروج من جميع الأجهزة الأخرى',
+    body: 'تم إنهاء جميع الجلسات الأخرى بنجاح وإبقاء جهازك الحالي متصلاً.',
+  });
+
+  await writeAuditLog(supabase, {
+    user_id: user.id,
+    level: 'INFO',
+    category: 'AUTH',
+    event_name: 'signout_all_succeeded',
+    request_id: requestId,
+    summary: `Revoked all other sessions for @${user.username}.`,
+    context: {
+      session_version: rotatedVersion,
+      preserved_current_push: Boolean(currentPushEndpoint?.trim()),
+    },
+  });
+
+  return {
+    ok: true,
+    user: buildAuthUserFromRow(updated, config),
+    token,
+  };
+}
+
+export async function updateUserProfile(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+  user: AuthenticatedUser;
+  displayName: string | null;
+  requestId: string;
+}): Promise<AuthProfileResult> {
+  const { supabase, config, user, displayName, requestId } = params;
+
+  const { data: updated, error } = await supabase
+    .from('users')
+    .update({
+      display_name: displayName,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', user.id)
+    .select(
+      'id, username, display_name, password_hash, google_sub, google_email',
+    )
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed updating profile: ${error.message}`);
+  }
+
+  if (!updated) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'NOT_FOUND',
+      message: 'User account not found.',
+    };
+  }
+
+  await writeAuditLog(supabase, {
+    user_id: user.id,
+    level: 'INFO',
+    category: 'AUTH',
+    event_name: 'profile_updated',
+    request_id: requestId,
+    summary: `Updated display name for @${user.username}.`,
+    context: { has_display_name: Boolean(displayName) },
+  });
+
+  return {
+    ok: true,
+    user: buildAuthUserFromRow(updated, config),
+  };
+}
+
+export async function resetPasswordWithToken(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+  ipHash: string | null;
+  username: string;
+  token: string;
+  newPassword: string;
+  requestId: string;
+}): Promise<AuthServiceResult> {
+  const {
+    supabase,
+    config,
+    ipHash,
+    username,
+    token,
+    newPassword,
+    requestId,
+  } = params;
+
+  const rateSalt = config.sessionSecret ?? config.cronSecret;
+  const userHash = await hashRateLimitInput(username, rateSalt);
+  const ipBucket = ipHash ? `reset:ip:${ipHash}` : null;
+  const userBucket = `reset:user:${userHash}`;
+
+  const [ipRate, userRate] = await Promise.all([
+    checkRateLimitBucket(supabase, ipBucket),
+    checkRateLimitBucket(supabase, userBucket),
+  ]);
+
+  if (ipRate.locked || userRate.locked) {
+    const retryAfterSec = Math.max(
+      ipRate.retryAfterSec,
+      userRate.retryAfterSec,
+      1,
+    );
+    return {
+      ok: false,
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many password reset attempts. Try again shortly.',
+      headers: { 'Retry-After': String(retryAfterSec) },
+    };
+  }
+
+  const recordResetFailures = async (): Promise<AuthServiceResult> => {
+    const [ipFail, userFail] = await Promise.all([
+      recordRateLimitFailure(supabase, ipBucket, RATE_LIMIT_POLICIES.resetIp),
+      recordRateLimitFailure(
+        supabase,
+        userBucket,
+        RATE_LIMIT_POLICIES.resetUser,
+      ),
+    ]);
+    if (ipFail.nowLocked || userFail.nowLocked) {
+      const retryAfterSec = Math.max(
+        ipFail.retryAfterSec,
+        userFail.retryAfterSec,
+        1,
+      );
+      return {
+        ok: false,
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: 'Too many password reset attempts. Try again shortly.',
+        headers: { 'Retry-After': String(retryAfterSec) },
+      };
+    }
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_OR_EXPIRED_RESET_TOKEN',
+      message: 'Reset link is invalid, expired, or has already been used.',
+    };
+  };
+
+  const { data: userRow, error: userErr } = await supabase
+    .from('users')
+    .select(
+      'id, username, display_name, password_hash, google_sub, google_email, session_version, is_active',
+    )
+    .eq('username', username)
+    .maybeSingle();
+
+  if (userErr) {
+    throw new Error(`Failed loading user for password reset: ${userErr.message}`);
+  }
+
+  if (!userRow || userRow.is_active !== true) {
+    return recordResetFailures();
+  }
+
+  const tokenHash = await sha256Hex(token.trim());
+  const nowIso = new Date().toISOString();
+
+  // Atomically claim unused, unexpired reset token bound to this exact user
+  const { data: claimedToken, error: claimErr } = await supabase
+    .from('password_reset_tokens')
+    .update({ used_at: nowIso })
+    .eq('token_hash', tokenHash)
+    .eq('user_id', userRow.id)
+    .is('used_at', null)
+    .gt('expires_at', nowIso)
+    .select('id')
+    .maybeSingle();
+
+  if (claimErr) {
+    throw new Error(`Failed verifying reset token: ${claimErr.message}`);
+  }
+
+  if (!claimedToken) {
+    return recordResetFailures();
+  }
+
+  const newHash = await hashPassword(newPassword);
+  let currentVersion = Number(userRow.session_version ?? 1);
+  let updatedRow: {
+    id: unknown;
+    username: unknown;
+    display_name?: unknown;
+    password_hash?: unknown;
+    google_sub?: unknown;
+    google_email?: unknown;
+    session_version?: unknown;
+  } | null = null;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const nextVersion = currentVersion + 1;
+    const { data: updated, error: updateErr } = await supabase
+      .from('users')
+      .update({
+        password_hash: newHash,
+        session_version: nextVersion,
+        last_seen_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('id', userRow.id)
+      .eq('session_version', currentVersion)
+      .select(
+        'id, username, display_name, password_hash, google_sub, google_email, session_version',
+      )
+      .maybeSingle();
+
+    if (updateErr) {
+      throw new Error(`Failed resetting password: ${updateErr.message}`);
+    }
+
+    if (updated) {
+      updatedRow = updated;
+      break;
+    }
+
+    const { data: refreshed } = await supabase
+      .from('users')
+      .select('session_version, is_active')
+      .eq('id', userRow.id)
+      .maybeSingle();
+    if (!refreshed || refreshed.is_active !== true) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_OR_EXPIRED_RESET_TOKEN',
+        message: 'Account is inactive.',
+      };
+    }
+    currentVersion = Number(refreshed.session_version ?? currentVersion + 1);
+  }
+
+  if (!updatedRow) {
+    throw new Error('Failed updating password after claiming reset token.');
+  }
+
+  const rotatedVersion = Number(updatedRow.session_version);
+
+  await supabase
+    .from('push_subscriptions')
+    .delete()
+    .eq('user_id', userRow.id)
+    .lt('session_version', rotatedVersion);
+
+  await clearRateLimitBucket(supabase, userBucket);
+
+  const sessionToken = await createSessionToken(config, {
+    id: String(userRow.id),
+    sessionVersion: rotatedVersion,
+  });
+
+  await writeSecurityNotification(supabase, {
+    userId: String(userRow.id),
+    title: 'تم إعادة تعيين كلمة المرور',
+    body: 'تم تحديث كلمة المرور باستخدام رابط إعادة التعيين وإنهاء جميع الجلسات السابقة.',
+  });
+
+  await writeAuditLog(supabase, {
+    user_id: String(userRow.id),
+    level: 'INFO',
+    category: 'AUTH',
+    event_name: 'password_reset_completed',
+    request_id: requestId,
+    summary: `Password reset completed for @${String(userRow.username)}.`,
     context: { session_version: rotatedVersion },
   });
 
   return {
     ok: true,
-    user: { id: user.id, username: user.username },
-    token,
+    user: buildAuthUserFromRow(updatedRow, config),
+    token: sessionToken,
+  };
+}
+
+export async function unlinkGoogleAccount(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+  user: AuthenticatedUser;
+  requestId: string;
+}): Promise<AuthProfileResult> {
+  const { supabase, config, user, requestId } = params;
+
+  const { data: userRow, error: fetchErr } = await supabase
+    .from('users')
+    .select(
+      'id, username, display_name, password_hash, google_sub, google_email, is_active',
+    )
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (fetchErr) {
+    throw new Error(`Failed loading account for Google unlink: ${fetchErr.message}`);
+  }
+
+  if (!userRow || userRow.is_active !== true) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      message: 'Session is invalid or account is inactive.',
+    };
+  }
+
+  const hasPassword = String(userRow.password_hash ?? '').startsWith(
+    'pbkdf2_sha256$',
+  );
+  if (!hasPassword) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'PASSWORD_REQUIRED_BEFORE_UNLINK',
+      message:
+        'You must set a password before unlinking your Google account.',
+    };
+  }
+
+  const { data: updated, error: updateErr } = await supabase
+    .from('users')
+    .update({
+      google_sub: null,
+      google_email: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', user.id)
+    .select(
+      'id, username, display_name, password_hash, google_sub, google_email',
+    )
+    .maybeSingle();
+
+  if (updateErr || !updated) {
+    throw new Error(
+      `Failed unlinking Google account: ${updateErr?.message ?? 'missing user'}`,
+    );
+  }
+
+  await writeSecurityNotification(supabase, {
+    userId: user.id,
+    title: 'تم فك ربط حساب جوجل',
+    body: 'تم إزالة ربط حساب جوجل من حسابك بنجاح.',
+  });
+
+  await writeAuditLog(supabase, {
+    user_id: user.id,
+    level: 'INFO',
+    category: 'AUTH',
+    event_name: 'google_account_unlinked',
+    request_id: requestId,
+    summary: `Unlinked Google account for @${user.username}.`,
+  });
+
+  return {
+    ok: true,
+    user: buildAuthUserFromRow(updated, config),
   };
 }
