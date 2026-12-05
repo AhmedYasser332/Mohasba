@@ -8,7 +8,7 @@ import {
 } from '@/server/security/ntfy-url';
 
 describe('server/security/ntfy-url (SSRF & zero-leakage)', () => {
-  it('accepts valid HTTPS public ntfy topic URLs', () => {
+  it('accepts valid HTTPS public ntfy topic URLs on port 443 and rejects custom ports', () => {
     expect(validateNtfyTopicUrl('https://ntfy.sh/mohasba-9f8a7b6c5d4e')).toEqual(
       {
         ok: true,
@@ -16,11 +16,14 @@ describe('server/security/ntfy-url (SSRF & zero-leakage)', () => {
       },
     );
     expect(
-      validateNtfyTopicUrl('https://ntfy.example.com:8443/team/mohasba-alerts'),
+      validateNtfyTopicUrl('https://ntfy.example.com:443/team/mohasba-alerts'),
     ).toEqual({
       ok: true,
-      url: 'https://ntfy.example.com:8443/team/mohasba-alerts',
+      url: 'https://ntfy.example.com:443/team/mohasba-alerts',
     });
+    expect(
+      validateNtfyTopicUrl('https://ntfy.example.com:8443/team/mohasba-alerts').ok,
+    ).toBe(false);
   });
 
   it('rejects non-HTTPS, credentials, query strings, fragments, empty paths, and dot segments', () => {
@@ -87,10 +90,10 @@ describe('server/security/ntfy-url (SSRF & zero-leakage)', () => {
       expect(validateNtfyTopicUrl(url).ok).toBe(false);
     }
 
-    // Public IPv4 outside blocked ranges passes
-    expect(validateNtfyTopicUrl('https://1.1.1.1/mohasba-topic').ok).toBe(true);
+    // Raw IPv4 literals are rejected in v2.1.2 (require public DNS hostnames)
+    expect(validateNtfyTopicUrl('https://1.1.1.1/mohasba-topic').ok).toBe(false);
     expect(validateNtfyTopicUrl('https://172.32.0.1/mohasba-topic').ok).toBe(
-      true,
+      false,
     );
   });
 
@@ -116,10 +119,10 @@ describe('server/security/ntfy-url (SSRF & zero-leakage)', () => {
       expect(validateNtfyTopicUrl(url).ok).toBe(false);
     }
 
-    // Public IPv6 passes
+    // Raw IPv6 literals are rejected in v2.1.2 (require public DNS hostnames)
     expect(
       validateNtfyTopicUrl('https://[2606:4700:4700::1111]/mohasba-topic').ok,
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('formats masked ntfy topic hints and scrubs raw URLs and Bearer tokens from logs/errors', () => {

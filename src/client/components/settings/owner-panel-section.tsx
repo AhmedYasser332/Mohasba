@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   isSafeInternalHref,
   UsernameSchema,
@@ -12,6 +12,7 @@ import {
   type OwnerUserSummary,
   type RegistrationMode,
 } from '@/domain';
+import { apiFetchJson } from '../../api/http-client';
 import { useMohasba } from '../../store/mohasba-provider';
 import { AppDialog } from '../app-dialog';
 import {
@@ -108,33 +109,33 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-async function readErrorMessage(res: Response, fallback: string): Promise<string> {
-  try {
-    const json = (await res.json()) as {
-      error?: { code?: string; message?: string };
-    };
-    const code = json.error?.code;
-    switch (code) {
-      case 'INVITE_CODE_EXISTS':
-        return 'كود الدعوة هذا موجود بالفعل — اختر كوداً آخر.';
-      case 'USERNAME_TAKEN':
-        return 'اسم المستخدم مستخدم بالفعل.';
-      case 'RESERVED_OWNER_USERNAME':
-        return 'لا يمكن استخدام اسم المستخدم المحجوز لمدير السيرفر.';
-      case 'CANNOT_MODIFY_SELF':
-      case 'CANNOT_DELETE_SELF':
-        return 'لا يمكنك تعديل أو حذف حساب المدير من هنا.';
-      case 'USER_SUSPENDED':
-        return 'لا يمكن إنشاء رابط استعادة لحساب مجمّد — فعّل الحساب أولاً.';
-      case 'INVALID_CTA_HREF':
-        return 'رابط الزر يجب أن يكون مساراً داخلياً يبدأ بـ / مثل /?view=settings';
-      case 'CONFIRM_USERNAME_MISMATCH':
-        return 'اسم المستخدم المؤكّد غير مطابق.';
-      default:
-        return json.error?.message ?? fallback;
-    }
-  } catch {
-    return fallback;
+function mapOwnerErrorMessage(
+  code: string | null,
+  message: string | null,
+  isNetworkError: boolean,
+  fallback: string,
+): string {
+  if (isNetworkError) {
+    return 'تعذر الاتصال بالخادم — تحقق من الإنترنت وحاول مجدداً.';
+  }
+  switch (code) {
+    case 'INVITE_CODE_EXISTS':
+      return 'كود الدعوة هذا موجود بالفعل — اختر كوداً آخر.';
+    case 'USERNAME_TAKEN':
+      return 'اسم المستخدم مستخدم بالفعل.';
+    case 'RESERVED_OWNER_USERNAME':
+      return 'لا يمكن استخدام اسم المستخدم المحجوز لمدير السيرفر.';
+    case 'CANNOT_MODIFY_SELF':
+    case 'CANNOT_DELETE_SELF':
+      return 'لا يمكنك تعديل أو حذف حساب المدير من هنا.';
+    case 'USER_SUSPENDED':
+      return 'لا يمكن إنشاء رابط استعادة لحساب مجمّد — فعّل الحساب أولاً.';
+    case 'INVALID_CTA_HREF':
+      return 'رابط الزر يجب أن يكون مساراً داخلياً يبدأ بـ / مثل /?view=settings';
+    case 'CONFIRM_USERNAME_MISMATCH':
+      return 'اسم المستخدم المؤكّد غير مطابق.';
+    default:
+      return message ?? fallback;
   }
 }
 
@@ -172,7 +173,14 @@ export function OwnerPanelSection({
   const [inviteBusyId, setInviteBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // User Management state
+  // User Management state (server-side search + filter + pagination)
+  const [userSearchQuery, setUserSearchQuery] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<
+    'all' | 'active' | 'suspended'
+  >('all');
+  const [userPage, setUserPage] = useState(1);
+  const [usersTotal, setUsersTotal] = useState(0);
+  const [usersHasMore, setUsersHasMore] = useState(false);
   const [userBusyId, setUserBusyId] = useState<string | null>(null);
   const [editingUsernameUserId, setEditingUsernameUserId] = useState<
     string | null
@@ -202,40 +210,97 @@ export function OwnerPanelSection({
   const [annActive, setAnnActive] = useState(true);
   const [annBusy, setAnnBusy] = useState(false);
   const [annBusyId, setAnnBusyId] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    | { kind: 'suspend_user'; user: OwnerUserSummary }
+    | { kind: 'signout_all_user'; user: OwnerUserSummary }
+    | { kind: 'delete_invite'; invite: OwnerInviteCode }
+    | { kind: 'delete_announcement'; announcement: AnnouncementItem }
+    | null
+  >(null);
+
+  const userSearchQueryRef = useRef(userSearchQuery);
+  const userStatusFilterRef = useRef(userStatusFilter);
+  const userPageRef = useRef(userPage);
+  const usersReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    userSearchQueryRef.current = userSearchQuery;
+    userStatusFilterRef.current = userStatusFilter;
+    userPageRef.current = userPage;
+  }, [userPage, userSearchQuery, userStatusFilter]);
+
+  const fetchOwnerUsersPage = useCallback(
+    async (opts?: {
+      q?: string;
+      status?: 'all' | 'active' | 'suspended';
+      page?: number;
+    }) => {
+      const seq = ++usersReqSeqRef.current;
+      const q = (opts?.q ?? userSearchQueryRef.current).trim();
+      const status = opts?.status ?? userStatusFilterRef.current;
+      const page = opts?.page ?? userPageRef.current;
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: '50',
+        status,
+      });
+      if (q) params.set('q', q);
+      const usrRes = await apiFetchJson<{
+        users?: OwnerUserSummary[];
+        total?: number;
+        page?: number;
+        has_more?: boolean;
+      }>(`/api/owner/users?${params.toString()}`);
+      if (!usrRes.ok) {
+        return { ok: false as const, stale: seq !== usersReqSeqRef.current };
+      }
+      const usrJson = usrRes.data;
+      return {
+        ok: true as const,
+        stale: seq !== usersReqSeqRef.current,
+        users: usrJson.users ?? [],
+        total: usrJson.total ?? (usrJson.users ?? []).length,
+        page: usrJson.page ?? page,
+        has_more: Boolean(usrJson.has_more),
+      };
+    },
+    [],
+  );
 
   const loadAllOwnerSnapshot = useCallback(async () => {
-    const [ovRes, invRes, usrRes, annRes] = await Promise.all([
-      fetch('/api/owner/overview', { credentials: 'same-origin', cache: 'no-store' }),
-      fetch('/api/owner/invites', { credentials: 'same-origin', cache: 'no-store' }),
-      fetch('/api/owner/users', { credentials: 'same-origin', cache: 'no-store' }),
-      fetch('/api/owner/announcements', { credentials: 'same-origin', cache: 'no-store' }),
+    const [ovRes, invRes, usrPageRes, annRes] = await Promise.all([
+      apiFetchJson<OwnerOverview>('/api/owner/overview'),
+      apiFetchJson<{ invites?: OwnerInviteCode[] }>('/api/owner/invites'),
+      fetchOwnerUsersPage(),
+      apiFetchJson<{ announcements?: AnnouncementItem[] }>(
+        '/api/owner/announcements',
+      ),
     ]);
 
-    if (!ovRes.ok || !invRes.ok || !usrRes.ok || !annRes.ok) {
+    if (!ovRes.ok || !invRes.ok || !usrPageRes.ok || !annRes.ok) {
       return { ok: false as const };
     }
 
-    const ovJson = (await ovRes.json()) as OwnerOverview;
-    const invJson = (await invRes.json()) as { invites?: OwnerInviteCode[] };
-    const usrJson = (await usrRes.json()) as { users?: OwnerUserSummary[] };
-    const annJson = (await annRes.json()) as {
-      announcements?: AnnouncementItem[];
-    };
-
     return {
       ok: true as const,
-      ovJson,
-      invites: invJson.invites ?? [],
-      users: usrJson.users ?? [],
-      announcements: annJson.announcements ?? [],
+      ovJson: ovRes.data,
+      invites: invRes.data.invites ?? [],
+      users: usrPageRes.users,
+      usersTotal: usrPageRes.total,
+      usersHasMore: usrPageRes.has_more,
+      usersStale: usrPageRes.stale,
+      announcements: annRes.data.announcements ?? [],
     };
-  }, []);
+  }, [fetchOwnerUsersPage]);
 
   const applyOwnerSnapshot = useCallback(
     (snap: {
       ovJson: OwnerOverview;
       invites: OwnerInviteCode[];
       users: OwnerUserSummary[];
+      usersTotal?: number;
+      usersHasMore?: boolean;
+      usersStale?: boolean;
       announcements: AnnouncementItem[];
     }) => {
       setOverview(snap.ovJson);
@@ -247,7 +312,11 @@ export function OwnerPanelSection({
           : '',
       );
       setInvites(snap.invites);
-      setUsers(snap.users);
+      if (!snap.usersStale) {
+        setUsers(snap.users);
+        setUsersTotal(snap.usersTotal ?? snap.users.length);
+        setUsersHasMore(Boolean(snap.usersHasMore));
+      }
       setAnnouncements(snap.announcements);
       setNowSnapshotMs(Date.now());
     },
@@ -332,15 +401,28 @@ export function OwnerPanelSection({
       parsedMaxUsers = n;
     }
 
+    if (
+      authMethodsDraft === 'google_only' &&
+      overview &&
+      !overview.system.google_oauth_configured
+    ) {
+      announceFeedback(
+        'لا يمكن تفعيل "Google فقط" قبل إعداد بيانات Google OAuth في ملف البيئة على السيرفر.',
+        true,
+      );
+      return;
+    }
+
     setPolicyBusy(true);
     try {
-      const res = await fetch('/api/owner/settings', {
+      const res = await apiFetchJson<{
+        system?: {
+          registration_mode: RegistrationMode;
+          allowed_auth_methods: AllowedAuthMethods;
+          max_users: number | null;
+        };
+      }>('/api/owner/settings', {
         method: 'PATCH',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
-        },
         body: JSON.stringify({
           registration_mode: regModeDraft,
           allowed_auth_methods: authMethodsDraft,
@@ -349,24 +431,22 @@ export function OwnerPanelSection({
       });
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر حفظ سياسة التسجيل.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر حفظ سياسة التسجيل.',
+          ),
           true,
         );
         return;
       }
-      const json = (await res.json()) as {
-        system?: {
-          registration_mode: RegistrationMode;
-          allowed_auth_methods: AllowedAuthMethods;
-          max_users: number | null;
-        };
-      };
-      if (json.system) {
+      if (res.data.system) {
         setOverview((prev) =>
           prev
             ? {
                 ...prev,
-                system: { ...prev.system, ...json.system },
+                system: { ...prev.system, ...res.data.system },
               }
             : prev,
         );
@@ -412,30 +492,32 @@ export function OwnerPanelSection({
 
     setInviteCreateBusy(true);
     try {
-      const res = await fetch('/api/owner/invites', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
+      const res = await apiFetchJson<{ invite?: OwnerInviteCode }>(
+        '/api/owner/invites',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(codeTrimmed ? { code: codeTrimmed } : {}),
+            note: inviteNoteInput.trim() || null,
+            max_uses: maxUses,
+            expires_at: expiresIso,
+          }),
         },
-        body: JSON.stringify({
-          ...(codeTrimmed ? { code: codeTrimmed } : {}),
-          note: inviteNoteInput.trim() || null,
-          max_uses: maxUses,
-          expires_at: expiresIso,
-        }),
-      });
+      );
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر إنشاء كود الدعوة.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر إنشاء كود الدعوة.',
+          ),
           true,
         );
         return;
       }
-      const json = (await res.json()) as { invite?: OwnerInviteCode };
-      if (json.invite) {
-        setInvites((prev) => [json.invite!, ...prev]);
+      if (res.data.invite) {
+        setInvites((prev) => [res.data.invite!, ...prev]);
       }
       setOverview((prev) =>
         prev
@@ -459,26 +541,28 @@ export function OwnerPanelSection({
     if (!isOnline || inviteBusyId) return;
     setInviteBusyId(inv.id);
     try {
-      const res = await fetch(`/api/owner/invites/${encodeURIComponent(inv.id)}`, {
-        method: 'PATCH',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
+      const res = await apiFetchJson<{ invite?: OwnerInviteCode }>(
+        `/api/owner/invites/${encodeURIComponent(inv.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: !inv.is_active }),
         },
-        body: JSON.stringify({ is_active: !inv.is_active }),
-      });
+      );
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر تحديث حالة كود الدعوة.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر تحديث حالة كود الدعوة.',
+          ),
           true,
         );
         return;
       }
-      const json = (await res.json()) as { invite?: OwnerInviteCode };
-      if (json.invite) {
+      if (res.data.invite) {
         setInvites((prev) =>
-          prev.map((item) => (item.id === inv.id ? json.invite! : item)),
+          prev.map((item) => (item.id === inv.id ? res.data.invite! : item)),
         );
       }
       announceFeedback(
@@ -493,14 +577,18 @@ export function OwnerPanelSection({
     if (!isOnline || inviteBusyId) return;
     setInviteBusyId(inv.id);
     try {
-      const res = await fetch(`/api/owner/invites/${encodeURIComponent(inv.id)}`, {
-        method: 'DELETE',
-        credentials: 'same-origin',
-        headers: { 'X-Requested-With': 'fetch' },
-      });
+      const res = await apiFetchJson(
+        `/api/owner/invites/${encodeURIComponent(inv.id)}`,
+        { method: 'DELETE' },
+      );
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر حذف كود الدعوة.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر حذف كود الدعوة.',
+          ),
           true,
         );
         return;
@@ -531,32 +619,31 @@ export function OwnerPanelSection({
     if (!isOnline || userBusyId || !user.is_active) return;
     setUserBusyId(user.id);
     try {
-      const res = await fetch(
-        `/api/owner/users/${encodeURIComponent(user.id)}/reset-token`,
-        {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'X-Requested-With': 'fetch' },
-        },
-      );
+      const res = await apiFetchJson<{
+        token: string;
+        reset_url: string;
+        expires_at: string;
+      }>(`/api/owner/users/${encodeURIComponent(user.id)}/reset-token`, {
+        method: 'POST',
+      });
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر إنشاء رابط الاستعادة.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر إنشاء رابط الاستعادة.',
+          ),
           true,
         );
         return;
       }
-      const json = (await res.json()) as {
-        token: string;
-        reset_url: string;
-        expires_at: string;
-      };
       setResetCopied(false);
       setResetModalData({
         username: user.username,
-        token: json.token,
-        resetUrl: json.reset_url,
-        expiresAt: json.expires_at,
+        token: res.data.token,
+        resetUrl: res.data.reset_url,
+        expiresAt: res.data.expires_at,
       });
     } finally {
       setUserBusyId(null);
@@ -567,17 +654,18 @@ export function OwnerPanelSection({
     if (!isOnline || userBusyId) return;
     setUserBusyId(user.id);
     try {
-      const res = await fetch(
+      const res = await apiFetchJson(
         `/api/owner/users/${encodeURIComponent(user.id)}/signout-all`,
-        {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'X-Requested-With': 'fetch' },
-        },
+        { method: 'POST' },
       );
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر طرد جلسات المستخدم.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر طرد جلسات المستخدم.',
+          ),
           true,
         );
         return;
@@ -597,29 +685,28 @@ export function OwnerPanelSection({
     if (!isOnline || userBusyId) return;
     setUserBusyId(user.id);
     try {
-      const res = await fetch(
+      const res = await apiFetchJson<{ user?: OwnerUserSummary }>(
         `/api/owner/users/${encodeURIComponent(user.id)}`,
         {
           method: 'PATCH',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'fetch',
-          },
           body: JSON.stringify({ is_active: !user.is_active }),
         },
       );
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر تغيير حالة الحساب.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر تغيير حالة الحساب.',
+          ),
           true,
         );
         return;
       }
-      const json = (await res.json()) as { user?: OwnerUserSummary };
-      if (json.user) {
+      if (res.data.user) {
         setUsers((prev) =>
-          prev.map((u) => (u.id === user.id ? json.user! : u)),
+          prev.map((u) => (u.id === user.id ? res.data.user! : u)),
         );
       }
       announceFeedback(
@@ -644,29 +731,28 @@ export function OwnerPanelSection({
     }
     setUserBusyId(user.id);
     try {
-      const res = await fetch(
+      const res = await apiFetchJson<{ user?: OwnerUserSummary }>(
         `/api/owner/users/${encodeURIComponent(user.id)}`,
         {
           method: 'PATCH',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'fetch',
-          },
           body: JSON.stringify({ username: parsed.data }),
         },
       );
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر تعديل اسم المستخدم.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر تعديل اسم المستخدم.',
+          ),
           true,
         );
         return;
       }
-      const json = (await res.json()) as { user?: OwnerUserSummary };
-      if (json.user) {
+      if (res.data.user) {
         setUsers((prev) =>
-          prev.map((u) => (u.id === user.id ? json.user! : u)),
+          prev.map((u) => (u.id === user.id ? res.data.user! : u)),
         );
       }
       setEditingUsernameUserId(null);
@@ -690,21 +776,21 @@ export function OwnerPanelSection({
     setDeleteBusy(true);
     setDeleteError(null);
     try {
-      const res = await fetch(
+      const res = await apiFetchJson(
         `/api/owner/users/${encodeURIComponent(deleteDialogUser.id)}`,
         {
           method: 'DELETE',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'fetch',
-          },
           body: JSON.stringify({ confirm_username: normalizedConfirm }),
         },
       );
       if (!res.ok) {
         setDeleteError(
-          await readErrorMessage(res, 'تعذر حذف الحساب نهائياً.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر حذف الحساب نهائياً.',
+          ),
         );
         return;
       }
@@ -787,30 +873,31 @@ export function OwnerPanelSection({
         : '/api/owner/announcements';
       const method = editingAnnId ? 'PATCH' : 'POST';
 
-      const res = await fetch(url, {
+      const res = await apiFetchJson<{ announcement?: AnnouncementItem }>(url, {
         method,
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
-        },
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر حفظ الإعلان.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر حفظ الإعلان.',
+          ),
           true,
         );
         return;
       }
-      const json = (await res.json()) as { announcement?: AnnouncementItem };
-      if (json.announcement) {
+      if (res.data.announcement) {
         if (editingAnnId) {
           setAnnouncements((prev) =>
-            prev.map((a) => (a.id === editingAnnId ? json.announcement! : a)),
+            prev.map((a) =>
+              a.id === editingAnnId ? res.data.announcement! : a,
+            ),
           );
         } else {
-          setAnnouncements((prev) => [json.announcement!, ...prev]);
+          setAnnouncements((prev) => [res.data.announcement!, ...prev]);
         }
       }
       resetAnnouncementForm();
@@ -826,29 +913,28 @@ export function OwnerPanelSection({
     if (!isOnline || annBusyId) return;
     setAnnBusyId(ann.id);
     try {
-      const res = await fetch(
+      const res = await apiFetchJson<{ announcement?: AnnouncementItem }>(
         `/api/owner/announcements/${encodeURIComponent(ann.id)}`,
         {
           method: 'PATCH',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'fetch',
-          },
           body: JSON.stringify({ is_active: !ann.is_active }),
         },
       );
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر تحديث حالة الإعلان.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر تحديث حالة الإعلان.',
+          ),
           true,
         );
         return;
       }
-      const json = (await res.json()) as { announcement?: AnnouncementItem };
-      if (json.announcement) {
+      if (res.data.announcement) {
         setAnnouncements((prev) =>
-          prev.map((a) => (a.id === ann.id ? json.announcement! : a)),
+          prev.map((a) => (a.id === ann.id ? res.data.announcement! : a)),
         );
       }
       announceFeedback(
@@ -863,17 +949,18 @@ export function OwnerPanelSection({
     if (!isOnline || annBusyId) return;
     setAnnBusyId(ann.id);
     try {
-      const res = await fetch(
+      const res = await apiFetchJson(
         `/api/owner/announcements/${encodeURIComponent(ann.id)}`,
-        {
-          method: 'DELETE',
-          credentials: 'same-origin',
-          headers: { 'X-Requested-With': 'fetch' },
-        },
+        { method: 'DELETE' },
       );
       if (!res.ok) {
         announceFeedback(
-          await readErrorMessage(res, 'تعذر حذف الإعلان.'),
+          mapOwnerErrorMessage(
+            res.errorCode,
+            res.errorMessage,
+            res.isNetworkError,
+            'تعذر حذف الإعلان.',
+          ),
           true,
         );
         return;
@@ -885,6 +972,21 @@ export function OwnerPanelSection({
       announceFeedback('تم حذف الإعلان.');
     } finally {
       setAnnBusyId(null);
+    }
+  };
+
+  const executePendingConfirm = async () => {
+    const action = pendingConfirm;
+    if (!action) return;
+    setPendingConfirm(null);
+    if (action.kind === 'suspend_user') {
+      await handleToggleUserActive(action.user);
+    } else if (action.kind === 'signout_all_user') {
+      await handleOwnerSignoutAllUser(action.user);
+    } else if (action.kind === 'delete_invite') {
+      await handleDeleteInvite(action.invite);
+    } else if (action.kind === 'delete_announcement') {
+      await handleDeleteAnnouncement(action.announcement);
     }
   };
 
@@ -1042,20 +1144,40 @@ export function OwnerPanelSection({
                 role="radiogroup"
                 aria-labelledby="owner-auth-methods-label"
               >
-                {ALLOWED_AUTH_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={authMethodsDraft === opt.value}
-                    className="pref-seg-btn"
-                    data-testid={`owner-auth-methods-${opt.value}`}
-                    onClick={() => setAuthMethodsDraft(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                {ALLOWED_AUTH_OPTIONS.map((opt) => {
+                  const disabledGoogleOnly =
+                    opt.value === 'google_only' &&
+                    overview !== null &&
+                    !overview.system.google_oauth_configured &&
+                    authMethodsDraft !== 'google_only';
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={authMethodsDraft === opt.value}
+                      disabled={disabledGoogleOnly}
+                      title={
+                        disabledGoogleOnly
+                          ? 'يجب إعداد Google OAuth في ملف البيئة أولاً'
+                          : undefined
+                      }
+                      className="pref-seg-btn"
+                      data-testid={`owner-auth-methods-${opt.value}`}
+                      onClick={() => setAuthMethodsDraft(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
+              {authMethodsDraft === 'google_only' &&
+                overview &&
+                !overview.system.google_oauth_configured && (
+                  <p className="status-note is-error m-0 mt-1" role="alert">
+                    تنبيه: <bdi dir="ltr">Google OAuth</bdi> غير مُعدّ على الخادم — اختر طريقة أخرى لتجنب إغلاق التسجيل.
+                  </p>
+                )}
             </div>
           </div>
 
@@ -1297,7 +1419,7 @@ export function OwnerPanelSection({
                           aria-label={`حذف كود ${inv.code}`}
                           disabled={!isOnline || rowBusy}
                           onClick={() => {
-                            void handleDeleteInvite(inv);
+                            setPendingConfirm({ kind: 'delete_invite', invite: inv });
                           }}
                         >
                           <IconTrash size="sm" />
@@ -1348,11 +1470,86 @@ export function OwnerPanelSection({
             </p>
           </div>
           <div className="settings-group-actions">
-            <span className="count-chip nums">{users.length} حساب</span>
+            <span className="count-chip nums">
+              {usersTotal || users.length} حساب
+            </span>
           </div>
         </div>
 
         <div className="settings-group-body is-padded">
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <input
+              type="search"
+              className="field-input flex-1 min-w-[180px]"
+              placeholder="ابحث باسم المستخدم أو الاسم..."
+              value={userSearchQuery}
+              onChange={(e) => setUserSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  setUserPage(1);
+                  void fetchOwnerUsersPage({ q: userSearchQuery, page: 1 }).then(
+                    (res) => {
+                      if (res.ok && !res.stale) {
+                        setUsers(res.users);
+                        setUsersTotal(res.total);
+                        setUsersHasMore(res.has_more);
+                      }
+                    },
+                  );
+                }
+              }}
+            />
+            <select
+              className="field-select"
+              aria-label="تصفية حالة الحساب"
+              value={userStatusFilter}
+              onChange={(e) => {
+                const nextStatus = e.target.value as
+                  | 'all'
+                  | 'active'
+                  | 'suspended';
+                setUserStatusFilter(nextStatus);
+                setUserPage(1);
+                void fetchOwnerUsersPage({
+                  status: nextStatus,
+                  page: 1,
+                }).then((res) => {
+                  if (res.ok && !res.stale) {
+                    setUsers(res.users);
+                    setUsersTotal(res.total);
+                    setUsersHasMore(res.has_more);
+                  }
+                });
+              }}
+            >
+              <option value="all">الكل</option>
+              <option value="active">النشطون فقط</option>
+              <option value="suspended">المجمّدون فقط</option>
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!isOnline}
+              onClick={() => {
+                setUserPage(1);
+                void fetchOwnerUsersPage({
+                  q: userSearchQuery,
+                  status: userStatusFilter,
+                  page: 1,
+                }).then((res) => {
+                  if (res.ok && !res.stale) {
+                    setUsers(res.users);
+                    setUsersTotal(res.total);
+                    setUsersHasMore(res.has_more);
+                  }
+                });
+              }}
+            >
+              بحث
+            </button>
+          </div>
+
           <div className="owner-list-stack">
             {users.map((u) => {
               const isSelf = u.is_owner || u.id === currentUser.id;
@@ -1461,7 +1658,7 @@ export function OwnerPanelSection({
                         className="btn btn-sm"
                         disabled={!isOnline || isBusy}
                         onClick={() => {
-                          void handleOwnerSignoutAllUser(u);
+                          setPendingConfirm({ kind: 'signout_all_user', user: u });
                         }}
                       >
                         <IconLogOut size="sm" />
@@ -1472,7 +1669,11 @@ export function OwnerPanelSection({
                         className="btn btn-sm"
                         disabled={!isOnline || isBusy}
                         onClick={() => {
-                          void handleToggleUserActive(u);
+                          if (u.is_active) {
+                            setPendingConfirm({ kind: 'suspend_user', user: u });
+                          } else {
+                            void handleToggleUserActive(u);
+                          }
                         }}
                       >
                         {u.is_active ? 'تجميد الحساب' : 'تفعيل الحساب'}
@@ -1510,6 +1711,49 @@ export function OwnerPanelSection({
               );
             })}
           </div>
+          {(userPage > 1 || usersHasMore) && (
+            <div className="flex items-center justify-between gap-2 mt-3 pt-2 border-t border-[var(--border-hairline)]">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!isOnline || userPage <= 1}
+                onClick={() => {
+                  const nextPage = Math.max(1, userPage - 1);
+                  setUserPage(nextPage);
+                  void fetchOwnerUsersPage({ page: nextPage }).then((res) => {
+                    if (res.ok && !res.stale) {
+                      setUsers(res.users);
+                      setUsersTotal(res.total);
+                      setUsersHasMore(res.has_more);
+                    }
+                  });
+                }}
+              >
+                الصفحة السابقة
+              </button>
+              <span className="panel-meta nums">
+                صفحة {userPage} (الإجمالي: {usersTotal})
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!isOnline || !usersHasMore}
+                onClick={() => {
+                  const nextPage = userPage + 1;
+                  setUserPage(nextPage);
+                  void fetchOwnerUsersPage({ page: nextPage }).then((res) => {
+                    if (res.ok && !res.stale) {
+                      setUsers(res.users);
+                      setUsersTotal(res.total);
+                      setUsersHasMore(res.has_more);
+                    }
+                  });
+                }}
+              >
+                الصفحة التالية
+              </button>
+            </div>
+          )}
         </div>
       </section>
 
@@ -1704,7 +1948,10 @@ export function OwnerPanelSection({
                           aria-label={`حذف إعلان ${ann.title}`}
                           disabled={!isOnline || rowBusy}
                           onClick={() => {
-                            void handleDeleteAnnouncement(ann);
+                            setPendingConfirm({
+                              kind: 'delete_announcement',
+                              announcement: ann,
+                            });
                           }}
                         >
                           <IconTrash size="sm" />
@@ -1820,6 +2067,82 @@ export function OwnerPanelSection({
             onClick={() => setResetModalData(null)}
           >
             إغلاق
+          </button>
+        </div>
+      </AppDialog>
+
+      {/* Destructive / High-Impact Owner Action Confirmation Dialog */}
+      <AppDialog
+        open={pendingConfirm !== null}
+        onRequestClose={() => setPendingConfirm(null)}
+        aria-labelledby="owner-confirm-action-title"
+      >
+        <div className="dialog-head">
+          <h3 id="owner-confirm-action-title" className="dialog-title">
+            {pendingConfirm?.kind === 'suspend_user'
+              ? 'تأكيد تجميد الحساب'
+              : pendingConfirm?.kind === 'signout_all_user'
+                ? 'تأكيد طرد جميع الجلسات'
+                : pendingConfirm?.kind === 'delete_invite'
+                  ? 'تأكيد حذف كود الدعوة'
+                  : 'تأكيد حذف الإعلان'}
+          </h3>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="إغلاق"
+            onClick={() => setPendingConfirm(null)}
+          >
+            <IconCross size="sm" />
+          </button>
+        </div>
+        {pendingConfirm && (
+          <div className="dialog-body">
+            <p className="m-0 text-sm text-[var(--ink-secondary)] leading-relaxed">
+              {pendingConfirm.kind === 'suspend_user' ? (
+                <>
+                  هل تريد تجميد حساب{' '}
+                  <bdi dir="ltr">@{pendingConfirm.user.username}</bdi>؟ سيتم
+                  إبطال جميع جلساته النشطة ومنعه من الدخول حتى تعيد تفعيله.
+                </>
+              ) : pendingConfirm.kind === 'signout_all_user' ? (
+                <>
+                  هل تريد إنهاء جميع جلسات وأجهزة إشعارات حساب{' '}
+                  <bdi dir="ltr">@{pendingConfirm.user.username}</bdi> فوراً؟
+                </>
+              ) : pendingConfirm.kind === 'delete_invite' ? (
+                <>
+                  هل تريد حذف كود الدعوة{' '}
+                  <bdi dir="ltr">{pendingConfirm.invite.code}</bdi> نهائياً؟ لن
+                  يتمكن أحد من التسجيل باستخدامه بعد الحذف.
+                </>
+              ) : (
+                <>
+                  هل تريد حذف الإعلان «{pendingConfirm.announcement.title}»
+                  نهائياً من السيرفر؟
+                </>
+              )}
+            </p>
+          </div>
+        )}
+        <div className="dialog-foot">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setPendingConfirm(null)}
+          >
+            إلغاء
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            data-testid="owner-confirm-action-btn"
+            disabled={!isOnline || Boolean(userBusyId || inviteBusyId || annBusyId)}
+            onClick={() => {
+              void executePendingConfirm();
+            }}
+          >
+            <span>تأكيد التنفيذ</span>
           </button>
         </div>
       </AppDialog>

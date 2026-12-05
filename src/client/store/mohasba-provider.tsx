@@ -14,6 +14,7 @@ import {
   addDaysIso,
   applyDisabledDaysScheduleUpdate,
   computeAppBadgeCount,
+  computeRemainingCountsForBadge,
   detectNewlyCompletedMilestone,
   diffDaysIso,
   get48hCatchUpItems,
@@ -27,7 +28,6 @@ import {
   planMosqueDone,
   planNormalDay,
   planPeriodDone,
-  resolveActionEffectiveBoundPeriodId,
   resolveActiveWindow,
   resolveCellAvailability,
   resolveIslamicDate,
@@ -48,7 +48,7 @@ import {
   type TemplateLevelId,
   makeCellKey,
 } from '@/domain';
-import type { LocalDailyLog, OutboxItem } from '../db/idb';
+import { resetClientDbHandle, type LocalDailyLog, type OutboxItem } from '../db/idb';
 import {
   applyWaitingServiceWorker,
   isIosNonStandalone,
@@ -57,6 +57,7 @@ import {
 import {
   computeBackoffMs,
   computeSyncBadgeState,
+  DEFAULT_UNDO_HOLD_MS,
   OutboxEngine,
   setLocalWorkspaceEpoch,
   SYNC_BROADCAST_CHANNEL,
@@ -75,8 +76,14 @@ import {
   parseServerTimingHeader,
   recordDebugEvent,
 } from '../observability/debug-log';
-import { emitCompletionCelebration } from '../utils/celebration';
+import {
+  emitCompletionCelebration,
+  resetCelebrationSessionHistory,
+} from '../utils/celebration';
+import { clearDisclosureStoragePrefix } from '../utils/disclosure-storage';
 import { detectFriendlyDeviceLabel } from '../utils/device-label';
+import { downloadJsonBlob } from '../utils/download';
+import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 import { formatArabicDateFull } from '../components/cell-display';
 
 const DEFAULT_PROVIDER_HOLD_MS = 0;
@@ -101,7 +108,8 @@ export type AuthStatus =
   | 'checking'
   | 'unlocked'
   | 'locked'
-  | 'setup_incomplete';
+  | 'setup_incomplete'
+  | 'storage_error';
 
 export interface ActiveUndoToast {
   id: string;
@@ -143,6 +151,8 @@ export interface MergeTemplatePayload {
 export interface MohasbaContextValue {
   hydrated: boolean;
   authStatus: AuthStatus;
+  storageErrorMessage: string | null;
+  retryBoot: () => void;
   currentUser: AuthUser | null;
   appVersion: string;
   webPushConfigured: boolean;
@@ -208,7 +218,9 @@ export interface MohasbaContextValue {
     },
   ) => Promise<EnqueueResult>;
   logBulkNormalDay: (logDate: string) => Promise<EnqueueResult>;
-  logBulkDeferToQadaa: (logDate: string) => Promise<EnqueueResult>;
+  logBulkDeferToQadaa: (
+    logDate: string | readonly string[],
+  ) => Promise<EnqueueResult>;
   undoMutation: (mutationId: string) => Promise<UndoResult>;
   undoBatch: (batchId: string) => Promise<UndoResult>;
   undoLastAction: () => Promise<UndoResult>;
@@ -251,7 +263,10 @@ export interface MohasbaContextValue {
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   signOutAllDevices: () => Promise<CrudResponse<{ ok: true }>>;
   startGoogleLink: () => Promise<CrudResponse<{ authorize_url: string }>>;
-  unlinkGoogle: () => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  unlinkGoogle: (
+    currentPassword: string,
+  ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  clearLocalOfflineData: () => Promise<void>;
   changePassword: (
     currentPassword: string | null | undefined,
     newPassword: string,
@@ -315,8 +330,15 @@ export interface MohasbaContextValue {
   ) => Promise<CrudResponse>;
   importBackupChunk: (
     payload: Record<string, unknown>,
-    options?: { bumpWorkspaceEpoch?: boolean },
-  ) => Promise<CrudResponse>;
+    options?: { bumpWorkspaceEpoch?: boolean; skipRefresh?: boolean },
+  ) => Promise<
+    CrudResponse<{
+      ok: true;
+      remap_mode?: string;
+      target_id_remap?: Record<string, string>;
+      workspace_epoch?: number;
+    }>
+  >;
   signOut: () => Promise<{ ok: boolean; errorMessage?: string }>;
   applySwUpdate: () => void;
 }
@@ -355,21 +377,13 @@ async function parseApiError(res: Response): Promise<{
 }
 
 function clearUiLocalStorageKeys(): void {
-  if (typeof window === 'undefined') return;
+  clearDisclosureStoragePrefix('mohasba.ui.');
   try {
-    const keysToRemove: string[] = [];
-    for (let i = 0; i < window.localStorage.length; i += 1) {
-      const k = window.localStorage.key(i);
-      if (k && k.startsWith('mohasba.ui.')) {
-        keysToRemove.push(k);
-      }
-    }
-    for (const k of keysToRemove) {
-      window.localStorage.removeItem(k);
-    }
+    window.localStorage.removeItem('mohasba.push-sync-fp');
   } catch {
-    // Ignore storage errors
+    // ignore storage errors
   }
+  resetCelebrationSessionHistory();
 }
 
 function parseRetryAfterHeader(res: Response): number | undefined {
@@ -419,35 +433,22 @@ async function getCurrentBrowserPushEndpoint(): Promise<string | null> {
   return endpoint && endpoint.length > 0 ? endpoint : null;
 }
 
+const PUSH_SYNC_FINGERPRINT_KEY = 'mohasba.push-sync-fp';
+const PUSH_SYNC_THROTTLE_MS = 24 * 60 * 60 * 1000;
+
 async function syncBrowserPushSubscriptionHygiene(params: {
+  userId: string;
   webPushConfigured: boolean;
   webPushEnabled: boolean;
 }): Promise<void> {
+  // Never auto-delete/unsubscribe when webPushEnabled === false (pausing is non-destructive;
+  // server cron respects web_push_enabled before sending).
+  if (!params.webPushEnabled || !params.webPushConfigured) {
+    return;
+  }
+
   const sub = await getCurrentBrowserPushSubscription();
   if (!sub) return;
-
-  if (!params.webPushEnabled) {
-    const endpoint =
-      sub.endpoint ||
-      (typeof sub.toJSON === 'function' ? sub.toJSON().endpoint : undefined);
-    if (endpoint) {
-      await fetch('/api/push/unsubscribe', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
-        },
-        body: JSON.stringify({ endpoint }),
-      }).catch(() => {});
-    }
-    await sub.unsubscribe().catch(() => {});
-    return;
-  }
-
-  if (!params.webPushConfigured) {
-    return;
-  }
 
   const json = typeof sub.toJSON === 'function' ? sub.toJSON() : {};
   const endpoint = sub.endpoint || json.endpoint;
@@ -457,7 +458,26 @@ async function syncBrowserPushSubscriptionHygiene(params: {
     return;
   }
 
-  await fetch('/api/push/subscribe', {
+  // Fingerprint-throttle POST /api/push/subscribe to changes or once per 24h (PERF-P2-05)
+  const fingerprint = `${params.userId}|${endpoint}|${p256dh}|${auth}`;
+  const nowMs = Date.now();
+  try {
+    const cachedRaw = window.localStorage.getItem(PUSH_SYNC_FINGERPRINT_KEY);
+    if (cachedRaw) {
+      const cached = JSON.parse(cachedRaw) as { fp?: string; at?: number };
+      if (
+        cached?.fp === fingerprint &&
+        typeof cached.at === 'number' &&
+        nowMs - cached.at < PUSH_SYNC_THROTTLE_MS
+      ) {
+        return;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  const res = await fetchWithTimeout('/api/push/subscribe', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
@@ -469,7 +489,18 @@ async function syncBrowserPushSubscriptionHygiene(params: {
       keys: { p256dh, auth },
       device_label: detectFriendlyDeviceLabel(),
     }),
-  }).catch(() => {});
+  }).catch(() => null);
+
+  if (res?.ok) {
+    try {
+      window.localStorage.setItem(
+        PUSH_SYNC_FINGERPRINT_KEY,
+        JSON.stringify({ fp: fingerprint, at: nowMs }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
 }
 
 function triggerJsonDownloadFromProvider(filename: string, data: unknown): void {
@@ -480,15 +511,7 @@ function triggerJsonDownloadFromProvider(filename: string, data: unknown): void 
   ) {
     return;
   }
-  const blob = new Blob([JSON.stringify(data, null, 2)], {
-    type: 'application/json',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadJsonBlob(data, filename);
 }
 
 export function MohasbaProvider({
@@ -502,6 +525,10 @@ export function MohasbaProvider({
 
   const [hydrated, setHydrated] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus>('checking');
+  const [storageErrorMessage, setStorageErrorMessage] = useState<string | null>(
+    null,
+  );
+  const [bootNonce, setBootNonce] = useState(0);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [appVersion, setAppVersion] = useState<string>(APP_VERSION);
   const [webPushConfigured, setWebPushConfigured] = useState(false);
@@ -854,12 +881,16 @@ export function MohasbaProvider({
             : '/api/bootstrap';
 
           const netStart = performance.now();
-          const response = await fetch(url, {
-            method: 'GET',
-            credentials: 'same-origin',
-            cache: 'no-store',
-            signal: controller.signal,
-          });
+          const response = await fetchWithTimeout(
+            url,
+            {
+              method: 'GET',
+              credentials: 'same-origin',
+              cache: 'no-store',
+              signal: controller.signal,
+            },
+            15_000,
+          );
           const netMs = performance.now() - netStart;
           const timing = parseServerTimingHeader(
             response.headers.get('server-timing'),
@@ -871,8 +902,8 @@ export function MohasbaProvider({
           }
 
           if (response.status === 401) {
-            await response.body?.cancel().catch(() => {});
-            await engine.markAuthRequired('AUTH_REQUIRED');
+            const errInfo = await parseApiError(response);
+            const authCode = errInfo.code || 'AUTH_REQUIRED';
             recordDebugEvent({
               level: 'warn',
               kind: 'api',
@@ -881,14 +912,32 @@ export function MohasbaProvider({
               netMs,
               ...timing,
               reqId,
+              detail: authCode,
             });
             setEpochMismatch(null);
+            // Shared-device privacy (SEC-P2-01 / OPS-P2-05): if no unsynced offline
+            // mutations exist, immediately purge local IndexedDB & UI caches on 401.
+            const currentLocal = await engine.readHydrationState();
+            if (currentLocal.outbox.length === 0) {
+              clearBrowserAppBadge();
+              await engine.wipeForAccountSwitch({
+                nextUser: null,
+                pendingLogout: false,
+                reason: 'logout',
+              });
+              clearDebugEvents();
+              clearUiLocalStorageKeys();
+              resetClientSessionState();
+            } else {
+              await engine.markAuthRequired(authCode);
+              await syncStateFromIdb();
+            }
             setAuthStatus('locked');
-            await syncStateFromIdb();
             return false;
           }
           if (response.status === 503) {
-            await response.body?.cancel().catch(() => {});
+            const errInfo = await parseApiError(response);
+            const isSetupIncomplete = errInfo.code === 'SETUP_INCOMPLETE';
             recordDebugEvent({
               level: 'warn',
               kind: 'api',
@@ -897,9 +946,13 @@ export function MohasbaProvider({
               netMs,
               ...timing,
               reqId,
-              detail: 'Setup incomplete',
+              detail: isSetupIncomplete
+                ? 'Setup incomplete'
+                : `Transient 503 (${errInfo.code})`,
             });
-            setAuthStatus('setup_incomplete');
+            if (isSetupIncomplete) {
+              setAuthStatus('setup_incomplete');
+            }
             return false;
           }
           if (!response.ok) {
@@ -949,7 +1002,7 @@ export function MohasbaProvider({
               return false;
             }
             if (effectiveIsDelta) {
-              const fullRes = await fetch('/api/bootstrap', {
+              const fullRes = await fetchWithTimeout('/api/bootstrap', {
                 method: 'GET',
                 credentials: 'same-origin',
                 cache: 'no-store',
@@ -985,7 +1038,7 @@ export function MohasbaProvider({
             effectivePayload.settings.workspace_epoch !== state.workspaceEpoch &&
             state.outbox.length === 0
           ) {
-            const fullRes = await fetch('/api/bootstrap', {
+            const fullRes = await fetchWithTimeout('/api/bootstrap', {
               method: 'GET',
               credentials: 'same-origin',
               cache: 'no-store',
@@ -1070,6 +1123,7 @@ export function MohasbaProvider({
           lastBootstrapPullAtRef.current = Date.now();
           await syncStateFromIdb({ allowDuringPostSync: true });
           void syncBrowserPushSubscriptionHygiene({
+            userId: effectivePayload.user.id,
             webPushConfigured: Boolean(effectivePayload.web_push_configured),
             webPushEnabled: effectivePayload.settings.web_push_enabled ?? true,
           });
@@ -1125,7 +1179,7 @@ export function MohasbaProvider({
         }
       }
     },
-    [engine, syncStateFromIdb],
+    [engine, resetClientSessionState, syncStateFromIdb],
   );
 
   useEffect(() => {
@@ -1140,77 +1194,147 @@ export function MohasbaProvider({
     mountedRef.current = true;
 
     let swHandle: { dispose: () => void } | null = null;
-    void registerServiceWorker({
-      onUpdateAvailable: (reg) => {
-        if (!mountedRef.current) return;
-        setSwRegistration(reg);
-        setSwUpdateAvailable(true);
-      },
-      onControllerChange: () => {
-        if (typeof window !== 'undefined') {
-          window.location.reload();
+    let swDeferCancel: (() => void) | null = null;
+
+    const startSwRegistration = () => {
+      void registerServiceWorker({
+        onUpdateAvailable: (reg) => {
+          if (!mountedRef.current) return;
+          setSwRegistration(reg);
+          setSwUpdateAvailable(true);
+        },
+        onControllerChange: () => {
+          if (typeof window !== 'undefined') {
+            window.location.reload();
+          }
+        },
+        onNotificationNavigate: (url) => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('mohasba:notification-navigate', {
+                detail: { url },
+              }),
+            );
+          }
+        },
+      }).then((handle) => {
+        if (!mountedRef.current) {
+          handle.dispose();
+          return;
         }
-      },
-    }).then((handle) => {
-      swHandle = handle;
-      if (mountedRef.current && handle.registration) {
-        setSwRegistration(handle.registration);
+        swHandle = handle;
+        if (handle.registration) {
+          setSwRegistration(handle.registration);
+        }
+      });
+    };
+
+    // Defer SW registration until after load + idle so initial paint/hydration is never contended (PERF-P2-05)
+    if (typeof window !== 'undefined') {
+      const scheduleIdle = () => {
+        if (typeof window.requestIdleCallback === 'function') {
+          const idleId = window.requestIdleCallback(() => startSwRegistration(), {
+            timeout: 2_500,
+          });
+          swDeferCancel = () => window.cancelIdleCallback?.(idleId);
+        } else {
+          const tId = window.setTimeout(startSwRegistration, 1_500);
+          swDeferCancel = () => window.clearTimeout(tId);
+        }
+      };
+      if (document.readyState === 'complete') {
+        scheduleIdle();
+      } else {
+        const onLoad = () => scheduleIdle();
+        window.addEventListener('load', onLoad, { once: true });
+        swDeferCancel = () => window.removeEventListener('load', onLoad);
       }
-    });
+    }
 
     const boot = async () => {
-      const initialState = await syncStateFromIdb();
-      const onlineNow =
-        typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
-      if (mountedRef.current) {
-        setIsOnline(onlineNow);
-        setIsIosA2hsPromptVisible(isIosNonStandalone());
-      }
-
-      // Offline-logout resurrection guard: finish clearing server cookie before ever touching /api/bootstrap
-      if (initialState.pendingLogout) {
-        if (onlineNow) {
-          try {
-            const logoutRes = await fetch('/api/logout', {
-              method: 'POST',
-              credentials: 'same-origin',
-            });
-            if (logoutRes.ok || logoutRes.status === 401) {
-              await engine.setPendingLogout(false);
-            }
-          } catch {
-            // Keep pending_logout=true until next online boot
-          }
-        }
+      try {
+        const initialState = await syncStateFromIdb();
+        const onlineNow =
+          typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
         if (mountedRef.current) {
-          setEpochMismatch(null);
-          setAuthStatus('locked');
+          setStorageErrorMessage(null);
+          setIsOnline(onlineNow);
+          setIsIosA2hsPromptVisible(isIosNonStandalone());
         }
-        return;
-      }
 
-      await engine.promoteExpiredHolds();
-
-      const ok = await refreshBootstrap({ full: true });
-      if (ok) {
-        const flushRes = await flushOutbox();
-        if (flushRes.reason === 'user_mismatch') {
-          await refreshBootstrap({ full: true });
+        // Offline-logout resurrection guard: finish clearing server cookie before ever touching /api/bootstrap
+        if (initialState.pendingLogout) {
+          if (onlineNow) {
+            try {
+              const logoutRes = await fetchWithTimeout('/api/logout', {
+                method: 'POST',
+                credentials: 'same-origin',
+              });
+              if (logoutRes.ok || logoutRes.status === 401) {
+                await engine.setPendingLogout(false);
+              }
+            } catch {
+              // Keep pending_logout=true until next online boot
+            }
+          }
+          if (mountedRef.current) {
+            setEpochMismatch(null);
+            setAuthStatus('locked');
+          }
+          return;
         }
-      } else if (mountedRef.current) {
-        // Offline / lie-fi: unlock ONLY when a valid, non-revoked cached user snapshot exists locally.
+
+        const promotedCount = await engine.promoteExpiredHolds();
+        if (promotedCount > 0) {
+          await syncStateFromIdb();
+        }
+
+        // True offline-first boot (REL-01, PERF-02): unlock immediately from local IDB
+        // when a valid cached user+settings snapshot exists, then revalidate in background.
         const canUnlockOffline =
           !initialState.hasAuthError &&
           !initialState.pendingLogout &&
           initialState.currentUser !== null &&
           initialState.settings !== null;
-        setAuthStatus((prev) =>
-          prev === 'checking'
-            ? canUnlockOffline
-              ? 'unlocked'
-              : 'locked'
-            : prev,
-        );
+
+        if (canUnlockOffline && mountedRef.current) {
+          setAuthStatus('unlocked');
+          if (onlineNow) {
+            void (async () => {
+              const ok = await refreshBootstrap({ full: false });
+              if (ok) {
+                const flushRes = await flushOutbox();
+                if (flushRes.reason === 'user_mismatch') {
+                  await refreshBootstrap({ full: true });
+                }
+              }
+            })();
+          }
+          return;
+        }
+
+        const ok = await refreshBootstrap({ full: true });
+        if (ok) {
+          const flushRes = await flushOutbox();
+          if (flushRes.reason === 'user_mismatch') {
+            await refreshBootstrap({ full: true });
+          }
+        } else if (mountedRef.current) {
+          setAuthStatus((prev) =>
+            prev === 'checking' ? 'locked' : prev,
+          );
+        }
+      } catch (err) {
+        resetClientDbHandle(engine.dbName);
+        if (mountedRef.current) {
+          const detail =
+            err instanceof Error && err.message
+              ? err.message
+              : 'تعذر فتح التخزين المحلي (IndexedDB).';
+          setStorageErrorMessage(detail);
+          setAuthStatus('storage_error');
+          setHydrated(true);
+        }
       }
     };
     void boot();
@@ -1221,7 +1345,7 @@ export function MohasbaProvider({
         const state = await engine.readHydrationState();
         if (state.pendingLogout) {
           try {
-            const res = await fetch('/api/logout', {
+            const res = await fetchWithTimeout('/api/logout', {
               method: 'POST',
               credentials: 'same-origin',
             });
@@ -1311,6 +1435,16 @@ export function MohasbaProvider({
           }
           void refreshBootstrap({ full: true });
         }
+      } else if (ev.data.type === 'workspace_reset') {
+        sessionEpochRef.current += 1;
+        resetOptimisticSchemaQueueState();
+        bootstrapAbortRef.current?.abort();
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        resetClientSessionState();
+        void refreshBootstrap({ full: true });
       }
     };
     bc?.addEventListener('message', handleBroadcast);
@@ -1339,9 +1473,11 @@ export function MohasbaProvider({
       window.removeEventListener('pagehide', handlePageHide);
       bc?.removeEventListener('message', handleBroadcast);
       bc?.close();
+      swDeferCancel?.();
       swHandle?.dispose();
     };
   }, [
+    bootNonce,
     engine,
     flushOutbox,
     refreshBootstrap,
@@ -1349,6 +1485,13 @@ export function MohasbaProvider({
     resetOptimisticSchemaQueueState,
     syncStateFromIdb,
   ]);
+
+  const retryBoot = useCallback(() => {
+    resetClientDbHandle(engine.dbName);
+    setStorageErrorMessage(null);
+    setAuthStatus('checking');
+    setBootNonce((n) => n + 1);
+  }, [engine.dbName]);
 
   useEffect(() => {
     const engineToDispose = engine;
@@ -1585,19 +1728,23 @@ export function MohasbaProvider({
   );
 
   const logBulkDeferToQadaa = useCallback(
-    async (logDate: string): Promise<EnqueueResult> => {
+    async (logDate: string | readonly string[]): Promise<EnqueueResult> => {
       if (!settings) {
         return { batchId: null, items: [], logs: [], durationMs: 0 };
       }
-      const planned = planDeferToQadaa({
-        logDate,
-        actions,
-        periods,
-        settings,
-        logsByKey,
-        now: Date.now(),
-      });
-      return enqueuePlannedMutations(planned);
+      const dates = Array.isArray(logDate) ? logDate : [logDate];
+      const now = Date.now();
+      const planned = dates.flatMap((d) =>
+        planDeferToQadaa({
+          logDate: d,
+          actions,
+          periods,
+          settings,
+          logsByKey,
+          now,
+        }),
+      );
+      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, false);
     },
     [actions, enqueuePlannedMutations, logsByKey, periods, settings],
   );
@@ -1816,7 +1963,7 @@ export function MohasbaProvider({
         if (body !== undefined) {
           headers['Content-Type'] = 'application/json';
         }
-        const res = await fetch(url, {
+        const res = await fetchWithTimeout(url, {
           method,
           headers,
           credentials: 'same-origin',
@@ -1911,7 +2058,7 @@ export function MohasbaProvider({
       password: string,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
-        const res = await fetch('/api/auth/login', {
+        const res = await fetchWithTimeout('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
@@ -1996,7 +2143,7 @@ export function MohasbaProvider({
           typeof displayName === 'string' && displayName.trim().length > 0
             ? displayName.trim()
             : null;
-        const res = await fetch('/api/auth/register', {
+        const res = await fetchWithTimeout('/api/auth/register', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2073,7 +2220,7 @@ export function MohasbaProvider({
           payload.display_name.trim().length > 0
             ? payload.display_name.trim()
             : null;
-        const res = await fetch('/api/auth/google/complete', {
+        const res = await fetchWithTimeout('/api/auth/google/complete', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2144,7 +2291,7 @@ export function MohasbaProvider({
       new_password: string;
     }): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
-        const res = await fetch('/api/auth/reset-password', {
+        const res = await fetchWithTimeout('/api/auth/reset-password', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2225,7 +2372,7 @@ export function MohasbaProvider({
       displayName: string | null,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
-        const res = await fetch('/api/auth/profile', {
+        const res = await fetchWithTimeout('/api/auth/profile', {
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
@@ -2272,7 +2419,7 @@ export function MohasbaProvider({
   > => {
     try {
       const currentPushEndpoint = await getCurrentBrowserPushEndpoint();
-      const res = await fetch('/api/auth/signout-all', {
+      const res = await fetchWithTimeout('/api/auth/signout-all', {
         method: 'POST',
         headers: {
           'X-Requested-With': 'fetch',
@@ -2324,7 +2471,7 @@ export function MohasbaProvider({
     CrudResponse<{ authorize_url: string }>
   > => {
     try {
-      const res = await fetch('/api/auth/google/link-start', {
+      const res = await fetchWithTimeout('/api/auth/google/link-start', {
         method: 'POST',
         headers: { 'X-Requested-With': 'fetch' },
         credentials: 'same-origin',
@@ -2356,45 +2503,69 @@ export function MohasbaProvider({
     }
   }, [engine]);
 
-  const unlinkGoogle = useCallback(async (): Promise<
-    CrudResponse<{ ok: true; user: AuthUser }>
-  > => {
-    try {
-      const res = await fetch('/api/auth/google/unlink', {
-        method: 'POST',
-        headers: { 'X-Requested-With': 'fetch' },
-        credentials: 'same-origin',
-      });
-      if (!res.ok) {
-        const err = await parseApiError(res);
-        if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
-          await engine.markAuthRequired('AUTH_REQUIRED');
-          if (mountedRef.current) {
-            setEpochMismatch(null);
-            setAuthStatus('locked');
+  const unlinkGoogle = useCallback(
+    async (
+      currentPassword: string,
+    ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+      try {
+        const res = await fetchWithTimeout('/api/auth/google/unlink', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify({ current_password: currentPassword }),
+        });
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          if (
+            res.status === 401 &&
+            (err.code === 'AUTH_REQUIRED' ||
+              err.code === 'SESSION_REVOKED' ||
+              err.code === 'ACCOUNT_SUSPENDED')
+          ) {
+            await engine.markAuthRequired(err.code);
+            if (mountedRef.current) {
+              setEpochMismatch(null);
+              setAuthStatus('locked');
+            }
           }
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            errorDetails: err.details,
+          };
         }
+        const data = (await res.json()) as { ok: true; user: AuthUser };
+        await engine.setCurrentUser(data.user);
+        if (mountedRef.current) {
+          setCurrentUser(data.user);
+        }
+        return { ok: true, data };
+      } catch {
         return {
           ok: false,
-          errorCode: err.code,
-          errorMessage: err.message,
-          errorDetails: err.details,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'Network request failed.',
         };
       }
-      const data = (await res.json()) as { ok: true; user: AuthUser };
-      await engine.setCurrentUser(data.user);
-      if (mountedRef.current) {
-        setCurrentUser(data.user);
-      }
-      return { ok: true, data };
-    } catch {
-      return {
-        ok: false,
-        errorCode: 'NETWORK_ERROR',
-        errorMessage: 'Network request failed.',
-      };
-    }
-  }, [engine]);
+    },
+    [engine],
+  );
+
+  const clearLocalOfflineData = useCallback(async (): Promise<void> => {
+    clearBrowserAppBadge();
+    await engine.wipeForAccountSwitch({
+      nextUser: null,
+      pendingLogout: false,
+      reason: 'logout',
+    });
+    clearDebugEvents();
+    clearUiLocalStorageKeys();
+    resetClientSessionState();
+  }, [engine, resetClientSessionState]);
 
   const changePassword = useCallback(
     async (
@@ -2412,7 +2583,7 @@ export function MohasbaProvider({
         if (currentPushEndpoint) {
           body.current_push_endpoint = currentPushEndpoint;
         }
-        const res = await fetch('/api/auth/change-password', {
+        const res = await fetchWithTimeout('/api/auth/change-password', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2489,7 +2660,7 @@ export function MohasbaProvider({
   const resetWorkspace = useCallback(async (): Promise<CrudResponse> => {
     flushPausedRef.current += 1;
     try {
-      const res = await fetch('/api/bootstrap/reset', {
+      const res = await fetchWithTimeout('/api/bootstrap/reset', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2546,6 +2717,7 @@ export function MohasbaProvider({
           engine.dbName,
         );
       }
+      engine.emitWorkspaceResetBroadcast(data?.settings?.workspace_epoch ?? null);
       clearUiLocalStorageKeys();
 
       if (mountedRef.current) {
@@ -2850,7 +3022,7 @@ export function MohasbaProvider({
       }
       const netStart = performance.now();
       try {
-        const res = await fetch(url, {
+        const res = await fetchWithTimeout(url, {
           method,
           headers,
           credentials: 'same-origin',
@@ -2926,9 +3098,18 @@ export function MohasbaProvider({
 
   const updateSettings = useCallback(
     (patch: Record<string, unknown>, options?: { optimistic?: boolean }) => {
-      const touchesSecrets =
-        'ntfy_topic_url' in patch || 'ntfy_access_token' in patch;
-      const shouldOptimistic = options?.optimistic ?? !touchesSecrets;
+      // Drain outbox & serialize server-side for secrets OR rollover/location/prayer changes (REL-P2-03)
+      const requiresStrictDrain =
+        'ntfy_topic_url' in patch ||
+        'ntfy_access_token' in patch ||
+        'rollover_mode' in patch ||
+        'iana_timezone' in patch ||
+        'latitude' in patch ||
+        'longitude' in patch ||
+        'calc_method' in patch ||
+        'asr_madhhab' in patch ||
+        'prayer_offsets' in patch;
+      const shouldOptimistic = options?.optimistic ?? !requiresStrictDrain;
       if (!shouldOptimistic) {
         return executeOnlineCrud('/api/settings', 'PATCH', patch);
       }
@@ -3026,7 +3207,13 @@ export function MohasbaProvider({
       patch: Record<string, unknown>,
       options?: { optimistic?: boolean },
     ) => {
-      const shouldOptimistic = options?.optimistic ?? true;
+      // Schema-validity-critical mutations must drain pending outbox first (REL-P2-03)
+      const isSchemaCritical =
+        'archived_at' in patch ||
+        'supports_percentage' in patch ||
+        'is_qadaa_eligible' in patch ||
+        'active_from' in patch;
+      const shouldOptimistic = options?.optimistic ?? !isSchemaCritical;
       if (!shouldOptimistic) {
         return executeOnlineCrud(
           `/api/actions/${encodeURIComponent(id)}`,
@@ -3139,7 +3326,8 @@ export function MohasbaProvider({
 
   const createTargetVersion = useCallback(
     (input: Record<string, unknown>, options?: { optimistic?: boolean }) => {
-      const shouldOptimistic = options?.optimistic ?? true;
+      // Target version mutations are schema-critical: default to executeOnlineCrud (REL-P2-03)
+      const shouldOptimistic = options?.optimistic ?? false;
       if (!shouldOptimistic) {
         return executeOnlineCrud('/api/target-versions', 'POST', input);
       }
@@ -3217,7 +3405,8 @@ export function MohasbaProvider({
 
   const deleteTargetVersion = useCallback(
     (id: string, options?: { optimistic?: boolean }) => {
-      const shouldOptimistic = options?.optimistic ?? true;
+      // Target version deletions are schema-critical: default to executeOnlineCrud (REL-P2-03)
+      const shouldOptimistic = options?.optimistic ?? false;
       if (!shouldOptimistic) {
         return executeOnlineCrud(
           `/api/target-versions/${encodeURIComponent(id)}`,
@@ -3299,8 +3488,15 @@ export function MohasbaProvider({
   const importBackupChunk = useCallback(
     async (
       payload: Record<string, unknown>,
-      options?: { bumpWorkspaceEpoch?: boolean },
-    ): Promise<CrudResponse> => {
+      options?: { bumpWorkspaceEpoch?: boolean; skipRefresh?: boolean },
+    ): Promise<
+      CrudResponse<{
+        ok: true;
+        remap_mode?: string;
+        target_id_remap?: Record<string, string>;
+        workspace_epoch?: number;
+      }>
+    > => {
       flushPausedRef.current += 1;
       try {
         const requestPayload = options?.bumpWorkspaceEpoch
@@ -3309,8 +3505,10 @@ export function MohasbaProvider({
         return await executeOnlineCrud<{
           ok: true;
           remap_mode?: string;
+          target_id_remap?: Record<string, string>;
           workspace_epoch?: number;
         }>('/api/import', 'POST', requestPayload, {
+          skipRefresh: options?.skipRefresh,
           onSuccessBeforeRefresh: async (data) => {
             if (typeof data?.workspace_epoch === 'number') {
               await setLocalWorkspaceEpoch(data.workspace_epoch, engine.dbName);
@@ -3385,7 +3583,7 @@ export function MohasbaProvider({
       setBellLoading(true);
     }
     try {
-      const res = await fetch('/api/notifications', {
+      const res = await fetchWithTimeout('/api/notifications', {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -3435,7 +3633,7 @@ export function MohasbaProvider({
       mark_all_read?: boolean;
     }): Promise<void> => {
       try {
-        const res = await fetch('/api/notifications/read', {
+        const res = await fetchWithTimeout('/api/notifications/read', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -3504,7 +3702,7 @@ export function MohasbaProvider({
 
     let logoutSucceeded = false;
     try {
-      const res = await fetch('/api/logout', {
+      const res = await fetchWithTimeout('/api/logout', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -3692,77 +3890,17 @@ export function MohasbaProvider({
       return;
     }
 
-    const resolution =
-      activeWindowResolution ?? resolveActiveWindow(nowMs, periods, settings);
-    const { primaryWindow, activeWindows, windows3Day } = resolution;
-    const activeTimePeriods = periods
-      .filter(
-        (p) =>
-          p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, todayIslamicDate),
-      )
-      .sort((a, b) => a.sort_order - b.sort_order);
-    const periodsById = new Map(periods.map((p) => [p.id, p]));
-    const windowLookup = new Map(
-      windows3Day
-        .filter((w) => w.islamicDate === todayIslamicDate)
-        .map((w) => [w.periodId, w]),
-    );
-    const liveOpenPeriodIds = new Set(activeWindows.map((w) => w.periodId));
-
-    let todayTotalRemaining = 0;
-    let activePeriodRemaining = 0;
-
-    for (const action of actions) {
-      if (!isActionActiveOnDate(action, todayIslamicDate)) continue;
-      const parentPeriod = periodsById.get(action.period_id);
-      if (!parentPeriod || !isPeriodActiveOnDate(parentPeriod, todayIslamicDate)) {
-        continue;
-      }
-
-      const log =
-        logsByKey.get(makeCellKey(action.id, todayIslamicDate)) ?? null;
-      const avail = resolveCellAvailability(action, log, todayIslamicDate);
-      if (!avail.isActive || !avail.isEnabled) continue;
-      if (log?.status != null) continue;
-
-      todayTotalRemaining += 1;
-
-      if (primaryWindow) {
-        const targetDate = primaryWindow.islamicDate;
-        const windowLog =
-          targetDate === todayIslamicDate
-            ? log
-            : (logsByKey.get(makeCellKey(action.id, targetDate)) ?? null);
-        if (windowLog?.status != null) continue;
-        if (!isActionActiveOnDate(action, targetDate)) continue;
-        if (!isPeriodActiveOnDate(parentPeriod, targetDate)) continue;
-        const windowAvail = resolveCellAvailability(
-          action,
-          windowLog,
-          targetDate,
-        );
-        if (!windowAvail.isActive || !windowAvail.isEnabled) continue;
-
-        let belongsToPrimary = action.period_id === primaryWindow.periodId;
-        if (!belongsToPrimary) {
-          const boundPeriodId = resolveActionEffectiveBoundPeriodId({
-            action,
-            activeTimePeriods,
-            windowLookup,
-            liveOpenPeriodIds,
-            log: windowLog,
-            isToday: targetDate === todayIslamicDate,
-            isPastDay: targetDate < todayIslamicDate,
+    const { activePeriodRemaining, todayTotalRemaining } =
+      mode === 'current_period' || mode === 'today_remaining'
+        ? computeRemainingCountsForBadge({
             nowMs,
-          });
-          belongsToPrimary = boundPeriodId === primaryWindow.periodId;
-        }
-
-        if (belongsToPrimary) {
-          activePeriodRemaining += 1;
-        }
-      }
-    }
+            todayIslamicDate,
+            settings,
+            periods,
+            actions,
+            logsByKey,
+          })
+        : { activePeriodRemaining: 0, todayTotalRemaining: 0 };
 
     const badgeCount = computeAppBadgeCount({
       mode,
@@ -3778,7 +3916,6 @@ export function MohasbaProvider({
     }
   }, [
     actions,
-    activeWindowResolution,
     authStatus,
     logsByKey,
     nowMs,
@@ -3792,6 +3929,8 @@ export function MohasbaProvider({
     () => ({
       hydrated,
       authStatus,
+      storageErrorMessage,
+      retryBoot,
       currentUser,
       appVersion,
       webPushConfigured,
@@ -3855,6 +3994,7 @@ export function MohasbaProvider({
       signOutAllDevices,
       startGoogleLink,
       unlinkGoogle,
+      clearLocalOfflineData,
       changePassword,
       initOnboarding,
       mergeTemplate,
@@ -3888,6 +4028,8 @@ export function MohasbaProvider({
       appVersion,
       applySwUpdate,
       authStatus,
+      storageErrorMessage,
+      retryBoot,
       batchUpdateActions,
       bellAnnouncements,
       bellLoading,
@@ -3896,6 +4038,7 @@ export function MohasbaProvider({
       buildOfflineExport,
       catchUp48hItems,
       changePassword,
+      clearLocalOfflineData,
       completeGoogleSignup,
       createAction,
       createPeriod,

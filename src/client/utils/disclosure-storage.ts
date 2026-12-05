@@ -199,6 +199,50 @@ export function usePersistedStringSet(
   return [value, setValue] as const;
 }
 
+export function clearDisclosureStoragePrefix(prefix: string): void {
+  const affectedKeys = new Set<string>();
+
+  for (const key of snapshotCache.keys()) {
+    if (key.startsWith(prefix)) {
+      snapshotCache.delete(key);
+      affectedKeys.add(key);
+    }
+  }
+  for (const key of memoryFallbackStore.keys()) {
+    if (key.startsWith(prefix)) {
+      memoryFallbackStore.delete(key);
+      affectedKeys.add(key);
+    }
+  }
+  for (const key of storageUnavailableKeys) {
+    if (key.startsWith(prefix)) {
+      storageUnavailableKeys.delete(key);
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      const lsKeys: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith(prefix)) {
+          lsKeys.push(k);
+        }
+      }
+      for (const k of lsKeys) {
+        window.localStorage.removeItem(k);
+        affectedKeys.add(k);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    for (const key of affectedKeys) {
+      notifyDisclosureChange(key);
+    }
+  }
+}
+
 /**
  * SSR- and hydration-safe persistent Record<string, boolean> backed by localStorage (with in-memory fallback).
  */

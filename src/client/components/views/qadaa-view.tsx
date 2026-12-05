@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AR_STRINGS,
   getIsoDayOfWeek,
+  resolveDisabledDaysForDate,
   type Action,
   type CatchUpItem,
 } from '@/domain';
@@ -66,8 +67,13 @@ export function QadaaView({
     catchUp48hItems,
     logCellTap,
     logBulkDeferToQadaa,
+    undoMutation,
     undoBatch,
   } = useMohasba();
+
+  const QADAA_PAGE_SIZE = 50;
+  const [visibleQadaaCount, setVisibleQadaaCount] = useState(QADAA_PAGE_SIZE);
+  const [visibleNonRecCount, setVisibleNonRecCount] = useState(QADAA_PAGE_SIZE);
 
   const nonRecoverableMisses = useMemo(() => {
     if (!todayIslamicDate) return [];
@@ -218,7 +224,7 @@ export function QadaaView({
     existingNote: string | null,
     existingNoteUpdatedAt: string | null,
   ) => {
-    const isDefaultOff = action.default_disabled_days.includes(
+    const isDefaultOff = resolveDisabledDaysForDate(action, logDate).includes(
       getIsoDayOfWeek(logDate),
     );
     await logCellTap({
@@ -247,23 +253,21 @@ export function QadaaView({
       const uniqueDates = Array.from(
         new Set(catchUp48hItems.map((item) => item.logDate)),
       );
-      const batchIds: string[] = [];
-      let totalMoved = 0;
-
-      for (const date of uniqueDates) {
-        const res = await logBulkDeferToQadaa(date);
-        totalMoved += res.items.length;
-        if (res.batchId) {
-          batchIds.push(res.batchId);
-        }
-      }
+      // Enqueue all catch-up dates in one atomic batch so global Undo reverts everything (REL-P2-05)
+      const res = await logBulkDeferToQadaa(uniqueDates);
+      const totalMoved = res.items.length;
 
       if (totalMoved > 0) {
         onActionFeedback?.(
           `تم ترحيل ${formatArabicCount(totalMoved, ARABIC_NOUN_FORMS.cell)} للقضاء`,
         );
-        if (batchIds.length > 1) {
-          setMultiBatchUndoIds(batchIds);
+        const undoTargetKey = res.batchId
+          ? `batch:${res.batchId}`
+          : res.items[0]?.mutation_id
+            ? `mut:${res.items[0].mutation_id}`
+            : null;
+        if (undoTargetKey) {
+          setMultiBatchUndoIds([undoTargetKey]);
           undoTimerRef.current = setTimeout(() => {
             undoTimerRef.current = null;
             setMultiBatchUndoIds(null);
@@ -280,8 +284,12 @@ export function QadaaView({
     const ids = [...multiBatchUndoIds];
     clearMultiBatchUndo();
     const results = [];
-    for (const batchId of ids) {
-      results.push(await undoBatch(batchId));
+    for (const key of ids) {
+      if (key.startsWith('mut:')) {
+        results.push(await undoMutation(key.slice(4)));
+      } else {
+        results.push(await undoBatch(key.startsWith('batch:') ? key.slice(6) : key));
+      }
     }
     const allUndone =
       results.length === ids.length &&
@@ -370,7 +378,7 @@ export function QadaaView({
             </div>
           ) : (
             <div className="action-list">
-              {openQadaaQueue.map((item) => (
+              {openQadaaQueue.slice(0, visibleQadaaCount).map((item) => (
                 <div
                   key={`${item.action.id}::${item.logDate}`}
                   className="qadaa-row"
@@ -471,6 +479,19 @@ export function QadaaView({
                   </div>
                 </div>
               ))}
+              {openQadaaQueue.length > visibleQadaaCount && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      setVisibleQadaaCount((c) => c + QADAA_PAGE_SIZE)
+                    }
+                  >
+                    عرض المزيد ({openQadaaQueue.length - visibleQadaaCount} متبقٍ)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -679,7 +700,7 @@ export function QadaaView({
             </div>
           ) : (
             <div className="action-list">
-              {nonRecoverableMisses.map((item) => (
+              {nonRecoverableMisses.slice(0, visibleNonRecCount).map((item) => (
                 <div
                   key={`${item.action.id}::${item.logDate}`}
                   className="qadaa-row"
@@ -756,6 +777,21 @@ export function QadaaView({
                   </div>
                 </div>
               ))}
+              {nonRecoverableMisses.length > visibleNonRecCount && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="qadaa-nonrec-load-more"
+                    onClick={() =>
+                      setVisibleNonRecCount((n) => n + QADAA_PAGE_SIZE)
+                    }
+                  >
+                    عرض المزيد ({nonRecoverableMisses.length - visibleNonRecCount}{' '}
+                    متبقي)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

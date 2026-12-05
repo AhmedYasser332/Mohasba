@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-and-build:
+    name: Typecheck, Lint, Unit Tests, Audit & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Unit & domain tests
+        run: npm run test:unit
+
+      - name: Production dependency vulnerability audit
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Next.js production standalone build
+        run: npm run build
+
+  db-migrations-and-rls:
+    name: PostgreSQL 17 Migration Replay & RLS Lockdown Check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: mohasba_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d mohasba_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: ci_postgres_password
+      PGDATABASE: mohasba_ci
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Create Supabase-compatible roles
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+              CREATE ROLE anon NOLOGIN NOINHERIT;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+              CREATE ROLE authenticated NOLOGIN NOINHERIT;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+              CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS;
+            END IF;
+          END $$;
+          SQL
+
+      - name: Replay migrations 0001..latest in order
+        run: |
+          set -euo pipefail
+          for f in supabase/migrations/0*.sql; do
+            echo "Applying $f ..."
+            psql -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: Assert RLS enabled on all public tables & zero anon/authenticated grants
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            v_unprotected_tables TEXT;
+            v_leaked_table_grants TEXT;
+            v_leaked_fn_grants TEXT;
+          BEGIN
+            -- 1. Every base table in schema public MUST have RLS enabled
+            SELECT string_agg(c.relname, ', ' ORDER BY c.relname)
+              INTO v_unprotected_tables
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+              AND c.relkind = 'r'
+              AND NOT c.relrowsecurity;
+
+            IF v_unprotected_tables IS NOT NULL THEN
+              RAISE EXCEPTION 'Tables missing RLS in schema public: %', v_unprotected_tables;
+            END IF;
+
+            -- 2. Neither anon nor authenticated may hold ANY table privileges in public
+            SELECT string_agg(DISTINCT table_name || ' (' || grantee || ':' || privilege_type || ')', ', ')
+              INTO v_leaked_table_grants
+            FROM information_schema.role_table_grants
+            WHERE table_schema = 'public'
+              AND grantee IN ('anon', 'authenticated', 'PUBLIC');
+
+            IF v_leaked_table_grants IS NOT NULL THEN
+              RAISE EXCEPTION 'Unauthorized table grants found: %', v_leaked_table_grants;
+            END IF;
+
+            -- 3. Neither anon, authenticated, nor PUBLIC may hold EXECUTE on any public function
+            SELECT string_agg(p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', ', ')
+              INTO v_leaked_fn_grants
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public'
+              AND (
+                has_function_privilege('anon', p.oid, 'EXECUTE')
+                OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
+              );
+
+            IF v_leaked_fn_grants IS NOT NULL THEN
+              RAISE EXCEPTION 'Unauthorized EXECUTE grant on public functions: %', v_leaked_fn_grants;
+            END IF;
+
+            RAISE NOTICE 'CI RLS & privilege lockdown checks PASSED cleanly.';
+          END $$;
+          SQL

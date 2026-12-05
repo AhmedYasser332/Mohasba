@@ -6,7 +6,10 @@ export interface ServiceWorkerRegistrationHandle {
 export interface RegisterServiceWorkerOptions {
   onUpdateAvailable?: (registration: ServiceWorkerRegistration) => void;
   onControllerChange?: () => void;
+  onNotificationNavigate?: (url: string) => void;
 }
+
+let updateRequestedByThisTab = false;
 
 export function isIosNonStandalone(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
@@ -47,6 +50,7 @@ export function applyWaitingServiceWorker(
   if (!registration?.waiting) {
     return false;
   }
+  updateRequestedByThisTab = true;
   registration.waiting.postMessage({ type: 'SKIP_WAITING' });
   return true;
 }
@@ -67,17 +71,31 @@ export async function registerServiceWorker(
   const hadController = Boolean(navigator.serviceWorker.controller);
   let controllerChanged = false;
   const handleControllerChange = () => {
-    // Only reload when upgrading from an existing SW controller (never on first-ever clients.claim())
-    if (!hadController || controllerChanged) {
+    // Only reload the tab that explicitly requested SKIP_WAITING (REL-09) so
+    // background tabs with unsaved form drafts are never unexpectedly reloaded.
+    if (!hadController || controllerChanged || !updateRequestedByThisTab) {
       return;
     }
     controllerChanged = true;
+    updateRequestedByThisTab = false;
     options.onControllerChange?.();
   };
   navigator.serviceWorker.addEventListener(
     'controllerchange',
     handleControllerChange,
   );
+
+  const handleSwMessage = (event: MessageEvent) => {
+    const data = event.data as { type?: string; url?: string } | null;
+    if (
+      data &&
+      data.type === 'NOTIFICATION_NAVIGATE' &&
+      typeof data.url === 'string'
+    ) {
+      options.onNotificationNavigate?.(data.url);
+    }
+  };
+  navigator.serviceWorker.addEventListener('message', handleSwMessage);
 
   let registration: ServiceWorkerRegistration | null = null;
   const cleanups: Array<() => void> = [];
@@ -127,6 +145,7 @@ export async function registerServiceWorker(
         'controllerchange',
         handleControllerChange,
       );
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       for (const cleanup of cleanups) {
         cleanup();
       }

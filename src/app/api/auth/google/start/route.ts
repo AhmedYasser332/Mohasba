@@ -1,3 +1,9 @@
+import {
+  RATE_LIMIT_POLICIES,
+  checkRateLimitBucket,
+  recordRateLimitFailure,
+  resolveHashedClientIp,
+} from '@/server/access/guard';
 import { isGoogleOAuthConfigured } from '@/server/config';
 import { jsonError } from '@/server/http/response';
 import { handleAppRoute } from '@/server/http/route-handler';
@@ -20,7 +26,7 @@ export async function GET(req: Request): Promise<Response> {
       requireAuth: false,
       requireCsrf: false,
     },
-    async ({ req: request, requestId, config }) => {
+    async ({ req: request, requestId, config, supabase }) => {
       if (!isGoogleOAuthConfigured(config)) {
         return jsonError({
           status: 503,
@@ -29,6 +35,24 @@ export async function GET(req: Request): Promise<Response> {
           requestId,
         });
       }
+
+      const ipHash = await resolveHashedClientIp(request, config);
+      const ipBucket = ipHash ? `google-start:ip:${ipHash}` : null;
+      const rateState = await checkRateLimitBucket(supabase, ipBucket);
+      if (rateState.locked) {
+        return jsonError({
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: 'Too many Google sign-in attempts. Please wait shortly.',
+          requestId,
+          headers: { 'Retry-After': String(rateState.retryAfterSec) },
+        });
+      }
+      await recordRateLimitFailure(
+        supabase,
+        ipBucket,
+        RATE_LIMIT_POLICIES.googleAuthIp,
+      );
 
       const url = new URL(request.url);
       const rawInvite = url.searchParams.get('invite')?.trim() ?? '';

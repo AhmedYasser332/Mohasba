@@ -49,8 +49,15 @@ import {
 import { fetchAllDailyLogsKeyset } from '../db/pagination';
 import { ServiceError } from '../errors';
 import { writeAuditLog } from '../observability/logger';
-import { validateNtfyTopicUrl } from '../security/ntfy-url';
+import {
+  validateNtfyTopicUrl,
+  validateNtfyTopicUrlWithDns,
+} from '../security/ntfy-url';
 import { assertValidIanaTimezone } from '../validation';
+
+const MAX_PERIODS_PER_USER = 50;
+const MAX_ACTIONS_PER_USER = 250;
+const MAX_TARGET_VERSIONS_PER_USER = 1000;
 
 function validateCalendarIsoDate(iso: string, fieldName: string): void {
   try {
@@ -128,11 +135,15 @@ export async function updateSettings(params: {
     if (ntfy_topic_url === null || ntfy_topic_url.trim() === '') {
       dbPatch.ntfy_topic_url = null;
     } else {
-      const urlCheck = validateNtfyTopicUrl(ntfy_topic_url);
-      if (!urlCheck.ok) {
-        throw new ServiceError(400, 'VALIDATION_ERROR', urlCheck.reason);
+      const staticCheck = validateNtfyTopicUrl(ntfy_topic_url);
+      if (!staticCheck.ok) {
+        throw new ServiceError(400, 'VALIDATION_ERROR', staticCheck.reason);
       }
-      dbPatch.ntfy_topic_url = urlCheck.url;
+      const dnsCheck = await validateNtfyTopicUrlWithDns(staticCheck.url);
+      if (!dnsCheck.ok) {
+        throw new ServiceError(400, 'VALIDATION_ERROR', dnsCheck.reason);
+      }
+      dbPatch.ntfy_topic_url = dnsCheck.url;
     }
   }
 
@@ -218,6 +229,23 @@ export async function createPeriod(params: {
   requestId: string;
 }): Promise<{ period: Period }> {
   const { supabase, userId, input, requestId } = params;
+
+  const { count: periodCount, error: periodCountErr } = await supabase
+    .from('periods')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId);
+  if (
+    !periodCountErr &&
+    typeof periodCount === 'number' &&
+    periodCount >= MAX_PERIODS_PER_USER
+  ) {
+    throw new ServiceError(
+      409,
+      'ENTITY_LIMIT_REACHED',
+      `Maximum of ${MAX_PERIODS_PER_USER} periods per account reached.`,
+    );
+  }
+
   const settings = await fetchAppSettings(supabase, userId);
   const activeFrom =
     input.active_from ?? resolveIslamicDate(Date.now(), settings);
@@ -454,6 +482,22 @@ export async function createAction(params: {
       400,
       'VALIDATION_ERROR',
       `period_id ${input.period_id} does not exist.`,
+    );
+  }
+
+  const { count: actionCount, error: actionCountErr } = await supabase
+    .from('actions')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId);
+  if (
+    !actionCountErr &&
+    typeof actionCount === 'number' &&
+    actionCount >= MAX_ACTIONS_PER_USER
+  ) {
+    throw new ServiceError(
+      409,
+      'ENTITY_LIMIT_REACHED',
+      `Maximum of ${MAX_ACTIONS_PER_USER} actions per account reached.`,
     );
   }
 
@@ -954,6 +998,22 @@ export async function createTargetVersion(params: {
     );
   }
 
+  const { count: tvCount, error: tvCountErr } = await supabase
+    .from('target_versions')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId);
+  if (
+    !tvCountErr &&
+    typeof tvCount === 'number' &&
+    tvCount >= MAX_TARGET_VERSIONS_PER_USER
+  ) {
+    throw new ServiceError(
+      409,
+      'ENTITY_LIMIT_REACHED',
+      `Maximum of ${MAX_TARGET_VERSIONS_PER_USER} target versions per account reached.`,
+    );
+  }
+
   const { data, error } = await supabase
     .from('target_versions')
     .insert({
@@ -1057,39 +1117,95 @@ export async function updateTargetVersion(params: {
     validateCalendarIsoDate(patch.effective_from, 'effective_from');
   }
 
-  const { data: existingRow, error: fetchErr } = await supabase
-    .from('target_versions')
-    .select('*')
-    .eq('id', id)
-    .eq('user_id', userId)
-    .maybeSingle();
-
-  if (fetchErr) {
-    throw new Error(`Failed loading target_version: ${fetchErr.message}`);
+  // Prefer single atomic RPC (locks target_versions FOR UPDATE + checks daily_logs inside 1 tx)
+  let rpcHandled = false;
+  let updatedRowData: Record<string, unknown> | null = null;
+  if (typeof (supabase as { rpc?: unknown }).rpc === 'function') {
+    const rpcRes = await supabase.rpc(
+      'update_target_version_if_unreferenced_atomic',
+      {
+        p_user_id: userId,
+        p_id: id,
+        p_patch: patch,
+      },
+    );
+    if (rpcRes.error) {
+      const msg = rpcRes.error.message.toLowerCase();
+      const isMissingRpc =
+        rpcRes.error.code === 'PGRST202' || msg.includes('unknown rpc');
+      if (!isMissingRpc) {
+        throw new Error(
+          `Failed updating target_version: ${rpcRes.error.message}`,
+        );
+      }
+    } else if (rpcRes.data && typeof rpcRes.data === 'object') {
+      const resObj = rpcRes.data as {
+        outcome?: string;
+        target_version?: Record<string, unknown>;
+      };
+      if (resObj.outcome === 'not_found') {
+        throw new ServiceError(404, 'NOT_FOUND', `Target version ${id} not found.`);
+      }
+      if (resObj.outcome === 'referenced') {
+        throw new ServiceError(
+          409,
+          'TARGET_VERSION_REFERENCED',
+          'Cannot modify or delete a target version referenced by existing logs.',
+        );
+      }
+      if (resObj.outcome === 'duplicate_effective_date') {
+        throw new ServiceError(
+          409,
+          'DUPLICATE_EFFECTIVE_DATE',
+          'A target version already exists on that effective_from date.',
+        );
+      }
+      if (resObj.outcome === 'updated' && resObj.target_version) {
+        updatedRowData = resObj.target_version;
+        rpcHandled = true;
+      }
+    }
   }
-  if (!existingRow) {
-    throw new ServiceError(404, 'NOT_FOUND', `Target version ${id} not found.`);
-  }
 
-  await assertTargetVersionUnreferenced(supabase, userId, id);
+  let data: unknown = updatedRowData;
+  if (!rpcHandled) {
+    const { data: existingRow, error: fetchErr } = await supabase
+      .from('target_versions')
+      .select('*')
+      .eq('id', id)
+      .eq('user_id', userId)
+      .maybeSingle();
 
-  const { data, error } = await supabase
-    .from('target_versions')
-    .update(patch)
-    .eq('id', id)
-    .eq('user_id', userId)
-    .select('*')
-    .single();
+    if (fetchErr) {
+      throw new Error(`Failed loading target_version: ${fetchErr.message}`);
+    }
+    if (!existingRow) {
+      throw new ServiceError(404, 'NOT_FOUND', `Target version ${id} not found.`);
+    }
 
-  if (error) {
-    if (error.code === '23505') {
-      throw new ServiceError(
-        409,
-        'DUPLICATE_EFFECTIVE_DATE',
-        'A target version already exists on that effective_from date.',
+    await assertTargetVersionUnreferenced(supabase, userId, id);
+
+    const updateRes = await supabase
+      .from('target_versions')
+      .update(patch)
+      .eq('id', id)
+      .eq('user_id', userId)
+      .select('*')
+      .single();
+
+    if (updateRes.error) {
+      if (updateRes.error.code === '23505') {
+        throw new ServiceError(
+          409,
+          'DUPLICATE_EFFECTIVE_DATE',
+          'A target version already exists on that effective_from date.',
+        );
+      }
+      throw new Error(
+        `Failed updating target_version: ${updateRes.error.message}`,
       );
     }
-    throw new Error(`Failed updating target_version: ${error.message}`);
+    data = updateRes.data;
   }
 
   const targetVersion = normalizeTargetVersionRow(
@@ -1400,41 +1516,73 @@ export async function reorderSchema(params: {
 
   let updatedCount = 0;
   const failedIds: string[] = [];
-  const CHUNK_SIZE = 10;
 
-  for (let i = 0; i < input.items.length; i += CHUNK_SIZE) {
-    const chunk = input.items.slice(i, i + CHUNK_SIZE);
-    const results = await Promise.all(
-      chunk.map(async (item) => {
-        const updatePayload: Record<string, unknown> = {
-          sort_order: item.sort_order,
-          updated_at: nowIso,
-        };
-        if (input.target === 'actions' && item.period_id !== undefined) {
-          updatePayload.period_id = item.period_id;
-          if (periodSideById.get(item.period_id) === 'TIME_BOUND') {
-            updatePayload.bound_time_period_id = null;
-            updatePayload.bound_time_period_ids = [];
-          }
+  let usedAtomicReorder = false;
+  if (typeof (supabase as { rpc?: unknown }).rpc === 'function') {
+    const rpcRes = await supabase.rpc('reorder_schema_atomic', {
+      p_user_id: userId,
+      p_target: input.target,
+      p_items: input.items,
+    });
+    if (rpcRes.error) {
+      const msg = rpcRes.error.message.toLowerCase();
+      const isMissingRpc =
+        rpcRes.error.code === 'PGRST202' || msg.includes('unknown rpc');
+      if (!isMissingRpc) {
+        throw new Error(`Failed reordering schema: ${rpcRes.error.message}`);
+      }
+    } else if (rpcRes.data && typeof rpcRes.data === 'object') {
+      const payload = rpcRes.data as {
+        updated_count?: number;
+        failed_ids?: string[];
+      };
+      if (typeof payload.updated_count === 'number') {
+        updatedCount = payload.updated_count;
+        if (Array.isArray(payload.failed_ids)) {
+          failedIds.push(...payload.failed_ids.map(String));
         }
+        usedAtomicReorder = true;
+      }
+    }
+  }
 
-        const { data, error } = await supabase
-          .from(input.target)
-          .update(updatePayload)
-          .eq('id', item.id)
-          .eq('user_id', userId)
-          .select('id')
-          .maybeSingle();
+  if (!usedAtomicReorder) {
+    const CHUNK_SIZE = 10;
 
-        return error || !data ? item.id : null;
-      }),
-    );
+    for (let i = 0; i < input.items.length; i += CHUNK_SIZE) {
+      const chunk = input.items.slice(i, i + CHUNK_SIZE);
+      const results = await Promise.all(
+        chunk.map(async (item) => {
+          const updatePayload: Record<string, unknown> = {
+            sort_order: item.sort_order,
+            updated_at: nowIso,
+          };
+          if (input.target === 'actions' && item.period_id !== undefined) {
+            updatePayload.period_id = item.period_id;
+            if (periodSideById.get(item.period_id) === 'TIME_BOUND') {
+              updatePayload.bound_time_period_id = null;
+              updatePayload.bound_time_period_ids = [];
+            }
+          }
 
-    for (const failedId of results) {
-      if (failedId === null) {
-        updatedCount += 1;
-      } else {
-        failedIds.push(failedId);
+          const { data, error } = await supabase
+            .from(input.target)
+            .update(updatePayload)
+            .eq('id', item.id)
+            .eq('user_id', userId)
+            .select('id')
+            .maybeSingle();
+
+          return error || !data ? item.id : null;
+        }),
+      );
+
+      for (const failedId of results) {
+        if (failedId === null) {
+          updatedCount += 1;
+        } else {
+          failedIds.push(failedId);
+        }
       }
     }
   }

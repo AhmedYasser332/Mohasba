@@ -200,19 +200,19 @@ export function NowView({
   }, [fullDayMode, selectedPeriodId, setFullDayMode]);
 
   const liveOpenEntries = useMemo(() => {
-    if (
-      !activeWindowResolution ||
-      !todayIslamicDate ||
-      selectedDate !== todayIslamicDate
-    ) {
+    const primaryWindowDate = activeWindowResolution?.primaryWindow?.islamicDate;
+    const isLiveDate =
+      selectedDate === todayIslamicDate ||
+      (Boolean(primaryWindowDate) && selectedDate === primaryWindowDate);
+    if (!activeWindowResolution || !todayIslamicDate || !isLiveDate) {
       return [] as Array<{ period: Period; window: ResolvedPeriodWindow }>;
     }
     const allOpen = activeWindowResolution.activeWindows;
     if (allOpen.length === 0) return [];
-    const islamicDayMatches = allOpen.filter(
-      (w) => w.islamicDate === todayIslamicDate,
+    const selectedDayMatches = allOpen.filter(
+      (w) => w.islamicDate === selectedDate,
     );
-    const pool = islamicDayMatches.length > 0 ? islamicDayMatches : allOpen;
+    const pool = selectedDayMatches.length > 0 ? selectedDayMatches : allOpen;
     const windowByPeriodId = new Map<string, ResolvedPeriodWindow>();
     for (const w of pool) {
       if (!windowByPeriodId.has(w.periodId)) {
@@ -229,8 +229,7 @@ export function NowView({
     todayIslamicDate,
   ]);
 
-  const hasMultiLiveTab =
-    selectedDate === todayIslamicDate && liveOpenEntries.length > 1;
+  const hasMultiLiveTab = liveOpenEntries.length > 1;
   const isMultiLiveView = hasMultiLiveTab && selectedPeriodId === null;
   const isDailyWrapUpView =
     !fullDayMode &&
@@ -243,8 +242,10 @@ export function NowView({
       const matched = allActive.find((p) => p.id === selectedPeriodId);
       if (matched) return matched;
     }
+    const primaryWindowDate = activeWindowResolution?.primaryWindow?.islamicDate;
     if (
-      selectedDate === todayIslamicDate &&
+      (selectedDate === todayIslamicDate ||
+        (Boolean(primaryWindowDate) && selectedDate === primaryWindowDate)) &&
       activeWindowResolution?.primaryWindow
     ) {
       const liveMatch = activeTimePeriods.find(

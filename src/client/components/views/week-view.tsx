@@ -1,5 +1,6 @@
 'use client';
 
+import '../../../app/ux-week.css';
 import React, {
   useCallback,
   useEffect,
@@ -7,6 +8,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import {
   AR_STRINGS,
@@ -563,12 +565,40 @@ function renderCellGlyph(state: EffectiveCellState, pct: number | null) {
   }
 }
 
+const DESKTOP_MEDIA_QUERY = '(min-width: 1024px)';
+
+function subscribeDesktopViewport(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+  mql.addEventListener('change', listener);
+  return () => mql.removeEventListener('change', listener);
+}
+
+function getDesktopViewportSnapshot(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return true;
+  }
+  return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+}
+
+function getDesktopViewportServerSnapshot(): boolean {
+  return true;
+}
+
 export function WeekView({
   oneGlanceMode,
   onSetOneGlanceMode,
   onOpenCellEditor,
   onActionFeedback,
 }: WeekViewProps) {
+  const isDesktopViewport = useSyncExternalStore(
+    subscribeDesktopViewport,
+    getDesktopViewportSnapshot,
+    getDesktopViewportServerSnapshot,
+  );
+
   const {
     settings,
     periods,
@@ -780,11 +810,19 @@ export function WeekView({
     if (ageDays > 80 && !fetchedRangesRef.current.has(rangeKey)) {
       fetchedRangesRef.current.add(rangeKey);
       setLoadingWeekRange(true);
-      void fetchLogsRange(from, to).finally(() => {
-        setLoadingWeekRange(false);
-      });
+      void fetchLogsRange(from, to)
+        .catch(() => {
+          // Evict failed range so revisiting or retrying can re-fetch (REL-13)
+          fetchedRangesRef.current.delete(rangeKey);
+          onActionFeedback?.(
+            'تعذر تحميل سجلات هذا الأسبوع القديم — تحقق من الاتصال وأعد المحاولة.',
+          );
+        })
+        .finally(() => {
+          setLoadingWeekRange(false);
+        });
     }
-  }, [fetchLogsRange, isOnline, todayIslamicDate, weekDates]);
+  }, [fetchLogsRange, isOnline, onActionFeedback, todayIslamicDate, weekDates]);
 
   const periodsById = useMemo(
     () => new Map(periods.map((p) => [p.id, p])),
@@ -5316,6 +5354,8 @@ export function WeekView({
       </div>
 
       {/* Desktop Matrix: Standard Mode OR One-Glance Side-by-Side */}
+      {/* Desktop Matrix Table (mounted ONLY at >=1024px to halve WeekView DOM nodes, PERF-05) */}
+      {isDesktopViewport && (
       <div className="matrix-desktop-wrap">
         <div
           className="matrix-hint-strip mb-2"
@@ -5964,8 +6004,10 @@ export function WeekView({
           </div>
         )}
       </div>
+      )}
 
-      {/* Mobile View: WHOOP 7-Day Boxes (Sat..Fri) + Compact Grid Toggle */}
+      {/* Mobile View: WHOOP 7-Day Boxes (Sat..Fri) + Compact Grid Toggle (mounted ONLY at <1024px) */}
+      {!isDesktopViewport && (
       <div className="matrix-mobile-wrap">
         <div className="seg-tabs" role="tablist" aria-label="عرض الموبايل">
           <button
@@ -6330,6 +6372,7 @@ export function WeekView({
           </div>
         )}
       </div>
+      )}
 
       {/* DnD Floating Ghost & Screen-Reader Live Region */}
       <PointerDragGhost dragState={dnd.dragState} />

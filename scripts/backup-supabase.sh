@@ -3,21 +3,28 @@
 # Mohasba Tracker v2 — Weekly Verified & Encrypted Supabase Backup (pg_dump 17+)
 #
 # CRITICAL CONNECTION NOTE:
-#   Set SUPABASE_DB_BACKUP_URL in a `chmod 600` env file (default:
-#   /srv/mohasba/.backup.env) using the Supabase **Session Pooler URI** on
-#   port **5432** (IPv4-safe). NEVER use the Transaction Pooler (port 6543),
-#   which breaks pg_dump prepared statements and session state!
+#   Set SUPABASE_DB_BACKUP_URL in a `chmod 600` env file OUTSIDE the repo/build
+#   context (default: /etc/mohasba/backup.env, falling back to /srv/mohasba/.backup.env)
+#   using the Supabase **Session Pooler URI** on port **5432** (IPv4-safe).
+#   NEVER use the Transaction Pooler (port 6543), which breaks pg_dump!
 #
-# Optional off-VPS encryption/upload env vars (in .backup.env):
+# Optional off-VPS encryption/upload/alert env vars:
 #   AGE_RECIPIENT="age1..."             # Encrypt local copy with `age` public key
 #   RCLONE_REMOTE="mohasba-crypt:backups" # Upload via encrypted `rclone crypt` remote
+#   OPS_ALERT_NTFY_URL="https://ntfy.sh/..." # Alert on backup failure
 #   BACKUP_DIR="/srv/mohasba/backups"   # Local snapshot directory
-#   KEEP_SNAPSHOTS="12"                 # Number of dated snapshots to retain
+#   KEEP_SNAPSHOTS="14"                 # Number of dated snapshots to retain
 # ============================================================================
 set -euo pipefail
 umask 077
 
-BACKUP_ENV_FILE="${BACKUP_ENV_FILE:-/srv/mohasba/.backup.env}"
+if [[ -z "${BACKUP_ENV_FILE:-}" ]]; then
+  if [[ -f "/etc/mohasba/backup.env" ]]; then
+    BACKUP_ENV_FILE="/etc/mohasba/backup.env"
+  else
+    BACKUP_ENV_FILE="/srv/mohasba/.backup.env"
+  fi
+fi
 if [[ -f "$BACKUP_ENV_FILE" ]]; then
   # shellcheck disable=SC1090
   source "$BACKUP_ENV_FILE"
@@ -45,28 +52,52 @@ if [[ -z "$PG_DUMP_MAJOR" || "$PG_DUMP_MAJOR" -lt 17 ]]; then
 fi
 
 BACKUP_DIR="${BACKUP_DIR:-/srv/mohasba/backups}"
-KEEP_SNAPSHOTS="${KEEP_SNAPSHOTS:-12}"
-DATE_STAMP="$(date -u +%Y-%m-%d)"
+KEEP_SNAPSHOTS="${KEEP_SNAPSHOTS:-14}"
+DATE_STAMP="$(date -u +%Y-%m-%dT%H%M%SZ)"
 FINAL_FILE="${BACKUP_DIR}/mohasba-${DATE_STAMP}.sql.gz"
 TMP_FILE=""
+ENC_TMP=""
+BACKUP_SUCCEEDED=0
 
 mkdir -p "$BACKUP_DIR"
 TMP_FILE="$(mktemp "${BACKUP_DIR}/.mohasba-${DATE_STAMP}.XXXXXX")"
 
+send_failure_alert() {
+  if [[ -n "${OPS_ALERT_NTFY_URL:-}" ]] && command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 5 -X POST \
+      -H "Title: Mohasba Backup FAILED" \
+      -H "Priority: high" \
+      -d "backup-supabase.sh failed on $(hostname) at $(date -u +%FT%TZ)" \
+      "$OPS_ALERT_NTFY_URL" >/dev/null 2>&1 || true
+  fi
+}
+
 cleanup() {
+  local exit_code=$?
   if [[ -n "$TMP_FILE" && -f "$TMP_FILE" ]]; then
     rm -f "$TMP_FILE"
+  fi
+  if [[ -n "$ENC_TMP" && -f "$ENC_TMP" ]]; then
+    rm -f "$ENC_TMP"
+  fi
+  # Never leave an unencrypted plaintext dump behind when encryption is configured and failed
+  if [[ "$BACKUP_SUCCEEDED" -ne 1 && -n "${AGE_RECIPIENT:-}" && -f "$FINAL_FILE" ]]; then
+    rm -f "$FINAL_FILE"
+  fi
+  if [[ "$exit_code" -ne 0 && "$BACKUP_SUCCEEDED" -ne 1 ]]; then
+    send_failure_alert
   fi
 }
 trap cleanup EXIT
 
 echo "[$(date -u +%FT%TZ)] Starting verified pg_dump backup (schema=public)..."
-# Make plain-text dump idempotent & error-free on Supabase Cloud `psql -v ON_ERROR_STOP=1`:
-#   1. Rewrite `CREATE SCHEMA public;` -> `CREATE SCHEMA IF NOT EXISTS public;` (public already exists on Supabase).
-#   2. Strip Supabase-managed `public.rls_auto_enable()` function & its ACLs (bound to platform `ensure_rls` event trigger).
-#   3. Strip `ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin ...` (`postgres` role lacks `supabase_admin` membership).
-#   4. Never modify anything inside `COPY ... FROM stdin;` ... `\.` data blocks.
-pg_dump --schema=public --no-owner --format=plain "$SUPABASE_DB_BACKUP_URL" \
+# Make plain-text dump idempotent & clean-restorable on Supabase Cloud `psql -v ON_ERROR_STOP=1`:
+#   1. Pass --clean --if-exists so in-place restores cleanly replace existing public objects.
+#   2. Rewrite `CREATE SCHEMA public;` -> `CREATE SCHEMA IF NOT EXISTS public;`.
+#   3. Strip Supabase-managed `public.rls_auto_enable()` function & its ACLs.
+#   4. Strip `ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin ...`.
+#   5. Never modify anything inside `COPY ... FROM stdin;` ... `\.` data blocks.
+pg_dump --schema=public --clean --if-exists --no-owner --format=plain "$SUPABASE_DB_BACKUP_URL" \
   | awk '
       /^COPY .* FROM stdin;$/ { in_copy = 1; print; next }
       in_copy && /^\\\.$/ { in_copy = 0; print; next }
@@ -76,6 +107,14 @@ pg_dump --schema=public --no-owner --format=plain "$SUPABASE_DB_BACKUP_URL" \
         if ($0 ~ /^(\$\$|\$[A-Za-z0-9_]*\$);$/) {
           skip_rls_fn = 0
         }
+        next
+      }
+
+      /^DROP SCHEMA IF EXISTS public;$/ {
+        next
+      }
+
+      /^DROP FUNCTION IF EXISTS public\.rls_auto_enable\(\);$/ {
         next
       }
 
@@ -114,6 +153,10 @@ if [[ "$FILE_BYTES" -lt 128 ]]; then
 fi
 
 gzip -t "$TMP_FILE"
+if ! gzip -dc "$TMP_FILE" | awk '/^COPY public\.users / { found=1 } END { exit !found }'; then
+  echo "ERROR: Backup sanity check failed (missing COPY public.users) — aborting." >&2
+  exit 1
+fi
 mv -f "$TMP_FILE" "$FINAL_FILE"
 TMP_FILE=""
 echo "[$(date -u +%FT%TZ)] Verified snapshot saved: $FINAL_FILE (${FILE_BYTES} bytes)"
@@ -125,7 +168,10 @@ if [[ -n "${AGE_RECIPIENT:-}" ]]; then
     exit 1
   fi
   ENC_FILE="${FINAL_FILE}.age"
-  age -r "$AGE_RECIPIENT" -o "$ENC_FILE" "$FINAL_FILE"
+  ENC_TMP="$(mktemp "${BACKUP_DIR}/.mohasba-${DATE_STAMP}.age.XXXXXX")"
+  age -r "$AGE_RECIPIENT" -o "$ENC_TMP" "$FINAL_FILE"
+  mv -f "$ENC_TMP" "$ENC_FILE"
+  ENC_TMP=""
   rm -f "$FINAL_FILE"
   UPLOAD_TARGET="$ENC_FILE"
   echo "[$(date -u +%FT%TZ)] Encrypted snapshot with age (plaintext removed): $ENC_FILE"
@@ -158,4 +204,5 @@ if [[ "${#SNAPSHOTS[@]}" -gt "$KEEP_SNAPSHOTS" ]]; then
   done
 fi
 
+BACKUP_SUCCEEDED=1
 echo "[$(date -u +%FT%TZ)] Backup completed cleanly."

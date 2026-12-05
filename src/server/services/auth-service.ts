@@ -17,9 +17,15 @@ import {
   recordRateLimitFailure,
   type AuthenticatedUser,
 } from '../access/guard';
-import { hashPassword, verifyPassword } from '../access/password';
+import {
+  hashPassword,
+  needsPasswordRehash,
+  verifyPassword,
+} from '../access/password';
 import { isGoogleOAuthConfigured, type RuntimeConfig } from '../config';
 import { writeAuditLog } from '../observability/logger';
+import { toHex } from '../security/encoding';
+import { writeUserNotification } from './notifications-service';
 import { buildPushEndpointCandidates } from './web-push-service';
 
 export const GOOGLE_ONLY_HASH = '!GOOGLE_ONLY!';
@@ -66,14 +72,6 @@ export interface PublicAuthConfig {
 
 const encoder = new TextEncoder();
 
-function toHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += (bytes[i] ?? 0).toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
 export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value));
   return toHex(new Uint8Array(digest));
@@ -112,7 +110,9 @@ export function buildAuthUserFromRow(
     is_owner: Boolean(
       config.ownerUsername && username.toLowerCase() === config.ownerUsername,
     ),
-    has_password: passwordHash.startsWith('pbkdf2_sha256$'),
+    has_password:
+      passwordHash.startsWith('pbkdf2_sha256$') ||
+      passwordHash.startsWith('scrypt$'),
     google_linked: Boolean(googleSub),
     google_email: googleEmail,
   };
@@ -139,17 +139,15 @@ export async function writeSecurityNotification(
     ctaHref?: string | null;
   },
 ): Promise<void> {
-  try {
-    await supabase.from('user_notifications').insert({
-      user_id: params.userId,
-      kind: 'security',
-      title: params.title,
-      body: params.body,
-      cta_href: params.ctaHref ?? '/?view=settings&section=account',
-    });
-  } catch {
-    // Best-effort security notification; never block auth mutation
-  }
+  await writeUserNotification({
+    supabase,
+    userId: params.userId,
+    kind: 'security',
+    title: params.title,
+    body: params.body,
+    ctaHref: params.ctaHref ?? '/?view=settings&section=account',
+    bestEffort: true,
+  });
 }
 
 export async function loadAuthSystemPolicy(
@@ -201,7 +199,7 @@ export async function getAuthConfig(params: {
 }
 
 type InviteResolution =
-  | { ok: true; inviteCodeId: string | null }
+  | { ok: true; inviteCodeId: string | null; usedEnvInviteFallback?: boolean }
   | {
       ok: false;
       status: number;
@@ -267,7 +265,7 @@ async function resolveInviteCodeForRegistration(params: {
       };
     }
 
-    return { ok: true, inviteCodeId: null };
+    return { ok: true, inviteCodeId: null, usedEnvInviteFallback: true };
   }
 
   if (!trimmed) {
@@ -386,18 +384,58 @@ async function createAccountWithPolicy(params: {
   } = params;
 
   const ipBucket = ipHash ? `register:ip:${ipHash}` : null;
-  const rateState = await checkRateLimitBucket(supabase, ipBucket);
-  if (rateState.locked) {
+  const signupVelocityIpBucket = ipHash ? `signup:ip:${ipHash}` : null;
+  const signupGlobalOpenBucket = 'signup:global:open';
+
+  const [rateState, velocityIpState] = await Promise.all([
+    checkRateLimitBucket(supabase, ipBucket),
+    checkRateLimitBucket(supabase, signupVelocityIpBucket),
+  ]);
+  if (rateState.locked || velocityIpState.locked) {
+    const retryAfterSec = Math.max(
+      rateState.retryAfterSec,
+      velocityIpState.retryAfterSec,
+      1,
+    );
     return {
       ok: false,
       status: 429,
       code: 'RATE_LIMITED',
       message: 'Too many registration attempts. Try again shortly.',
-      headers: { 'Retry-After': String(rateState.retryAfterSec) },
+      headers: { 'Retry-After': String(retryAfterSec) },
+    };
+  }
+
+  // Reserve configured OWNER_USERNAME from public self-registration (SEC-P2-03)
+  if (
+    config.ownerUsername &&
+    username.toLowerCase() === config.ownerUsername.toLowerCase()
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'USERNAME_RESERVED',
+      message: 'This username is reserved by server configuration.',
     };
   }
 
   const policy = await loadAuthSystemPolicy(supabase);
+
+  if (policy.registration_mode === 'open') {
+    const globalOpenState = await checkRateLimitBucket(
+      supabase,
+      signupGlobalOpenBucket,
+    );
+    if (globalOpenState.locked) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: 'Registration is temporarily busy. Please try again shortly.',
+        headers: { 'Retry-After': String(globalOpenState.retryAfterSec) },
+      };
+    }
+  }
 
   if (policy.registration_mode === 'closed') {
     return {
@@ -461,7 +499,46 @@ async function createAccountWithPolicy(params: {
     };
   }
 
-  // Hash password ONLY after rate-limit, policy, and invite checks pass to prevent PBKDF2 CPU DoS
+  // Atomically reserve signup velocity slots BEFORE 600k PBKDF2 so parallel signup
+  // bursts cannot bypass velocity caps during the hashing window.
+  const [velIpRes, velGlobalRes] = await Promise.all([
+    recordRateLimitFailure(
+      supabase,
+      signupVelocityIpBucket,
+      RATE_LIMIT_POLICIES.signupVelocityIp,
+    ),
+    policy.registration_mode === 'open'
+      ? recordRateLimitFailure(
+          supabase,
+          signupGlobalOpenBucket,
+          RATE_LIMIT_POLICIES.signupVelocityGlobalOpen,
+        )
+      : Promise.resolve({ nowLocked: false, attempts: 0, retryAfterSec: 0 }),
+  ]);
+
+  const ipVelocityExceeded =
+    velIpRes.attempts > RATE_LIMIT_POLICIES.signupVelocityIp.maxAttempts;
+  const globalVelocityExceeded =
+    policy.registration_mode === 'open' &&
+    velGlobalRes.attempts >
+      RATE_LIMIT_POLICIES.signupVelocityGlobalOpen.maxAttempts;
+
+  if (ipVelocityExceeded || globalVelocityExceeded) {
+    const retryAfterSec = Math.max(
+      velIpRes.retryAfterSec,
+      velGlobalRes.retryAfterSec,
+      1,
+    );
+    return {
+      ok: false,
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many registration attempts. Try again shortly.',
+      headers: { 'Retry-After': String(retryAfterSec) },
+    };
+  }
+
+  // Hash password ONLY after rate-limit, policy, velocity, and invite checks pass to prevent PBKDF2 CPU DoS
   const passwordHash = await resolvePasswordHash();
 
   const { data, error } = await supabase.rpc(
@@ -475,6 +552,9 @@ async function createAccountWithPolicy(params: {
       p_invite_code_id: inviteRes.inviteCodeId,
       p_enforce_max_users: true,
       p_initial_changelog_version: APP_VERSION,
+      p_auth_method: authMethod,
+      p_enforce_registration_policy: true,
+      p_used_env_invite_fallback: Boolean(inviteRes.usedEnvInviteFallback),
     },
   );
 
@@ -494,6 +574,24 @@ async function createAccountWithPolicy(params: {
       }
     | null
     | undefined;
+
+  if (result?.outcome === 'registration_closed') {
+    return {
+      ok: false,
+      status: 403,
+      code: 'REGISTRATION_DISABLED',
+      message: 'Account registration is currently disabled.',
+    };
+  }
+
+  if (result?.outcome === 'auth_method_not_allowed') {
+    return {
+      ok: false,
+      status: 403,
+      code: 'AUTH_METHOD_NOT_ALLOWED',
+      message: 'This registration method is not allowed by server policy.',
+    };
+  }
 
   if (result?.outcome === 'user_limit_reached') {
     return {
@@ -678,20 +776,20 @@ export async function loginUser(params: {
   const rateSalt = config.sessionSecret ?? config.cronSecret;
   const userHash = await hashRateLimitInput(username, rateSalt);
   const ipBucket = ipHash ? `login:ip:${ipHash}` : null;
-  const ipUserBucket = ipHash ? `login:ip_user:${ipHash}:${userHash}` : null;
   const userBucket = `login:user:${userHash}`;
+  const ipUserBucket = ipHash ? `login:ip_user:${ipHash}:${userHash}` : null;
 
-  const [ipUserRate, ipRate, userRate] = await Promise.all([
+  const [ipUserRate, userRate, ipRate] = await Promise.all([
     checkRateLimitBucket(supabase, ipUserBucket),
-    checkRateLimitBucket(supabase, ipBucket),
     checkRateLimitBucket(supabase, userBucket),
+    checkRateLimitBucket(supabase, ipBucket),
   ]);
 
-  if (ipUserRate.locked || ipRate.locked || userRate.locked) {
+  if (ipUserRate.locked || userRate.locked || ipRate.locked) {
     const retryAfterSec = Math.max(
       ipUserRate.retryAfterSec,
-      ipRate.retryAfterSec,
       userRate.retryAfterSec,
+      ipRate.retryAfterSec,
       1,
     );
     return {
@@ -720,25 +818,25 @@ export async function loginUser(params: {
   const passwordValid = await verifyPassword(password, storedHash);
 
   if (!userRow || userRow.is_active !== true || !passwordValid) {
-    const [ipUserFail, ipFail, userFail] = await Promise.all([
+    const [ipUserFail, userFail, ipFail] = await Promise.all([
       recordRateLimitFailure(
         supabase,
         ipUserBucket,
         RATE_LIMIT_POLICIES.loginIpUser,
       ),
-      recordRateLimitFailure(supabase, ipBucket, RATE_LIMIT_POLICIES.loginIp),
       recordRateLimitFailure(
         supabase,
         userBucket,
         RATE_LIMIT_POLICIES.loginUser,
       ),
+      recordRateLimitFailure(supabase, ipBucket, RATE_LIMIT_POLICIES.loginIp),
     ]);
 
-    if (ipUserFail.nowLocked || ipFail.nowLocked || userFail.nowLocked) {
+    if (ipUserFail.nowLocked || userFail.nowLocked || ipFail.nowLocked) {
       const retryAfterSec = Math.max(
         ipUserFail.retryAfterSec,
-        ipFail.retryAfterSec,
         userFail.retryAfterSec,
+        ipFail.retryAfterSec,
         1,
       );
       await writeAuditLog(supabase, {
@@ -752,8 +850,8 @@ export async function loginUser(params: {
           ip_hash_prefix: ipHash ? ipHash.slice(0, 12) : null,
           attempts: Math.max(
             ipUserFail.attempts,
-            ipFail.attempts,
             userFail.attempts,
+            ipFail.attempts,
           ),
         },
       });
@@ -774,11 +872,20 @@ export async function loginUser(params: {
     };
   }
 
-  // Clear per-(ip, user) and per-user buckets on success; never clear the shared per-IP bucket
   await Promise.all([
     clearRateLimitBucket(supabase, ipUserBucket),
     clearRateLimitBucket(supabase, userBucket),
   ]);
+
+  const nowIso = new Date().toISOString();
+  const loginUpdates: Record<string, unknown> = { last_seen_at: nowIso };
+  if (needsPasswordRehash(storedHash)) {
+    try {
+      loginUpdates.password_hash = await hashPassword(password);
+    } catch {
+      // non-fatal
+    }
+  }
 
   const authedUser = buildAuthUserFromRow(userRow, config);
   const sessionVersion = Number(userRow.session_version ?? 1);
@@ -787,11 +894,10 @@ export async function loginUser(params: {
     sessionVersion,
   });
 
-  // Best-effort last_seen_at stamp
   try {
     await supabase
       .from('users')
-      .update({ last_seen_at: new Date().toISOString() })
+      .update(loginUpdates)
       .eq('id', authedUser.id);
   } catch {
     // ignore best-effort activity update errors
@@ -984,6 +1090,12 @@ export async function changeUserPassword(params: {
     currentPushEndpoint,
   });
 
+  await supabase
+    .from('password_reset_tokens')
+    .delete()
+    .eq('user_id', user.id)
+    .is('used_at', null);
+
   await clearRateLimitBucket(supabase, pwBucket);
 
   const token = await createSessionToken(config, {
@@ -1064,6 +1176,12 @@ export async function signOutAllOtherSessions(params: {
     newSessionVersion: rotatedVersion,
     currentPushEndpoint,
   });
+
+  await supabase
+    .from('password_reset_tokens')
+    .delete()
+    .eq('user_id', user.id)
+    .is('used_at', null);
 
   const token = await createSessionToken(config, {
     id: user.id,
@@ -1168,17 +1286,19 @@ export async function resetPasswordWithToken(params: {
   const rateSalt = config.sessionSecret ?? config.cronSecret;
   const userHash = await hashRateLimitInput(username, rateSalt);
   const ipBucket = ipHash ? `reset:ip:${ipHash}` : null;
-  const userBucket = `reset:user:${userHash}`;
+  const ipUserBucket = ipHash
+    ? `reset:ip_user:${ipHash}:${userHash}`
+    : `reset:user:${userHash}`;
 
-  const [ipRate, userRate] = await Promise.all([
+  const [ipRate, ipUserRate] = await Promise.all([
     checkRateLimitBucket(supabase, ipBucket),
-    checkRateLimitBucket(supabase, userBucket),
+    checkRateLimitBucket(supabase, ipUserBucket),
   ]);
 
-  if (ipRate.locked || userRate.locked) {
+  if (ipRate.locked || ipUserRate.locked) {
     const retryAfterSec = Math.max(
       ipRate.retryAfterSec,
-      userRate.retryAfterSec,
+      ipUserRate.retryAfterSec,
       1,
     );
     return {
@@ -1191,18 +1311,18 @@ export async function resetPasswordWithToken(params: {
   }
 
   const recordResetFailures = async (): Promise<AuthServiceResult> => {
-    const [ipFail, userFail] = await Promise.all([
+    const [ipFail, ipUserFail] = await Promise.all([
       recordRateLimitFailure(supabase, ipBucket, RATE_LIMIT_POLICIES.resetIp),
       recordRateLimitFailure(
         supabase,
-        userBucket,
-        RATE_LIMIT_POLICIES.resetUser,
+        ipUserBucket,
+        RATE_LIMIT_POLICIES.resetIpUser,
       ),
     ]);
-    if (ipFail.nowLocked || userFail.nowLocked) {
+    if (ipFail.nowLocked || ipUserFail.nowLocked) {
       const retryAfterSec = Math.max(
         ipFail.retryAfterSec,
-        userFail.retryAfterSec,
+        ipUserFail.retryAfterSec,
         1,
       );
       return {
@@ -1240,6 +1360,29 @@ export async function resetPasswordWithToken(params: {
   const tokenHash = await sha256Hex(token.trim());
   const nowIso = new Date().toISOString();
 
+  // Verify token exists & is unused/unexpired BEFORE running 600k PBKDF2 so bogus
+  // tokens cannot cause CPU amplification or username-enumeration timing oracles.
+  const { data: candidateToken, error: precheckErr } = await supabase
+    .from('password_reset_tokens')
+    .select('id')
+    .eq('token_hash', tokenHash)
+    .eq('user_id', userRow.id)
+    .is('used_at', null)
+    .gt('expires_at', nowIso)
+    .maybeSingle();
+
+  if (precheckErr) {
+    throw new Error(`Failed checking reset token: ${precheckErr.message}`);
+  }
+
+  if (!candidateToken) {
+    return recordResetFailures();
+  }
+
+  // Pre-hash password BEFORE claiming the single-use token so hashing errors
+  // cannot burn the user's reset link prematurely (DB-12).
+  const newHash = await hashPassword(newPassword);
+
   // Atomically claim unused, unexpired reset token bound to this exact user
   const { data: claimedToken, error: claimErr } = await supabase
     .from('password_reset_tokens')
@@ -1259,7 +1402,6 @@ export async function resetPasswordWithToken(params: {
     return recordResetFailures();
   }
 
-  const newHash = await hashPassword(newPassword);
   let currentVersion = Number(userRow.session_version ?? 1);
   let updatedRow: {
     id: unknown;
@@ -1325,7 +1467,7 @@ export async function resetPasswordWithToken(params: {
     .eq('user_id', userRow.id)
     .lt('session_version', rotatedVersion);
 
-  await clearRateLimitBucket(supabase, userBucket);
+  await clearRateLimitBucket(supabase, ipUserBucket);
 
   const sessionToken = await createSessionToken(config, {
     id: String(userRow.id),
@@ -1359,9 +1501,21 @@ export async function unlinkGoogleAccount(params: {
   supabase: SupabaseClient;
   config: RuntimeConfig;
   user: AuthenticatedUser;
+  currentPassword?: string;
   requestId: string;
 }): Promise<AuthProfileResult> {
-  const { supabase, config, user, requestId } = params;
+  const { supabase, config, user, currentPassword, requestId } = params;
+
+  const pwBucket = `pwchange:user:${user.id}`;
+  const rateState = await checkRateLimitBucket(supabase, pwBucket);
+  if (rateState.locked) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many authentication attempts. Try again shortly.',
+    };
+  }
 
   const { data: userRow, error: fetchErr } = await supabase
     .from('users')
@@ -1384,9 +1538,9 @@ export async function unlinkGoogleAccount(params: {
     };
   }
 
-  const hasPassword = String(userRow.password_hash ?? '').startsWith(
-    'pbkdf2_sha256$',
-  );
+  const storedHash = String(userRow.password_hash ?? '');
+  const hasPassword =
+    storedHash.startsWith('pbkdf2_sha256$') || storedHash.startsWith('scrypt$');
   if (!hasPassword) {
     return {
       ok: false,
@@ -1396,6 +1550,32 @@ export async function unlinkGoogleAccount(params: {
         'You must set a password before unlinking your Google account.',
     };
   }
+
+  if (!currentPassword) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'CURRENT_PASSWORD_REQUIRED',
+      message: 'Current password is required to unlink Google.',
+    };
+  }
+
+  const valid = await verifyPassword(currentPassword, storedHash);
+  if (!valid) {
+    await recordRateLimitFailure(
+      supabase,
+      pwBucket,
+      RATE_LIMIT_POLICIES.pwChangeUser,
+    );
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_CURRENT_PASSWORD',
+      message: 'Current password is incorrect.',
+    };
+  }
+
+  await clearRateLimitBucket(supabase, pwBucket);
 
   const { data: updated, error: updateErr } = await supabase
     .from('users')

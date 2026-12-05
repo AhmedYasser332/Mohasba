@@ -1,5 +1,6 @@
 'use client';
 
+import '../../app/ux-tutorial.css';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMohasba } from '../store/mohasba-provider';
@@ -303,6 +304,24 @@ export function OnboardingTutorial({
 
   const effectiveOpen =
     isOpen && isWorkspaceReady && openedForUserId === currentUserId;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent('mohasba:tutorial-open-change', {
+        detail: { open: effectiveOpen },
+      }),
+    );
+    return () => {
+      if (effectiveOpen) {
+        window.dispatchEvent(
+          new CustomEvent('mohasba:tutorial-open-change', {
+            detail: { open: false },
+          }),
+        );
+      }
+    };
+  }, [effectiveOpen]);
 
   const openTour = useCallback(() => {
     previousFocusRef.current =

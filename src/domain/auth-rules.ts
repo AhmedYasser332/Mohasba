@@ -40,11 +40,30 @@ export const UsernameSchema = z
  */
 export const LoginPasswordSchema = z.string().min(1).max(128);
 
+const COMMON_WEAK_PASSWORDS = new Set([
+  '12345678',
+  '123456789',
+  '1234567890',
+  'password',
+  'password1',
+  'password123',
+  'qwerty123',
+  '11111111',
+  '00000000',
+  'abcdefgh',
+]);
+
 /**
  * New password schema for registration, password changes, and operator CLI.
  * Never trimmed so spaces are preserved intentionally.
  */
-export const NewPasswordSchema = z.string().min(6).max(128);
+export const NewPasswordSchema = z
+  .string()
+  .min(8, 'Password must be at least 8 characters')
+  .max(128)
+  .refine((val) => !COMMON_WEAK_PASSWORDS.has(val.toLowerCase()), {
+    message: 'Password is too common; please choose a stronger password',
+  });
 
 export const AuthUserSchema = z.object({
   id: z.string().uuid(),

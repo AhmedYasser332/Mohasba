@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AR_STRINGS, DisplayNameSchema, NewPasswordSchema } from '@/domain';
 import { useMohasba } from '../../store/mohasba-provider';
+import { downloadJsonBlob } from '../../utils/download';
 import {
   IconCheck,
   IconDownload,
@@ -89,15 +90,7 @@ function readGoogleCallbackBanner(): {
 }
 
 function triggerJsonDownload(filename: string, data: unknown): void {
-  const blob = new Blob([JSON.stringify(data, null, 2)], {
-    type: 'application/json',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadJsonBlob(data, filename);
 }
 
 export function AccountSecuritySection({
@@ -282,20 +275,35 @@ export function AccountSecuritySection({
     }
   };
 
+  const [unlinkPassword, setUnlinkPassword] = useState('');
+
   const handleConfirmUnlinkGoogle = async () => {
     if (!isOnline || googleBusy || !hasPassword) return;
+    if (!unlinkPassword) {
+      setGoogleFeedback({
+        text: 'أدخل كلمة المرور الحالية لتأكيد فك ربط Google.',
+        isError: true,
+      });
+      return;
+    }
     setGoogleBusy(true);
     setGoogleFeedback(null);
     try {
-      const res = await unlinkGoogle();
+      const res = await unlinkGoogle(unlinkPassword);
       if (res.ok) {
         setConfirmUnlinkGoogle(false);
+        setUnlinkPassword('');
         const msg = 'تم فك ربط حساب Google عن حسابك بنجاح.';
         setGoogleFeedback({ text: msg, isError: false });
         onStatusMessage?.(msg);
       } else if (res.errorCode === 'PASSWORD_REQUIRED_BEFORE_UNLINK') {
         setGoogleFeedback({
           text: 'ضع كلمة مرور لحسابك أولاً قبل فك ربط Google.',
+          isError: true,
+        });
+      } else if (res.errorCode === 'INVALID_CURRENT_PASSWORD') {
+        setGoogleFeedback({
+          text: 'كلمة المرور الحالية غير صحيحة.',
           isError: true,
         });
       } else {
@@ -596,16 +604,26 @@ export function AccountSecuritySection({
               )}
 
               {confirmUnlinkGoogle && hasPassword && (
-                <div className="confirm-banner" role="alert">
+                <div className="confirm-banner flex flex-col gap-2" role="alert">
                   <span>
-                    هل تريد فك ربط حساب Google؟ ستتمكن بعده من الدخول باسم المستخدم وكلمة المرور فقط.
+                    هل تريد فك ربط حساب Google؟ أدخل كلمة مرورك الحالية للتأكيد.
                   </span>
+                  <input
+                    type="password"
+                    className="field-input max-w-xs"
+                    dir="ltr"
+                    autoComplete="current-password"
+                    placeholder="كلمة المرور الحالية"
+                    value={unlinkPassword}
+                    disabled={googleBusy}
+                    onChange={(e) => setUnlinkPassword(e.target.value)}
+                  />
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       className="btn btn-danger"
                       data-testid="google-unlink-confirm-btn"
-                      disabled={!isOnline || googleBusy}
+                      disabled={!isOnline || googleBusy || !unlinkPassword}
                       onClick={() => {
                         void handleConfirmUnlinkGoogle();
                       }}
@@ -616,7 +634,10 @@ export function AccountSecuritySection({
                       type="button"
                       className="btn"
                       disabled={googleBusy}
-                      onClick={() => setConfirmUnlinkGoogle(false)}
+                      onClick={() => {
+                        setConfirmUnlinkGoogle(false);
+                        setUnlinkPassword('');
+                      }}
                     >
                       إلغاء
                     </button>

@@ -5,7 +5,9 @@ import { APP_VERSION } from '@/domain/changelog';
 import type { AuthenticatedUser } from '@/server/access/guard';
 import * as passwordMod from '@/server/access/password';
 import { BOOTSTRAP_LOCKED_HASH, hashPassword } from '@/server/access/password';
+import * as configMod from '@/server/config';
 import type { RuntimeConfig } from '@/server/config';
+import * as supabaseDb from '@/server/db/supabase';
 import {
   GOOGLE_ONLY_HASH,
   changeUserPassword,
@@ -174,7 +176,7 @@ function createAuthMockSupabase(options: MockDbOptions = {}) {
         }
       }
 
-      if (table === 'password_reset_tokens' && op === 'update') {
+      if (table === 'password_reset_tokens' && (op === 'select' || op === 'update')) {
         const match = resetTokens.find((t) => {
           if (String(t.token_hash) !== String(filters.token_hash)) return false;
           if (String(t.user_id) !== String(filters.user_id)) return false;
@@ -193,7 +195,9 @@ function createAuthMockSupabase(options: MockDbOptions = {}) {
         if (!match) {
           return { data: null, error: null };
         }
-        Object.assign(match, payload as Record<string, unknown>);
+        if (op === 'update') {
+          Object.assign(match, payload as Record<string, unknown>);
+        }
         return { data: { id: match.id }, error: null };
       }
 
@@ -334,11 +338,44 @@ function createAuthMockSupabase(options: MockDbOptions = {}) {
 }
 
 describe('v2.1 Health & Auth Config', () => {
-  it('GET /api/health returns { ok: true, app_version }', async () => {
-    const res = await healthGet(new Request('http://127.0.0.1:3000/api/health'));
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean; app_version: string };
-    expect(body).toEqual({ ok: true, app_version: APP_VERSION });
+  it('GET /api/health returns { ok: true, app_version, db: "ok" } when DB is reachable and 503 when unreachable', async () => {
+    const cfgSpy = vi.spyOn(configMod, 'loadRuntimeConfig').mockReturnValue(makeConfig());
+    const spy = vi.spyOn(supabaseDb, 'createServerSupabaseClient').mockReturnValue({
+      from: () => ({
+        select: () => ({
+          limit: async () => ({ data: [{ id: 1 }], error: null }),
+        }),
+      }),
+    } as unknown as SupabaseClient);
+    try {
+      const res = await healthGet(
+        new Request('http://127.0.0.1:3000/api/health?deep=1', {
+          headers: { authorization: `Bearer ${makeConfig().cronSecret}` },
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { ok: boolean; app_version: string; db: string };
+      expect(body).toEqual({ ok: true, app_version: APP_VERSION, db: 'ok' });
+
+      spy.mockReturnValue({
+        from: () => ({
+          select: () => ({
+            limit: async () => ({ data: null, error: { message: 'connection refused' } }),
+          }),
+        }),
+      } as unknown as SupabaseClient);
+      const downRes = await healthGet(
+        new Request('http://127.0.0.1:3000/api/health?deep=1', {
+          headers: { authorization: `Bearer ${makeConfig().cronSecret}` },
+        }),
+      );
+      expect(downRes.status).toBe(503);
+      const downBody = (await downRes.json()) as { error: { code: string } };
+      expect(downBody.error.code).toBe('DB_UNAVAILABLE');
+    } finally {
+      spy.mockRestore();
+      cfgSpy.mockRestore();
+    }
   });
 
   it('getAuthConfig returns public registration policy and google_enabled without secrets', async () => {
@@ -913,10 +950,36 @@ describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Un
       ],
     });
 
+    const missingPw = await unlinkGoogleAccount({
+      supabase: withPwMock.supabase,
+      config: makeConfig(),
+      user: makeAuthedUser({ hasPassword: true, googleLinked: true }),
+      requestId: 'req-un-missing-pw',
+    });
+    expect(missingPw.ok).toBe(false);
+    if (!missingPw.ok) {
+      expect(missingPw.status).toBe(400);
+      expect(missingPw.code).toBe('CURRENT_PASSWORD_REQUIRED');
+    }
+
+    const wrongPw = await unlinkGoogleAccount({
+      supabase: withPwMock.supabase,
+      config: makeConfig(),
+      user: makeAuthedUser({ hasPassword: true, googleLinked: true }),
+      currentPassword: 'wrongpassword',
+      requestId: 'req-un-wrong-pw',
+    });
+    expect(wrongPw.ok).toBe(false);
+    if (!wrongPw.ok) {
+      expect(wrongPw.status).toBe(401);
+      expect(wrongPw.code).toBe('INVALID_CURRENT_PASSWORD');
+    }
+
     const ok = await unlinkGoogleAccount({
       supabase: withPwMock.supabase,
       config: makeConfig(),
       user: makeAuthedUser({ hasPassword: true, googleLinked: true }),
+      currentPassword: 'validpass123',
       requestId: 'req-un-2',
     });
     expect(ok.ok).toBe(true);

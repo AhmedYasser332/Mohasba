@@ -94,12 +94,14 @@ function createMockSupabase(initialState: MockDbState) {
 
     let op: 'select' | 'insert' | 'update' | 'upsert' | 'delete' = 'select';
     let selectCols = '*';
+    let selectOpts: { count?: string; head?: boolean } | undefined;
     let payloadData: unknown = null;
     let upsertOnConflict: string | undefined;
     const filters: Array<(row: Record<string, unknown>) => boolean> = [];
     let orderCol: string | null = null;
     let orderAsc = true;
     let limitCount: number | null = null;
+    let rangeBounds: [number, number] | null = null;
     let expectSingle: 'single' | 'maybeSingle' | null = null;
 
     const applyFilters = (rows: Array<Record<string, unknown>>) =>
@@ -107,12 +109,14 @@ function createMockSupabase(initialState: MockDbState) {
 
     const execute = async (): Promise<{
       data: unknown;
+      count?: number | null;
       error: { message: string; code?: string } | null;
     }> => {
       const tableRows = getRows();
 
       if (op === 'select') {
         let matched = applyFilters(tableRows).map((r) => cloneRow(r));
+        const totalMatched = matched.length;
         if (orderCol) {
           const col = orderCol;
           matched.sort((a, b) => {
@@ -121,9 +125,15 @@ function createMockSupabase(initialState: MockDbState) {
             return orderAsc ? va.localeCompare(vb) : vb.localeCompare(va);
           });
         }
-        if (limitCount !== null) {
+        if (rangeBounds !== null) {
+          matched = matched.slice(rangeBounds[0], rangeBounds[1] + 1);
+        } else if (limitCount !== null) {
           matched = matched.slice(0, limitCount);
         }
+        if (selectOpts?.head) {
+          return { data: null, count: totalMatched, error: null };
+        }
+        const count = selectOpts?.count === 'exact' ? totalMatched : undefined;
         if (expectSingle === 'single') {
           if (matched.length !== 1) {
             return {
@@ -131,12 +141,12 @@ function createMockSupabase(initialState: MockDbState) {
               error: { message: 'Expected single row' },
             };
           }
-          return { data: matched[0], error: null };
+          return { data: matched[0], count, error: null };
         }
         if (expectSingle === 'maybeSingle') {
-          return { data: matched[0] ?? null, error: null };
+          return { data: matched[0] ?? null, count, error: null };
         }
-        return { data: matched, error: null };
+        return { data: matched, count, error: null };
       }
 
       if (op === 'insert') {
@@ -297,8 +307,9 @@ function createMockSupabase(initialState: MockDbState) {
     };
 
     const builder: Record<string, unknown> = {
-      select(cols = '*') {
+      select(cols = '*', opts?: { count?: string; head?: boolean }) {
         selectCols = cols;
+        selectOpts = opts;
         selectCalls.push({ table, columns: selectCols });
         return builder;
       },
@@ -341,8 +352,36 @@ function createMockSupabase(initialState: MockDbState) {
         filters.push((r) => set.has(r[col]));
         return builder;
       },
+      gte(col: string, val: string) {
+        const cutoff = Date.parse(val);
+        filters.push((r) => {
+          const v = r[col];
+          if (v == null) return false;
+          const ts = Date.parse(String(v));
+          return Number.isFinite(ts) && Number.isFinite(cutoff)
+            ? ts >= cutoff
+            : String(v) >= val;
+        });
+        return builder;
+      },
+      gt(col: string, val: string) {
+        const cutoff = Date.parse(val);
+        filters.push((r) => {
+          const v = r[col];
+          if (v == null) return false;
+          const ts = Date.parse(String(v));
+          return Number.isFinite(ts) && Number.isFinite(cutoff)
+            ? ts > cutoff
+            : String(v) > val;
+        });
+        return builder;
+      },
+      range(fromIdx: number, toIdx: number) {
+        rangeBounds = [fromIdx, toIdx];
+        return builder;
+      },
       or(expr: string) {
-        // Supports `expires_at.is.null,expires_at.gt.<iso>`
+        // Supports `expires_at.is.null,expires_at.gt.<iso>` and ilike search
         if (expr.includes('expires_at.is.null')) {
           const gtMatch = /expires_at\.gt\.([^,]+)/.exec(expr);
           const cutoff = gtMatch ? Date.parse(gtMatch[1]!) : Date.now();
@@ -351,6 +390,16 @@ function createMockSupabase(initialState: MockDbState) {
               r.expires_at === null ||
               r.expires_at === undefined ||
               Date.parse(String(r.expires_at)) > cutoff,
+          );
+        } else if (expr.includes('.ilike.')) {
+          const parts = expr.split(',');
+          filters.push((r) =>
+            parts.some((p) => {
+              const m = /^([^.]+)\.ilike\.%(.+)%$/.exec(p.trim());
+              if (!m) return false;
+              const val = String(r[m[1]!] ?? '').toLowerCase();
+              return val.includes(m[2]!.toLowerCase());
+            }),
           );
         }
         return builder;
@@ -895,7 +944,7 @@ describe('Task 4: Owner Panel, Privacy & Bell Notifications', () => {
       expect(state.users.find((u) => u.id === FRIEND_ID)).toBeUndefined();
     });
 
-    it('rejects reset-token for suspended users, invalidates prior unused tokens, and returns fragment reset_url', async () => {
+    it('rejects reset-token for suspended or Google-only users, invalidates prior unused tokens, and returns fragment reset_url', async () => {
       const state = makeSeedState();
       const mock = createMockSupabase(state);
       const config = makeConfig();
@@ -910,6 +959,39 @@ describe('Task 4: Owner Panel, Privacy & Bell Notifications', () => {
           requestId: 'req-reset-susp',
         }),
       ).rejects.toMatchObject({ status: 400, code: 'USER_SUSPENDED' });
+
+      // Google-only accounts cannot receive password-reset links (SEC-06)
+      await expect(
+        createOwnerPasswordResetToken({
+          supabase: mock.client,
+          config,
+          ownerUserId: OWNER_ID,
+          targetUserId: FRIEND_ID,
+          requestOrigin: 'http://localhost:3000',
+          requestId: 'req-reset-google-only',
+        }),
+      ).rejects.toMatchObject({ status: 400, code: 'GOOGLE_ONLY_ACCOUNT' });
+
+      // Once user has a password hash, owner reset link works in invite_only mode
+      state.users.find((u) => u.id === FRIEND_ID)!.password_hash =
+        'pbkdf2_sha256$600000$salt$hash';
+
+      // Blocked in open registration mode unless ALLOW_OWNER_RESET_TOKENS=true (SEC-06)
+      state.system_state[0]!.registration_mode = 'open';
+      await expect(
+        createOwnerPasswordResetToken({
+          supabase: mock.client,
+          config,
+          ownerUserId: OWNER_ID,
+          targetUserId: FRIEND_ID,
+          requestOrigin: 'http://localhost:3000',
+          requestId: 'req-reset-open-mode',
+        }),
+      ).rejects.toMatchObject({
+        status: 403,
+        code: 'OWNER_RESET_DISABLED',
+      });
+      state.system_state[0]!.registration_mode = 'invite_only';
 
       const result = await createOwnerPasswordResetToken({
         supabase: mock.client,

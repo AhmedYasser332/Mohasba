@@ -1,6 +1,7 @@
 # Private local archives & scratch exports (NEVER commit to public OSS repo)
 _archive_v1_sheets/
 docs/superpowers/
+docs/audit-v21/
 *.rar
 *.zip
 *.xlsx
@@ -10,6 +11,8 @@ backups/
 # Environment & secrets (keep only .env.example tracked)
 .env
 .env.*
+*.env
+.*.env
 !.env.example
 
 # Dependencies & Next.js / Cloudflare build artifacts

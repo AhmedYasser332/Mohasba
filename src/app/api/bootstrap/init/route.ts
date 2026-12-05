@@ -28,7 +28,7 @@ const BootstrapInitSchema = z
   .superRefine((val, ctx) => {
     if (val.mode === 'template' && !val.level) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['level'],
         message: 'level is required when mode is "template".',
       });

@@ -17,6 +17,7 @@ import {
 import { isIosNonStandalone } from '../../pwa/register-sw';
 import { useMohasba } from '../../store/mohasba-provider';
 import { detectFriendlyDeviceLabel } from '../../utils/device-label';
+import { fetchWithTimeout } from '../../utils/fetch-with-timeout';
 import { generateSecureNtfyTopicUrl } from '../../utils/presets';
 import {
   IconBell,
@@ -343,9 +344,20 @@ export function NtfySection() {
       return;
     }
 
+    if (Notification.permission === 'denied') {
+      setPushFeedback({
+        text: 'إذن الإشعارات محظور في إعدادات المتصفح لهذا الموقع — افتح إعدادات الموقع (أيقونة القفل بجانب الرابط) وفعّل الإشعارات ثم أعد المحاولة.',
+        isError: true,
+      });
+      return;
+    }
+
     setPushEnableBusy(true);
     try {
-      const permission = await Notification.requestPermission();
+      const permission =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
       if (permission !== 'granted') {
         setPushFeedback({
           text: 'تم رفض إذن الإشعارات — يمكنك تفعيله من إعدادات الموقع في المتصفح ثم إعادة المحاولة.',
@@ -354,7 +366,7 @@ export function NtfySection() {
         return;
       }
 
-      const keyRes = await fetch('/api/push/vapid-key', {
+      const keyRes = await fetchWithTimeout('/api/push/vapid-key', {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -389,11 +401,26 @@ export function NtfySection() {
         return;
       }
 
+      const expectedKeyBytes = urlBase64ToUint8Array(keyJson.public_key);
       let sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        // Detect rotated VAPID key mismatch and re-subscribe cleanly (REL-15)
+        const existingKeyBuf = sub.options?.applicationServerKey;
+        if (existingKeyBuf) {
+          const existingBytes = new Uint8Array(existingKeyBuf);
+          const sameKey =
+            existingBytes.length === expectedKeyBytes.length &&
+            existingBytes.every((b, idx) => b === expectedKeyBytes[idx]);
+          if (!sameKey) {
+            await sub.unsubscribe().catch(() => {});
+            sub = null;
+          }
+        }
+      }
       if (!sub) {
         sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(keyJson.public_key),
+          applicationServerKey: expectedKeyBytes,
         });
       }
 
@@ -410,7 +437,7 @@ export function NtfySection() {
         return;
       }
 
-      const subRes = await fetch('/api/push/subscribe', {
+      const subRes = await fetchWithTimeout('/api/push/subscribe', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {

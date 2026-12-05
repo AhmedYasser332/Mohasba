@@ -1,6 +1,5 @@
-import { requireOwner } from '@/server/access/guard';
 import { jsonOk, parseJsonBody } from '@/server/http/response';
-import { handleAuthedAppRoute } from '@/server/http/route-handler';
+import { handleOwnerAppRoute } from '@/server/http/route-handler';
 import {
   OwnerSystemSettingsPatchSchema,
   updateOwnerSystemSettings,
@@ -9,17 +8,14 @@ import {
 export const dynamic = 'force-dynamic';
 
 export async function PATCH(req: Request): Promise<Response> {
-  return handleAuthedAppRoute(
+  return handleOwnerAppRoute(
     req,
     {
       route: '/api/owner/settings',
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase, user }) => {
-      const denied = requireOwner(user, requestId);
-      if (denied) return denied;
-
+    async ({ req: request, requestId, config, supabase, user }) => {
       const body = await parseJsonBody(
         request,
         OwnerSystemSettingsPatchSchema,
@@ -31,6 +27,7 @@ export async function PATCH(req: Request): Promise<Response> {
 
       const system = await updateOwnerSystemSettings({
         supabase,
+        config,
         ownerUserId: user.id,
         patch: body.data,
         requestId,

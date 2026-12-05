@@ -76,8 +76,13 @@ export function formatInstant12hAr(
   instantMs: number,
   ianaTimezone: string,
 ): string {
-  const parts = getLocalTimeParts(instantMs, ianaTimezone);
-  return formatHourMinute12hAr(parts.hour, parts.minute);
+  if (!Number.isFinite(instantMs)) return '--:--';
+  try {
+    const parts = getLocalTimeParts(instantMs, ianaTimezone);
+    return formatHourMinute12hAr(parts.hour, parts.minute);
+  } catch {
+    return '--:--';
+  }
 }
 
 export function formatDurationAr(totalMinutes: number): string {

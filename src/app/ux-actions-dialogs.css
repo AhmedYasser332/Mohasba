@@ -280,3 +280,152 @@
     align-items: stretch;
   }
 }
+
+/* Shared Context Menu, Quick Edit Dialogs & Toggle Cards (used across NowView, WeekView, ActionsSection, CellEditorDialog, Settings) */
+.week-context-menu {
+  position: fixed;
+  z-index: 85;
+  min-width: 212px;
+  max-width: min(260px, calc(100vw - 16px));
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-overlay);
+}
+
+.week-context-menu-item {
+  width: 100%;
+  min-height: 32px;
+  padding-block: 5px;
+  padding-inline: 10px;
+  border: none;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--t-fast), color var(--t-fast);
+}
+
+.week-context-menu-item:hover,
+.week-context-menu-item:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+
+.week-context-menu-item.is-done {
+  color: var(--done-ink);
+}
+
+.week-context-menu-item.is-missed {
+  color: var(--missed-ink);
+}
+
+.week-context-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.week-context-menu-item:disabled:hover {
+  background: transparent;
+}
+
+.week-context-menu-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.week-context-menu-kbd {
+  font-family: inherit;
+  font-size: 0.7rem;
+  color: var(--ink-secondary);
+}
+
+.week-context-menu-divider {
+  height: 1px;
+  margin-block: 4px;
+  margin-inline: 4px;
+  background: var(--border-hairline);
+}
+
+.quick-edit-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 8px;
+  padding-inline: 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-control);
+  background: var(--bg-subtle);
+}
+
+.quick-edit-target-info {
+  font-size: 0.82rem;
+  color: var(--ink-primary);
+}
+
+.quick-edit-dialog-foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quick-edit-danger-group,
+.quick-edit-primary-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pref-heading {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.pref-helper {
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
+.pref-toggle-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  cursor: pointer;
+}
+
+.pref-toggle-card input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-block-start: 2px;
+  accent-color: var(--accent-live);
+  flex-shrink: 0;
+}
+
+.pref-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}

@@ -2,10 +2,14 @@ import { z } from 'zod';
 import { NewPasswordSchema, normalizeUsername } from '@/domain/auth-rules';
 import {
   buildSessionSetCookieHeader,
-  hashClientIp,
-  resolveClientIpForRateLimit,
+  resolveHashedClientIp,
 } from '@/server/access/guard';
-import { jsonError, jsonOk, parseJsonBody } from '@/server/http/response';
+import {
+  MAX_AUTH_BODY_BYTES,
+  jsonError,
+  jsonOk,
+  parseJsonBody,
+} from '@/server/http/response';
 import { handleAppRoute } from '@/server/http/route-handler';
 import { resetPasswordWithToken } from '@/server/services/auth-service';
 
@@ -31,15 +35,13 @@ export async function POST(req: Request): Promise<Response> {
         request,
         ResetPasswordBodySchema,
         requestId,
+        { maxBytes: MAX_AUTH_BODY_BYTES },
       );
       if (!body.ok) {
         return body.response;
       }
 
-      const ip = resolveClientIpForRateLimit(request, config.isProduction);
-      const ipHash = ip
-        ? await hashClientIp(ip, config.sessionSecret ?? config.cronSecret)
-        : null;
+      const ipHash = await resolveHashedClientIp(request, config);
 
       const result = await resetPasswordWithToken({
         supabase,

@@ -209,9 +209,11 @@ describe('Auth domain rules', () => {
     expect(LoginPasswordSchema.parse(' a ')).toBe(' a ');
     expect(LoginPasswordSchema.safeParse('').success).toBe(false);
 
-    expect(NewPasswordSchema.parse('  1234  ')).toBe('  1234  ');
-    expect(NewPasswordSchema.parse('abcdef')).toBe('abcdef');
-    expect(NewPasswordSchema.safeParse('12345').success).toBe(false);
+    expect(NewPasswordSchema.parse('  123456  ')).toBe('  123456  ');
+    expect(NewPasswordSchema.parse('abcdefgh9')).toBe('abcdefgh9');
+    expect(NewPasswordSchema.safeParse('1234567').success).toBe(false);
+    expect(NewPasswordSchema.safeParse('12345678').success).toBe(false);
+    expect(NewPasswordSchema.safeParse('password123').success).toBe(false);
     expect(NewPasswordSchema.safeParse('a'.repeat(129)).success).toBe(false);
 
     expect(

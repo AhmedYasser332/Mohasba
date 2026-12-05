@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { buildSessionSetCookieHeader } from '@/server/access/guard';
-import { jsonError, jsonOk } from '@/server/http/response';
+import {
+  MAX_AUTH_BODY_BYTES,
+  jsonError,
+  jsonOk,
+  readBodyTextWithLimit,
+} from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { signOutAllOtherSessions } from '@/server/services/auth-service';
 
@@ -20,7 +25,16 @@ export async function POST(req: Request): Promise<Response> {
     },
     async ({ req: request, requestId, config, supabase, user }) => {
       let currentPushEndpoint: string | null = null;
-      const rawText = (await request.text()).trim();
+      const bodyRead = await readBodyTextWithLimit(request, MAX_AUTH_BODY_BYTES);
+      if (!bodyRead.ok) {
+        return jsonError({
+          status: 413,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Request body exceeds maximum allowed size.',
+          requestId,
+        });
+      }
+      const rawText = bodyRead.text.trim();
       if (rawText.length > 0) {
         let parsedJson: unknown;
         try {

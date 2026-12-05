@@ -2,6 +2,47 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { DailyLog } from '@/domain/types';
 
 export const DAILY_LOGS_PAGE_SIZE = 1000;
+export const DEFAULT_IN_CHUNK_SIZE = 100;
+
+export function chunkArray<T>(
+  items: readonly T[],
+  chunkSize: number = DEFAULT_IN_CHUNK_SIZE,
+): T[][] {
+  const size = Math.max(1, Math.floor(chunkSize));
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
+export async function fetchAllRangePages<TRow = Record<string, unknown>>(
+  fetchPage: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
+  options?: { pageSize?: number; label?: string },
+): Promise<TRow[]> {
+  const pageSize = Math.max(1, options?.pageSize ?? 500);
+  const label = options?.label ?? 'table';
+  const all: TRow[] = [];
+  let offset = 0;
+
+  while (true) {
+    const { data, error } = await fetchPage(offset, offset + pageSize - 1);
+    if (error) {
+      throw new Error(`Failed paginated query on ${label}: ${error.message}`);
+    }
+    const page = (data ?? []) as TRow[];
+    all.push(...page);
+    if (page.length < pageSize) {
+      break;
+    }
+    offset += pageSize;
+  }
+
+  return all;
+}
 
 export function normalizeDailyLogRow(row: Record<string, unknown>): DailyLog {
   return {
@@ -53,17 +94,15 @@ export function normalizeDailyLogRow(row: Record<string, unknown>): DailyLog {
 export type DailyLogQueryFilter = (query: any) => any;
 
 /**
- * Fetches all matching `daily_logs` rows using deterministic keyset pagination
- * over `(log_date ASC, action_id ASC)` with page size `1000` to bypass PostgREST's
- * 1,000-row cap safely even under concurrent mid-read inserts.
+ * Async generator yielding `daily_logs` pages via deterministic keyset pagination
+ * over `(log_date ASC, action_id ASC)` so streaming exports run in constant server RAM.
  */
-export async function fetchAllDailyLogsKeyset(
+export async function* streamDailyLogsKeyset(
   supabase: SupabaseClient,
   userId: string,
   applyFilters?: DailyLogQueryFilter,
   pageSize: number = DAILY_LOGS_PAGE_SIZE,
-): Promise<DailyLog[]> {
-  const allRows: DailyLog[] = [];
+): AsyncGenerator<DailyLog[], void, void> {
   let lastDate: string | null = null;
   let lastActionId: string | null = null;
 
@@ -92,8 +131,8 @@ export async function fetchAllDailyLogsKeyset(
     }
 
     const page = (data ?? []) as Record<string, unknown>[];
-    for (const row of page) {
-      allRows.push(normalizeDailyLogRow(row));
+    if (page.length > 0) {
+      yield page.map((row) => normalizeDailyLogRow(row));
     }
 
     if (page.length < pageSize) {
@@ -107,6 +146,27 @@ export async function fetchAllDailyLogsKeyset(
     lastDate = String(last.log_date);
     lastActionId = String(last.action_id);
   }
+}
 
+/**
+ * Fetches all matching `daily_logs` rows using deterministic keyset pagination
+ * over `(log_date ASC, action_id ASC)` with page size `1000` to bypass PostgREST's
+ * 1,000-row cap safely even under concurrent mid-read inserts.
+ */
+export async function fetchAllDailyLogsKeyset(
+  supabase: SupabaseClient,
+  userId: string,
+  applyFilters?: DailyLogQueryFilter,
+  pageSize: number = DAILY_LOGS_PAGE_SIZE,
+): Promise<DailyLog[]> {
+  const allRows: DailyLog[] = [];
+  for await (const page of streamDailyLogsKeyset(
+    supabase,
+    userId,
+    applyFilters,
+    pageSize,
+  )) {
+    allRows.push(...page);
+  }
   return allRows;
 }

@@ -120,6 +120,77 @@ async function invokeCommitSyncBatch(params: {
   return ((rpcData ?? []) as RawRpcResult[]).map(normalizeRpcResult);
 }
 
+function isMissingRpcError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === 'PGRST202') return true;
+  const msg = (error.message ?? '').toLowerCase();
+  return msg.includes('unknown rpc') || msg.includes('could not find the function');
+}
+
+async function fetchDailyLogsByExactCells(params: {
+  supabase: SupabaseClient;
+  userId: string;
+  cells: Array<{ action_id: string; log_date: string }>;
+  errorPrefix: string;
+}): Promise<Record<string, unknown>[]> {
+  const { supabase, userId, cells, errorPrefix } = params;
+  if (cells.length === 0) return [];
+
+  if (typeof (supabase as { rpc?: unknown }).rpc === 'function') {
+    const rpcRes = await supabase.rpc('fetch_daily_logs_by_cells', {
+      p_user_id: userId,
+      p_cells: cells,
+    });
+    if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+      return rpcRes.data as Record<string, unknown>[];
+    }
+    if (rpcRes.error && !isMissingRpcError(rpcRes.error)) {
+      throw new Error(`${errorPrefix}: ${rpcRes.error.message}`);
+    }
+  }
+
+  const actionIds = Array.from(new Set(cells.map((c) => c.action_id)));
+  const logDates = Array.from(new Set(cells.map((c) => c.log_date)));
+  const { data, error } = await supabase
+    .from('daily_logs')
+    .select('*')
+    .eq('user_id', userId)
+    .in('action_id', actionIds)
+    .in('log_date', logDates);
+
+  if (error) {
+    throw new Error(`${errorPrefix}: ${error.message}`);
+  }
+  return (data ?? []) as Record<string, unknown>[];
+}
+
+function sortCommitBatchDeterministically(
+  commitItems: SyncCommitItem[],
+  commitSlotIndices: number[],
+): { commitItems: SyncCommitItem[]; commitSlotIndices: number[] } {
+  // Stable sort by (action_id, log_date) so concurrent multi-device batches acquire row
+  // locks in deterministic order (preventing deadlocks) while preserving arrival order
+  // for multiple mutations touching the same cell.
+  const zipped = commitItems.map((item, order) => ({
+    item,
+    slotIdx: commitSlotIndices[order]!,
+    order,
+  }));
+  zipped.sort((a, b) => {
+    if (a.item.action_id !== b.item.action_id) {
+      return a.item.action_id.localeCompare(b.item.action_id);
+    }
+    if (a.item.log_date !== b.item.log_date) {
+      return a.item.log_date.localeCompare(b.item.log_date);
+    }
+    return a.order - b.order;
+  });
+  return {
+    commitItems: zipped.map((z) => z.item),
+    commitSlotIndices: zipped.map((z) => z.slotIdx),
+  };
+}
+
 function buildDuplicatePassThroughItem(
   m: SyncMutation,
   currentRow: DailyLog | undefined,
@@ -322,26 +393,25 @@ export async function processSyncBatch(params: {
   const uniqueActionIds = Array.from(
     new Set(mutations.map((m) => m.action_id)),
   );
-  const validLogDates = Array.from(
-    new Set(
-      mutations
-        .map((m) => m.log_date)
-        .filter((d) => {
-          try {
-            parseIsoDateParts(d);
-            return true;
-          } catch {
-            return false;
-          }
-        }),
-    ),
-  );
+  const validCellsByKey = new Map<string, { action_id: string; log_date: string }>();
+  for (const m of mutations) {
+    try {
+      parseIsoDateParts(m.log_date);
+      const k = makeCellKey(m.action_id, m.log_date);
+      if (!validCellsByKey.has(k)) {
+        validCellsByKey.set(k, { action_id: m.action_id, log_date: m.log_date });
+      }
+    } catch {
+      // Invalid calendar date rejected in prepareCommitBatch
+    }
+  }
+  const exactCells = Array.from(validCellsByKey.values());
   const touchedCells = new Set(
     mutations.map((m) => makeCellKey(m.action_id, m.log_date)),
   );
 
-  // 2-4 bulk reads scoped strictly by user_id
-  const [actionsRes, targetsRes, appliedRes, logsRes] = await Promise.all([
+  // 2-4 bulk reads scoped strictly by user_id (exact-cell RPC avoids Cartesian overfetch)
+  const [actionsRes, targetsRes, appliedRes, logsData] = await Promise.all([
     supabase
       .from('actions')
       .select('*')
@@ -357,14 +427,12 @@ export async function processSyncBatch(params: {
       .select('mutation_id')
       .eq('user_id', userId)
       .in('mutation_id', uniqueMutationIds),
-    validLogDates.length > 0
-      ? supabase
-          .from('daily_logs')
-          .select('*')
-          .eq('user_id', userId)
-          .in('action_id', uniqueActionIds)
-          .in('log_date', validLogDates)
-      : Promise.resolve({ data: [], error: null }),
+    fetchDailyLogsByExactCells({
+      supabase,
+      userId,
+      cells: exactCells,
+      errorPrefix: 'Sync failed reading daily_logs',
+    }),
   ]);
 
   if (actionsRes.error) {
@@ -379,9 +447,6 @@ export async function processSyncBatch(params: {
     throw new Error(
       `Sync failed reading applied_mutations: ${appliedRes.error.message}`,
     );
-  }
-  if (logsRes.error) {
-    throw new Error(`Sync failed reading daily_logs: ${logsRes.error.message}`);
   }
 
   const actionsById = new Map<string, Action>();
@@ -403,8 +468,8 @@ export async function processSyncBatch(params: {
   );
 
   const currentRows = new Map<string, DailyLog>();
-  for (const row of logsRes.data ?? []) {
-    const normalized = normalizeDailyLogRow(row as Record<string, unknown>);
+  for (const row of logsData) {
+    const normalized = normalizeDailyLogRow(row);
     const k = makeCellKey(normalized.action_id, normalized.log_date);
     if (touchedCells.has(k)) {
       currentRows.set(k, normalized);
@@ -417,7 +482,7 @@ export async function processSyncBatch(params: {
   const conflictResolutions: ConflictResolutionReason[] = [];
   const rejectedSummaries: Array<{ mutation_id: string; error: string }> = [];
 
-  const { commitItems, commitSlotIndices } = prepareCommitBatch({
+  const preparedFirstPass = prepareCommitBatch({
     slotIndices: mutations.map((_, i) => i),
     mutations,
     actionsById,
@@ -430,6 +495,10 @@ export async function processSyncBatch(params: {
     conflictResolutions,
     rejectedSummaries,
   });
+  const { commitItems, commitSlotIndices } = sortCommitBatchDeterministically(
+    preparedFirstPass.commitItems,
+    preparedFirstPass.commitSlotIndices,
+  );
 
   if (commitItems.length > 0) {
     const firstPassResults = await invokeCommitSyncBatch({
@@ -462,38 +531,31 @@ export async function processSyncBatch(params: {
 
     // Retry any race_conflict items ONCE after fresh re-read from Postgres.
     if (raceIndices.length > 0) {
-      const raceActionIds = Array.from(
-        new Set(raceIndices.map((idx) => mutations[idx]!.action_id)),
-      );
-      const raceDates = Array.from(
-        new Set(raceIndices.map((idx) => mutations[idx]!.log_date)),
-      );
-      const { data: freshLogsData, error: freshErr } = await supabase
-        .from('daily_logs')
-        .select('*')
-        .eq('user_id', userId)
-        .in('action_id', raceActionIds)
-        .in('log_date', raceDates);
-
-      if (freshErr) {
-        throw new Error(
-          `Sync retry failed re-reading daily_logs: ${freshErr.message}`,
-        );
+      const raceCellsMap = new Map<string, { action_id: string; log_date: string }>();
+      for (const idx of raceIndices) {
+        const m = mutations[idx]!;
+        const k = makeCellKey(m.action_id, m.log_date);
+        if (!raceCellsMap.has(k)) {
+          raceCellsMap.set(k, { action_id: m.action_id, log_date: m.log_date });
+        }
       }
+      const freshLogsData = await fetchDailyLogsByExactCells({
+        supabase,
+        userId,
+        cells: Array.from(raceCellsMap.values()),
+        errorPrefix: 'Sync retry failed re-reading daily_logs',
+      });
 
       const freshRows = new Map<string, DailyLog>();
-      for (const row of freshLogsData ?? []) {
-        const normalized = normalizeDailyLogRow(row as Record<string, unknown>);
+      for (const row of freshLogsData) {
+        const normalized = normalizeDailyLogRow(row);
         freshRows.set(
           makeCellKey(normalized.action_id, normalized.log_date),
           normalized,
         );
       }
 
-      const {
-        commitItems: retryItems,
-        commitSlotIndices: retrySlotIndices,
-      } = prepareCommitBatch({
+      const preparedRetry = prepareCommitBatch({
         slotIndices: raceIndices,
         mutations,
         actionsById,
@@ -506,6 +568,13 @@ export async function processSyncBatch(params: {
         conflictResolutions,
         rejectedSummaries,
       });
+      const {
+        commitItems: retryItems,
+        commitSlotIndices: retrySlotIndices,
+      } = sortCommitBatchDeterministically(
+        preparedRetry.commitItems,
+        preparedRetry.commitSlotIndices,
+      );
 
       if (retryItems.length > 0) {
         const retryResults = await invokeCommitSyncBatch({

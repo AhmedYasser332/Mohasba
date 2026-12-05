@@ -69,15 +69,20 @@ export function resolveCellDisplay(params: {
 
   const log = logsByKey.get(makeCellKey(action.id, logDate));
   const availability = resolveCellAvailability(action, log, logDate);
-  const expired = isActionCellExpired(
-    action,
-    logDate,
-    periodsById,
-    periods,
-    settings,
-    nowMs,
-    windowCache,
-  );
+  // Short-circuit window expiry calculation whenever cell is already logged or inactive/disabled (PERF-05)
+  const needsExpiryCheck =
+    availability.isActive && availability.isEnabled && !log?.status;
+  const expired = needsExpiryCheck
+    ? isActionCellExpired(
+        action,
+        logDate,
+        periodsById,
+        periods,
+        settings,
+        nowMs,
+        windowCache,
+      )
+    : false;
   const state = getEffectiveCellState(action, log, logDate, expired);
 
   let targetVersion: TargetVersion | null = null;
@@ -162,10 +167,15 @@ export function getWeekDotClass(state: EffectiveCellState): string {
 }
 
 export function formatHhmmInTz(instantMs: number, ianaTimezone: string): string {
-  const parts = getLocalTimeParts(instantMs, ianaTimezone);
-  const meridiem = parts.hour >= 12 ? 'PM' : 'AM';
-  const hour12 = parts.hour % 12 === 0 ? 12 : parts.hour % 12;
-  return `${hour12}:${String(parts.minute).padStart(2, '0')} ${meridiem}`;
+  if (!Number.isFinite(instantMs)) return '--:--';
+  try {
+    const parts = getLocalTimeParts(instantMs, ianaTimezone);
+    const meridiem = parts.hour >= 12 ? 'PM' : 'AM';
+    const hour12 = parts.hour % 12 === 0 ? 12 : parts.hour % 12;
+    return `${hour12}:${String(parts.minute).padStart(2, '0')} ${meridiem}`;
+  } catch {
+    return '--:--';
+  }
 }
 
 export function formatArabicDateFull(isoDate: string): string {

@@ -755,6 +755,10 @@ describe('Google OAuth & Logout route-level contracts', () => {
         const filters: Record<string, unknown> = {};
         let op = 'select';
         const builder = {
+          select: () => {
+            op = 'select';
+            return builder;
+          },
           insert: () => {
             op = 'insert';
             return builder;
@@ -770,6 +774,15 @@ describe('Google OAuth & Logout route-level contracts', () => {
           in: (col: string, vals: unknown[]) => {
             filters[`in:${col}`] = vals;
             return builder;
+          },
+          maybeSingle: async () => {
+            if (table === 'users' && filters.id === USER_ID) {
+              return {
+                data: { id: USER_ID, is_active: true, session_version: 1 },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
           },
           then: (resolve: (v: unknown) => void) => {
             if (table === 'push_subscriptions' && op === 'delete') {

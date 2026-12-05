@@ -35,8 +35,27 @@ describe('Slice 0 + Multi-User 0006: mohasba-test schema, tenant composite FKs &
       };
     };
 
-    it('rejects anon GET on sensitive tables (daily_logs, audit_logs, users, system_state)', async () => {
-      for (const table of ['daily_logs', 'audit_logs', 'users', 'system_state']) {
+    it('rejects anon GET on all public tables', async () => {
+      const tables = [
+        'app_settings',
+        'periods',
+        'actions',
+        'target_versions',
+        'daily_logs',
+        'applied_mutations',
+        'reminder_dispatches',
+        'audit_logs',
+        'unlock_rate_limits',
+        'users',
+        'system_state',
+        'push_subscriptions',
+        'invite_codes',
+        'password_reset_tokens',
+        'announcements',
+        'user_notifications',
+        'user_announcement_reads',
+      ];
+      for (const table of tables) {
         const res = await fetch(`${supabaseUrl}/rest/v1/${table}?select=*`, {
           method: 'GET',
           headers: anonHeaders(),
@@ -91,10 +110,19 @@ describe('Slice 0 + Multi-User 0006: mohasba-test schema, tenant composite FKs &
           },
         },
         {
-          fn: 'create_user_with_settings_atomic',
+          fn: 'create_user_with_settings_atomic_v2',
           payload: {
             p_username: 'anon_evil',
-            p_password_hash: 'pbkdf2_sha256$100000$00$00',
+            p_password_hash: 'pbkdf2_sha256$600000$00$00',
+            p_display_name: null,
+            p_google_sub: null,
+            p_google_email: null,
+            p_invite_code_id: null,
+            p_enforce_max_users: true,
+            p_initial_changelog_version: null,
+            p_auth_method: 'password',
+            p_enforce_registration_policy: true,
+            p_used_env_invite_fallback: false,
           },
         },
         {
@@ -104,6 +132,63 @@ describe('Slice 0 + Multi-User 0006: mohasba-test schema, tenant composite FKs &
             p_periods: [],
             p_actions: [],
             p_target_versions: [],
+          },
+        },
+        {
+          fn: 'delete_user_account_atomic',
+          payload: { p_user_id: dummyUserId },
+        },
+        {
+          fn: 'increment_workspace_epoch_atomic',
+          payload: { p_user_id: dummyUserId },
+        },
+        {
+          fn: 'claim_cron_lease_atomic',
+          payload: {
+            p_holder: 'anon-probe',
+            p_ttl_seconds: 90,
+          },
+        },
+        {
+          fn: 'release_cron_lease_atomic',
+          payload: { p_holder: 'anon-probe' },
+        },
+        {
+          fn: 'fetch_daily_logs_by_cells',
+          payload: {
+            p_user_id: dummyUserId,
+            p_cells: [],
+          },
+        },
+        {
+          fn: 'probe_import_ownership',
+          payload: {
+            p_user_id: dummyUserId,
+            p_period_ids: [],
+            p_action_ids: [],
+            p_tv_ids: [],
+          },
+        },
+        {
+          fn: 'run_daily_maintenance_batch',
+          payload: {
+            p_batch_limit: 100,
+          },
+        },
+        {
+          fn: 'reorder_schema_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_target: 'periods',
+            p_items: [],
+          },
+        },
+        {
+          fn: 'update_target_version_if_unreferenced_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_id: '00000000-0000-4000-8000-000000000001',
+            p_patch: {},
           },
         },
       ];

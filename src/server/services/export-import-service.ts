@@ -33,7 +33,12 @@ import {
   normalizePeriodRow,
   normalizeTargetVersionRow,
 } from '../db/normalizers';
-import { fetchAllDailyLogsKeyset, normalizeDailyLogRow } from '../db/pagination';
+import {
+  chunkArray,
+  fetchAllDailyLogsKeyset,
+  normalizeDailyLogRow,
+  streamDailyLogsKeyset,
+} from '../db/pagination';
 import { ServiceError } from '../errors';
 import { writeAuditLog } from '../observability/logger';
 import { assertValidIanaTimezone } from '../validation';
@@ -107,6 +112,120 @@ export async function buildFullExport(params: {
   };
 }
 
+/**
+ * Constant-RAM streaming JSON export (`PERF-P2-04`): loads schema metadata once,
+ * then streams `daily_logs` 1,000 rows per keyset page directly into a ReadableStream.
+ */
+export async function buildStreamingExportStream(params: {
+  supabase: SupabaseClient;
+  userId: string;
+}): Promise<{ exportedAt: string; stream: ReadableStream<Uint8Array> }> {
+  const { supabase, userId } = params;
+  const exportedAt = new Date().toISOString();
+
+  const [settings, periodsRes, actionsRes, targetsRes] = await Promise.all([
+    fetchAppSettings(supabase, userId),
+    supabase
+      .from('periods')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('actions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('target_versions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('effective_from', { ascending: true })
+      .order('id', { ascending: true }),
+  ]);
+
+  if (periodsRes.error) {
+    throw new Error(`Export failed loading periods: ${periodsRes.error.message}`);
+  }
+  if (actionsRes.error) {
+    throw new Error(`Export failed loading actions: ${actionsRes.error.message}`);
+  }
+  if (targetsRes.error) {
+    throw new Error(
+      `Export failed loading target_versions: ${targetsRes.error.message}`,
+    );
+  }
+
+  const periods = (periodsRes.data ?? []).map((r) =>
+    normalizePeriodRow(r as Record<string, unknown>),
+  );
+  const actions = (actionsRes.data ?? []).map((r) =>
+    normalizeActionRow(r as Record<string, unknown>),
+  );
+  const target_versions = (targetsRes.data ?? []).map((r) =>
+    normalizeTargetVersionRow(r as Record<string, unknown>),
+  );
+
+  const encoder = new TextEncoder();
+  const iterator = streamDailyLogsKeyset(supabase, userId);
+  let sentPrefix = false;
+  let totalLogs = 0;
+  let firstLog = true;
+
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        if (!sentPrefix) {
+          sentPrefix = true;
+          const prefix =
+            `{"schema_version":1,"exported_at":${JSON.stringify(exportedAt)}` +
+            `,"settings":${JSON.stringify(settings)}` +
+            `,"periods":${JSON.stringify(periods)}` +
+            `,"actions":${JSON.stringify(actions)}` +
+            `,"target_versions":${JSON.stringify(target_versions)}` +
+            `,"daily_logs":[`;
+          controller.enqueue(encoder.encode(prefix));
+          return;
+        }
+
+        const next = await iterator.next();
+        if (next.done) {
+          const counts = {
+            periods: periods.length,
+            actions: actions.length,
+            target_versions: target_versions.length,
+            daily_logs: totalLogs,
+          };
+          controller.enqueue(
+            encoder.encode(`],"counts":${JSON.stringify(counts)}}`),
+          );
+          controller.close();
+          return;
+        }
+
+        let chunkStr = '';
+        for (const row of next.value) {
+          chunkStr += (firstLog ? '' : ',') + JSON.stringify(row);
+          firstLog = false;
+          totalLogs += 1;
+        }
+        if (chunkStr.length > 0) {
+          controller.enqueue(encoder.encode(chunkStr));
+        }
+      } catch (err) {
+        await iterator.return?.().catch(() => {});
+        controller.error(err);
+      }
+    },
+    async cancel() {
+      await iterator.return?.().catch(() => {});
+    },
+  });
+
+  return { exportedAt, stream };
+}
+
 const ImportSettingsSchema = z
   .object({
     rollover_mode: RolloverModeSchema.optional(),
@@ -163,10 +282,11 @@ export const ImportChunkInputSchema = z.object({
   schema_version: z.literal(1),
   remap_mode: ImportRemapModeSchema.optional(),
   bump_workspace_epoch: z.boolean().optional(),
+  target_id_remap: z.record(z.string().uuid(), z.string().uuid()).optional(),
   settings: ImportSettingsSchema,
-  periods: z.array(PeriodSchema).optional(),
-  actions: z.array(ActionSchema).optional(),
-  target_versions: z.array(TargetVersionSchema).optional(),
+  periods: z.array(PeriodSchema).max(100).optional(),
+  actions: z.array(ActionSchema).max(500).optional(),
+  target_versions: z.array(TargetVersionSchema).max(1000).optional(),
   daily_logs: z.array(ImportDailyLogSchema).max(200).optional(),
 });
 
@@ -182,6 +302,7 @@ export async function processImportChunk(params: {
 }): Promise<{
   ok: true;
   remap_mode: ImportRemapMode;
+  target_id_remap: Record<string, string>;
   workspace_epoch: number;
   imported: {
     periods: number;
@@ -268,70 +389,117 @@ export async function processImportChunk(params: {
       ]),
     );
 
-    const [pProbe, aProbe, tProbe] = await Promise.all([
-      probePeriodIds.length > 0
-        ? supabase.from('periods').select('id, user_id').in('id', probePeriodIds)
-        : Promise.resolve({ data: [], error: null }),
-      probeActionIds.length > 0
-        ? supabase.from('actions').select('id, user_id').in('id', probeActionIds)
-        : Promise.resolve({ data: [], error: null }),
-      probeTvIds.length > 0
-        ? supabase
-            .from('target_versions')
+    let usedOwnershipRpc = false;
+    if (typeof (supabase as { rpc?: unknown }).rpc === 'function') {
+      const rpcProbe = await supabase.rpc('probe_import_ownership', {
+        p_user_id: userId,
+        p_period_ids: probePeriodIds,
+        p_action_ids: probeActionIds,
+        p_tv_ids: probeTvIds,
+      });
+      if (!rpcProbe.error && rpcProbe.data && typeof rpcProbe.data === 'object') {
+        const probeObj = rpcProbe.data as {
+          has_foreign_collision?: boolean;
+          foreign_period_ids?: string[];
+          foreign_action_ids?: string[];
+          foreign_tv_ids?: string[];
+          owned_period_ids?: string[];
+          owned_action_ids?: string[];
+          owned_tv_ids?: string[];
+        };
+        const hasForeign =
+          probeObj.has_foreign_collision === true ||
+          (Array.isArray(probeObj.foreign_period_ids) &&
+            probeObj.foreign_period_ids.length > 0) ||
+          (Array.isArray(probeObj.foreign_action_ids) &&
+            probeObj.foreign_action_ids.length > 0) ||
+          (Array.isArray(probeObj.foreign_tv_ids) &&
+            probeObj.foreign_tv_ids.length > 0);
+        if (hasForeign) {
+          remapMode = 'deterministic_user_scope';
+        } else {
+          const ownedP = new Set((probeObj.owned_period_ids ?? []).map(String));
+          const ownedA = new Set((probeObj.owned_action_ids ?? []).map(String));
+          const ownedT = new Set((probeObj.owned_tv_ids ?? []).map(String));
+          const hasPriorRemap =
+            rawPeriodIds.some(
+              (id) => !ownedP.has(id) && ownedP.has(scopeImportId(userId, id)),
+            ) ||
+            rawActionIds.some(
+              (id) => !ownedA.has(id) && ownedA.has(scopeImportId(userId, id)),
+            ) ||
+            rawTvIds.some(
+              (id) => !ownedT.has(id) && ownedT.has(scopeImportId(userId, id)),
+            );
+          if (hasPriorRemap) {
+            remapMode = 'deterministic_user_scope';
+          }
+        }
+        usedOwnershipRpc = true;
+      } else if (
+        rpcProbe.error &&
+        rpcProbe.error.code !== 'PGRST202' &&
+        !rpcProbe.error.message.toLowerCase().includes('unknown rpc') &&
+        !rpcProbe.error.message.toLowerCase().includes('could not find the function')
+      ) {
+        throw new Error(`Import ownership probe failed: ${rpcProbe.error.message}`);
+      }
+    }
+
+    if (!usedOwnershipRpc) {
+      const fetchOwnershipChunks = async (
+        table: 'periods' | 'actions' | 'target_versions',
+        ids: string[],
+      ): Promise<Array<{ id: string; user_id: string }>> => {
+        if (ids.length === 0) return [];
+        const chunks = chunkArray(ids, 100);
+        const rows: Array<{ id: string; user_id: string }> = [];
+        for (const idChunk of chunks) {
+          const { data, error } = await supabase
+            .from(table)
             .select('id, user_id')
-            .in('id', probeTvIds)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
-
-    if (pProbe.error) {
-      throw new Error(`Import probe failed on periods: ${pProbe.error.message}`);
-    }
-    if (aProbe.error) {
-      throw new Error(`Import probe failed on actions: ${aProbe.error.message}`);
-    }
-    if (tProbe.error) {
-      throw new Error(
-        `Import probe failed on target_versions: ${tProbe.error.message}`,
-      );
-    }
-
-    const inspectOwnership = (
-      rawIds: readonly string[],
-      rows: Array<{ id: string; user_id: string }>,
-    ): boolean => {
-      const ownerById = new Map<string, string>();
-      for (const r of rows) {
-        ownerById.set(String(r.id), String(r.user_id));
-      }
-      for (const rawId of rawIds) {
-        const rawOwner = ownerById.get(rawId);
-        if (rawOwner && rawOwner !== userId) {
-          return true;
+            .in('id', idChunk);
+          if (error) {
+            throw new Error(`Import probe failed on ${table}: ${error.message}`);
+          }
+          rows.push(...((data ?? []) as Array<{ id: string; user_id: string }>));
         }
-        // Idempotency guard: if user previously imported this foreign backup (so scopedId exists
-        // for userId while rawId does not), keep deterministic_user_scope even if foreign user reset.
-        if (!rawOwner && ownerById.get(scopeImportId(userId, rawId)) === userId) {
-          return true;
-        }
-      }
-      return false;
-    };
+        return rows;
+      };
 
-    if (
-      inspectOwnership(
-        rawPeriodIds,
-        (pProbe.data ?? []) as Array<{ id: string; user_id: string }>,
-      ) ||
-      inspectOwnership(
-        rawActionIds,
-        (aProbe.data ?? []) as Array<{ id: string; user_id: string }>,
-      ) ||
-      inspectOwnership(
-        rawTvIds,
-        (tProbe.data ?? []) as Array<{ id: string; user_id: string }>,
-      )
-    ) {
-      remapMode = 'deterministic_user_scope';
+      const [pRows, aRows, tRows] = await Promise.all([
+        fetchOwnershipChunks('periods', probePeriodIds),
+        fetchOwnershipChunks('actions', probeActionIds),
+        fetchOwnershipChunks('target_versions', probeTvIds),
+      ]);
+
+      const inspectOwnership = (
+        rawIds: readonly string[],
+        rows: Array<{ id: string; user_id: string }>,
+      ): boolean => {
+        const ownerById = new Map<string, string>();
+        for (const r of rows) {
+          ownerById.set(String(r.id), String(r.user_id));
+        }
+        for (const rawId of rawIds) {
+          const rawOwner = ownerById.get(rawId);
+          if (rawOwner && rawOwner !== userId) {
+            return true;
+          }
+          if (!rawOwner && ownerById.get(scopeImportId(userId, rawId)) === userId) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      if (
+        inspectOwnership(rawPeriodIds, pRows) ||
+        inspectOwnership(rawActionIds, aRows) ||
+        inspectOwnership(rawTvIds, tRows)
+      ) {
+        remapMode = 'deterministic_user_scope';
+      }
     }
   }
 
@@ -374,37 +542,58 @@ export async function processImportChunk(params: {
   let periodsCount = 0;
   let actionsCount = 0;
   let targetsCount = 0;
-  const targetIdRemap = new Map<string, string>();
+  const targetIdRemap = new Map<string, string>(
+    Object.entries(input.target_id_remap ?? {}),
+  );
 
   if (hasSchemaEntities) {
-    const incomingPeriodIdSet = new Set(effectivePeriods.map((p) => p.id));
+    const periodSideById = new Map<string, string>(
+      effectivePeriods.map((p) => [p.id, p.side]),
+    );
     const missingPeriodRefs = Array.from(
       new Set([
         ...effectiveActions.map((a) => a.period_id),
         ...effectiveActions.flatMap((a) => a.bound_time_period_ids ?? []),
       ]),
-    ).filter((id) => !incomingPeriodIdSet.has(id));
+    ).filter((id) => !periodSideById.has(id));
 
     if (missingPeriodRefs.length > 0) {
-      const { data: ownedPeriods, error: ownedPErr } = await supabase
-        .from('periods')
-        .select('id')
-        .eq('user_id', userId)
-        .in('id', missingPeriodRefs);
-      if (ownedPErr) {
-        throw new Error(
-          `Import failed verifying period ownership: ${ownedPErr.message}`,
-        );
+      for (const idChunk of chunkArray(missingPeriodRefs, 100)) {
+        const { data: ownedPeriods, error: ownedPErr } = await supabase
+          .from('periods')
+          .select('id, side')
+          .eq('user_id', userId)
+          .in('id', idChunk);
+        if (ownedPErr) {
+          throw new Error(
+            `Import failed verifying period ownership: ${ownedPErr.message}`,
+          );
+        }
+        for (const r of ownedPeriods ?? []) {
+          const rec = r as Record<string, unknown>;
+          periodSideById.set(String(rec.id), String(rec.side ?? 'TIME_BOUND'));
+        }
       }
-      const ownedSet = new Set(
-        (ownedPeriods ?? []).map((r) => String((r as Record<string, unknown>).id)),
-      );
       for (const pid of missingPeriodRefs) {
-        if (!ownedSet.has(pid)) {
+        if (!periodSideById.has(pid)) {
           throw new ServiceError(
             400,
             'VALIDATION_ERROR',
             `Imported action references unknown period_id ${pid}.`,
+          );
+        }
+      }
+    }
+
+    // Verify all bound_time_period_ids point strictly to TIME_BOUND periods (DB-11)
+    for (const action of effectiveActions) {
+      for (const boundId of action.bound_time_period_ids ?? []) {
+        const side = periodSideById.get(boundId);
+        if (side && side !== 'TIME_BOUND') {
+          throw new ServiceError(
+            400,
+            'VALIDATION_ERROR',
+            `Imported action ${action.id} binds non-TIME_BOUND period ${boundId}.`,
           );
         }
       }
@@ -416,19 +605,22 @@ export async function processImportChunk(params: {
     ).filter((id) => !incomingActionIdSet.has(id));
 
     if (missingActionRefs.length > 0) {
-      const { data: ownedActions, error: ownedAErr } = await supabase
-        .from('actions')
-        .select('id')
-        .eq('user_id', userId)
-        .in('id', missingActionRefs);
-      if (ownedAErr) {
-        throw new Error(
-          `Import failed verifying action ownership: ${ownedAErr.message}`,
-        );
+      const ownedSet = new Set<string>();
+      for (const idChunk of chunkArray(missingActionRefs, 100)) {
+        const { data: ownedActions, error: ownedAErr } = await supabase
+          .from('actions')
+          .select('id')
+          .eq('user_id', userId)
+          .in('id', idChunk);
+        if (ownedAErr) {
+          throw new Error(
+            `Import failed verifying action ownership: ${ownedAErr.message}`,
+          );
+        }
+        for (const r of ownedActions ?? []) {
+          ownedSet.add(String((r as Record<string, unknown>).id));
+        }
       }
-      const ownedSet = new Set(
-        (ownedActions ?? []).map((r) => String((r as Record<string, unknown>).id)),
-      );
       for (const aid of missingActionRefs) {
         if (!ownedSet.has(aid)) {
           throw new ServiceError(
@@ -445,16 +637,19 @@ export async function processImportChunk(params: {
       const tvActionIds = Array.from(
         new Set(effectiveTargets.map((tv) => tv.action_id)),
       );
-      const { data: existingTvRows, error: existingTvErr } = await supabase
-        .from('target_versions')
-        .select('*')
-        .eq('user_id', userId)
-        .in('action_id', tvActionIds);
-
-      if (existingTvErr) {
-        throw new Error(
-          `Import failed reading target_versions: ${existingTvErr.message}`,
-        );
+      const existingTvRows: Record<string, unknown>[] = [];
+      for (const idChunk of chunkArray(tvActionIds, 100)) {
+        const { data, error: existingTvErr } = await supabase
+          .from('target_versions')
+          .select('*')
+          .eq('user_id', userId)
+          .in('action_id', idChunk);
+        if (existingTvErr) {
+          throw new Error(
+            `Import failed reading target_versions: ${existingTvErr.message}`,
+          );
+        }
+        existingTvRows.push(...((data ?? []) as Record<string, unknown>[]));
       }
 
       const existingTvs = (existingTvRows ?? []).map((r) =>
@@ -569,14 +764,17 @@ export async function processImportChunk(params: {
             ]),
           );
 
-    const { data: ownedActionRows, error: actionsErr } = await supabase
-      .from('actions')
-      .select('*')
-      .eq('user_id', userId)
-      .in('id', candidateActionIds);
-
-    if (actionsErr) {
-      throw new Error(`Import failed reading actions: ${actionsErr.message}`);
+    const ownedActionRows: Record<string, unknown>[] = [];
+    for (const idChunk of chunkArray(candidateActionIds, 100)) {
+      const { data, error: actionsErr } = await supabase
+        .from('actions')
+        .select('*')
+        .eq('user_id', userId)
+        .in('id', idChunk);
+      if (actionsErr) {
+        throw new Error(`Import failed reading actions: ${actionsErr.message}`);
+      }
+      ownedActionRows.push(...((data ?? []) as Record<string, unknown>[]));
     }
 
     const actionsById = new Map<string, Action>();
@@ -624,34 +822,75 @@ export async function processImportChunk(params: {
     const resolvedActionIds = Array.from(
       new Set(resolvedLogs.map((l) => l.action_id)),
     );
+    const exactLogCellsMap = new Map<string, { action_id: string; log_date: string }>();
+    for (const l of resolvedLogs) {
+      const k = makeCellKey(l.action_id, l.log_date);
+      if (!exactLogCellsMap.has(k)) {
+        exactLogCellsMap.set(k, { action_id: l.action_id, log_date: l.log_date });
+      }
+    }
+    const exactLogCells = Array.from(exactLogCellsMap.values());
 
-    const [targetsRes, existingLogsRes] = await Promise.all([
-      supabase
-        .from('target_versions')
-        .select('*')
-        .eq('user_id', userId)
-        .in('action_id', resolvedActionIds),
-      supabase
-        .from('daily_logs')
-        .select('*')
-        .eq('user_id', userId)
-        .in('action_id', resolvedActionIds)
-        .in('log_date', logDates),
+    const [targetRows, existingLogRows] = await Promise.all([
+      (async () => {
+        const rows: Record<string, unknown>[] = [];
+        for (const idChunk of chunkArray(resolvedActionIds, 100)) {
+          const { data, error } = await supabase
+            .from('target_versions')
+            .select('*')
+            .eq('user_id', userId)
+            .in('action_id', idChunk);
+          if (error) {
+            throw new Error(
+              `Import failed reading target_versions: ${error.message}`,
+            );
+          }
+          rows.push(...((data ?? []) as Record<string, unknown>[]));
+        }
+        return rows;
+      })(),
+      (async () => {
+        if (typeof (supabase as { rpc?: unknown }).rpc === 'function') {
+          const rpcRes = await supabase.rpc('fetch_daily_logs_by_cells', {
+            p_user_id: userId,
+            p_cells: exactLogCells,
+          });
+          if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+            return rpcRes.data as Record<string, unknown>[];
+          }
+          if (
+            rpcRes.error &&
+            rpcRes.error.code !== 'PGRST202' &&
+            !rpcRes.error.message.toLowerCase().includes('unknown rpc') &&
+            !rpcRes.error.message.toLowerCase().includes('could not find the function')
+          ) {
+            throw new Error(
+              `Import failed reading daily_logs: ${rpcRes.error.message}`,
+            );
+          }
+        }
+        // Chunked fallback (<= 50 actions x 20 dates = max 1,000 cells per query)
+        const fallbackRows: Record<string, unknown>[] = [];
+        for (const actionChunk of chunkArray(resolvedActionIds, 50)) {
+          for (const dateChunk of chunkArray(logDates, 20)) {
+            const { data, error } = await supabase
+              .from('daily_logs')
+              .select('*')
+              .eq('user_id', userId)
+              .in('action_id', actionChunk)
+              .in('log_date', dateChunk);
+            if (error) {
+              throw new Error(`Import failed reading daily_logs: ${error.message}`);
+            }
+            fallbackRows.push(...((data ?? []) as Record<string, unknown>[]));
+          }
+        }
+        return fallbackRows;
+      })(),
     ]);
 
-    if (targetsRes.error) {
-      throw new Error(
-        `Import failed reading target_versions: ${targetsRes.error.message}`,
-      );
-    }
-    if (existingLogsRes.error) {
-      throw new Error(
-        `Import failed reading daily_logs: ${existingLogsRes.error.message}`,
-      );
-    }
-
-    const allTargetVersions: TargetVersion[] = (targetsRes.data ?? []).map((r) =>
-      normalizeTargetVersionRow(r as Record<string, unknown>),
+    const allTargetVersions: TargetVersion[] = targetRows.map((r) =>
+      normalizeTargetVersionRow(r),
     );
     const targetVersionsById = new Map<string, TargetVersion>(
       allTargetVersions.map((tv) => [tv.id, tv]),
@@ -674,20 +913,22 @@ export async function processImportChunk(params: {
       (id) => !targetVersionsById.has(id),
     );
     if (unknownTvIds.length > 0) {
-      const { data: extraTvRows } = await supabase
-        .from('target_versions')
-        .select('*')
-        .eq('user_id', userId)
-        .in('id', unknownTvIds);
-      for (const r of extraTvRows ?? []) {
-        const tv = normalizeTargetVersionRow(r as Record<string, unknown>);
-        targetVersionsById.set(tv.id, tv);
+      for (const idChunk of chunkArray(unknownTvIds, 100)) {
+        const { data: extraTvRows } = await supabase
+          .from('target_versions')
+          .select('*')
+          .eq('user_id', userId)
+          .in('id', idChunk);
+        for (const r of extraTvRows ?? []) {
+          const tv = normalizeTargetVersionRow(r as Record<string, unknown>);
+          targetVersionsById.set(tv.id, tv);
+        }
       }
     }
 
     const existingByCell = new Map<string, DailyLog>();
-    for (const row of existingLogsRes.data ?? []) {
-      const log = normalizeDailyLogRow(row as Record<string, unknown>);
+    for (const row of existingLogRows) {
+      const log = normalizeDailyLogRow(row);
       existingByCell.set(makeCellKey(log.action_id, log.log_date), log);
     }
 
@@ -850,6 +1091,7 @@ export async function processImportChunk(params: {
   return {
     ok: true,
     remap_mode: remapMode,
+    target_id_remap: Object.fromEntries(targetIdRemap),
     workspace_epoch: workspaceEpoch,
     imported: {
       periods: periodsCount,

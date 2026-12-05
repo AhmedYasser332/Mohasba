@@ -328,30 +328,91 @@ function buildCalculationParameters(
   return params;
 }
 
+const MAX_PRAYER_TIMES_CACHE = 128;
+const prayerTimesCache = new Map<string, PrayerTimesForDay>();
+
+function isFinitePrayerTimes(pt: PrayerTimesForDay): boolean {
+  return (
+    Number.isFinite(pt.fajr) &&
+    Number.isFinite(pt.sunrise) &&
+    Number.isFinite(pt.dhuhr) &&
+    Number.isFinite(pt.asr) &&
+    Number.isFinite(pt.maghrib) &&
+    Number.isFinite(pt.isha)
+  );
+}
+
+function buildPrayerCacheKey(isoDate: string, settings: PrayerSettingsInput): string {
+  const o = settings.prayer_offsets;
+  return `${isoDate}|${settings.iana_timezone}|${settings.latitude}|${settings.longitude}|${settings.calc_method}|${settings.asr_madhhab}|${o.fajr},${o.sunrise},${o.dhuhr},${o.asr},${o.maghrib},${o.isha}`;
+}
+
 export function computePrayerTimesForDay(
   isoDate: string,
   settings: PrayerSettingsInput,
 ): PrayerTimesForDay {
+  const cacheKey = buildPrayerCacheKey(isoDate, settings);
+  const cached = prayerTimesCache.get(cacheKey);
+  if (cached) {
+    // Refresh LRU recency
+    prayerTimesCache.delete(cacheKey);
+    prayerTimesCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const { year, month, day } = parseIsoDateParts(isoDate);
   // Construct noon Date from iana_timezone calendar parts so host timezone never shifts date parts.
   const noonDate = new Date(year, month - 1, day, 12, 0, 0);
-  const coordinates = new Coordinates(settings.latitude, settings.longitude);
   const params = buildCalculationParameters(
     settings.calc_method,
     settings.asr_madhhab,
     settings.prayer_offsets,
   );
-  const pt = new PrayerTimes(coordinates, noonDate, params);
 
-  return {
-    isoDate,
-    fajr: pt.fajr.getTime(),
-    sunrise: pt.sunrise.getTime(),
-    dhuhr: pt.dhuhr.getTime(),
-    asr: pt.asr.getTime(),
-    maghrib: pt.maghrib.getTime(),
-    isha: pt.isha.getTime(),
+  const computeWithLat = (lat: number): PrayerTimesForDay => {
+    const pt = new PrayerTimes(new Coordinates(lat, settings.longitude), noonDate, params);
+    return {
+      isoDate,
+      fajr: pt.fajr.getTime(),
+      sunrise: pt.sunrise.getTime(),
+      dhuhr: pt.dhuhr.getTime(),
+      asr: pt.asr.getTime(),
+      maghrib: pt.maghrib.getTime(),
+      isha: pt.isha.getTime(),
+    };
   };
+
+  let result = computeWithLat(settings.latitude);
+
+  // High-latitude fallback (|lat| >= 66 deg): adhan can return NaN during polar summer/winter.
+  // Clamp calculation latitude deterministically to +/-65 deg so timestamps are always finite.
+  if (!isFinitePrayerTimes(result)) {
+    const sign = settings.latitude < 0 ? -1 : 1;
+    const clampedLat = sign * Math.min(Math.abs(settings.latitude), 65);
+    result = computeWithLat(clampedLat);
+  }
+
+  if (!isFinitePrayerTimes(result)) {
+    const tz = settings.iana_timezone;
+    result = {
+      isoDate,
+      fajr: zonedWallClockToUtc(isoDate, '04:30', tz),
+      sunrise: zonedWallClockToUtc(isoDate, '06:00', tz),
+      dhuhr: zonedWallClockToUtc(isoDate, '12:00', tz),
+      asr: zonedWallClockToUtc(isoDate, '15:30', tz),
+      maghrib: zonedWallClockToUtc(isoDate, '18:30', tz),
+      isha: zonedWallClockToUtc(isoDate, '20:00', tz),
+    };
+  }
+
+  if (prayerTimesCache.size >= MAX_PRAYER_TIMES_CACHE) {
+    const oldestKey = prayerTimesCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      prayerTimesCache.delete(oldestKey);
+    }
+  }
+  prayerTimesCache.set(cacheKey, result);
+  return result;
 }
 
 function toEpochMs(now: Date | number): number {
@@ -496,14 +557,20 @@ export function resolvePeriodWindowsForDay(
       settings.iana_timezone,
     );
 
-    // Cross-midnight window (e.g. Isha -> Fajr): advance end anchor to D+1.
+    // Cross-midnight window (e.g. Isha -> Fajr, or post-Fajr FIXED_TIME crossing midnight / DST fall-back):
+    // always advance relative to `startDate` (not hardcoded `nextIso`) so D+1 start windows advance to D+2.
     if (endInstant <= startInstant) {
+      const endDate = addDaysIso(startDate, 1);
+      const endPrayers =
+        endDate === nextIso
+          ? prayersNext
+          : computePrayerTimesForDay(endDate, settings);
       endInstant = resolveAnchorInstant(
-        nextIso,
+        endDate,
         period.end_anchor,
         period.end_offset_min,
         period.end_fixed_hhmm,
-        prayersNext,
+        endPrayers,
         settings.iana_timezone,
       );
     }

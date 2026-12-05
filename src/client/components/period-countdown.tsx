@@ -73,21 +73,40 @@ export function PeriodCountdown({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    const syncNow = () => setNowMs(Date.now());
-    const id = window.setInterval(syncNow, TICK_MS);
+    let timerId: number | null = null;
+    const scheduleNext = () => {
+      const current = Date.now();
+      setNowMs(current);
+      const remaining = endInstant - current;
+      if (remaining <= 0) return;
+      // When seconds are hidden and >60s remain, wake at minute boundary instead of 60x/min (PERF-11)
+      const delayMs =
+        showSeconds || remaining <= 60_000
+          ? TICK_MS
+          : Math.max(1000, (remaining % 60_000) || 60_000);
+      timerId = window.setTimeout(scheduleNext, delayMs);
+    };
+
+    // Immediately refresh on [endInstant, showSeconds] transition so clock is never up to 59s stale
+    timerId = window.setTimeout(scheduleNext, 0);
+
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') syncNow();
+      if (document.visibilityState === 'visible') {
+        if (timerId !== null) window.clearTimeout(timerId);
+        scheduleNext();
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearInterval(id);
+      if (timerId !== null) window.clearTimeout(timerId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [endInstant, showSeconds]);
 
   const toggleSeconds = () => {
     const next = !showSeconds;
     memoryFallbackShowSeconds = next;
+    setNowMs(Date.now());
     try {
       window.localStorage.setItem(SHOW_SECONDS_PREF_KEY, next ? '1' : '0');
     } catch {

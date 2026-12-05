@@ -259,6 +259,7 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
   >(new Map());
 
   const sessionRef = useRef<PendingSession | null>(null);
+  const detachWindowListenersRef = useRef<(() => void) | null>(null);
   const dragStateRef = useRef<PointerDragState>(INITIAL_DRAG_STATE);
   const autoExpandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoExpandGroupIdRef = useRef<string | null>(null);
@@ -527,6 +528,11 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
   );
 
   const cleanupSession = useCallback(() => {
+    const detach = detachWindowListenersRef.current;
+    if (detach) {
+      detachWindowListenersRef.current = null;
+      detach();
+    }
     const sess = sessionRef.current;
     if (sess?.captureEl) {
       try {
@@ -568,7 +574,14 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
     scrollRafRef.current = requestAnimationFrame(step);
   }, []);
 
-  useEffect(() => {
+  // Synchronously attach global non-passive pointermove/up/cancel/keydown listeners during active drag only (PERF-11, zero pointerdown->pointerup race)
+  const attachWindowListeners = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    if (detachWindowListenersRef.current) {
+      detachWindowListenersRef.current();
+      detachWindowListenersRef.current = null;
+    }
+
     const onPointerMove = (event: PointerEvent) => {
       const sess = sessionRef.current;
       if (!sess || event.pointerId !== sess.pointerId) return;
@@ -684,24 +697,32 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
     window.addEventListener('pointercancel', onPointerCancel);
     window.addEventListener('keydown', onKeyDown);
 
-    return () => {
+    detachWindowListenersRef.current = () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
       window.removeEventListener('keydown', onKeyDown);
-      clearAutoExpandTimer();
-      stopEdgeAutoScroll();
     };
   }, [
     announceMove,
     cleanupSession,
-    clearAutoExpandTimer,
     computeHitTarget,
     scheduleAutoExpandIfNeeded,
     setSyncedDragState,
     startEdgeAutoScrollLoop,
-    stopEdgeAutoScroll,
   ]);
+
+  useEffect(() => {
+    return () => {
+      const detach = detachWindowListenersRef.current;
+      if (detach) {
+        detachWindowListenersRef.current = null;
+        detach();
+      }
+      clearAutoExpandTimer();
+      stopEdgeAutoScroll();
+    };
+  }, [clearAutoExpandTimer, stopEdgeAutoScroll]);
 
   const handleKeyboardMove = useCallback(
     (id: string, direction: PointerDndDirection): boolean => {
@@ -813,6 +834,7 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
           isDragging: false,
           captureEl: targetEl,
         };
+        attachWindowListeners();
       },
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
         if (latestRef.current.disabled) return;
@@ -829,7 +851,7 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
         }
       },
     }),
-    [disabled, handleKeyboardMove, itemById],
+    [attachWindowListeners, disabled, handleKeyboardMove, itemById],
   );
 
   const getItemProps = useCallback(
@@ -930,9 +952,10 @@ export function PointerDragGhost({
         'aria-hidden': 'true',
         style: {
           position: 'fixed',
-          insetBlockStart: `${Math.round(dragState.pointerY + 12)}px`,
-          left: `${Math.round(dragState.pointerX)}px`,
-          transform: 'translateX(-50%)',
+          top: 0,
+          left: 0,
+          transform: `translate3d(${Math.round(dragState.pointerX)}px, ${Math.round(dragState.pointerY + 12)}px, 0) translateX(-50%)`,
+          willChange: 'transform',
           pointerEvents: 'none',
           zIndex: 80,
         },

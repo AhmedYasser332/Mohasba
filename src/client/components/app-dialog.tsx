@@ -117,7 +117,19 @@ export const AppDialog = React.forwardRef<HTMLDialogElement, AppDialogProps>(
             onRequestClose();
           }
         }}
-        onClose={() => {
+        onClose={(e) => {
+          if (open && !canDismiss) {
+            // Neutralize Chromium repeated-Esc dismissal of mandatory non-dismissible modals (REL-P3-03)
+            const el = e.currentTarget;
+            if (!el.open) {
+              try {
+                el.showModal();
+              } catch {
+                // ignore if unmounted or already modal
+              }
+            }
+            return;
+          }
           if (open && canDismiss) {
             (onNativeClose ?? onRequestClose)();
           }

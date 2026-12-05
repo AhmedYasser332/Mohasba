@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const PBKDF2_ITERATIONS = 100_000;
+const PBKDF2_ITERATIONS = 600_000;
 const SALT_LENGTH_BYTES = 16;
 const DERIVED_KEY_BYTES = 32;
 const USERNAME_REGEX = /^[a-z0-9][a-z0-9_-]{2,23}$/;
@@ -228,8 +228,8 @@ async function main() {
   }
 
   const password = await readPasswordFromStdin();
-  if (!password || password.length < 6 || password.length > 128) {
-    console.error('Error: Password must be between 6 and 128 characters.');
+  if (!password || password.length < 8 || password.length > 128) {
+    console.error('Error: Password must be between 8 and 128 characters.');
     process.exit(1);
   }
 
@@ -290,6 +290,33 @@ async function main() {
     );
     process.exit(1);
   }
+
+  // Best-effort revoke all push subscriptions & unused password reset tokens + write audit log
+  await Promise.allSettled([
+    fetch(
+      `${supabaseUrl}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(existing.id)}`,
+      { method: 'DELETE', headers: baseHeaders },
+    ),
+    fetch(
+      `${supabaseUrl}/rest/v1/password_reset_tokens?user_id=eq.${encodeURIComponent(existing.id)}&used_at=is.null`,
+      { method: 'DELETE', headers: baseHeaders },
+    ),
+    fetch(`${supabaseUrl}/rest/v1/audit_logs`, {
+      method: 'POST',
+      headers: baseHeaders,
+      body: JSON.stringify({
+        user_id: existing.id,
+        level: 'WARN',
+        category: 'AUTH',
+        event_name: 'operator_cli_password_reset',
+        summary: `Operator CLI reset password for @${updated.username}.`,
+        context: {
+          session_version: updated.session_version,
+          reactivated: reactivate,
+        },
+      }),
+    }),
+  ]);
 
   console.log(
     `OK: Password updated for @${updated.username} on ${targetHost} (session_version=${updated.session_version}, is_active=${updated.is_active}).`,

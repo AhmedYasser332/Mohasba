@@ -1,5 +1,8 @@
+import { fromBase64Url, toBase64Url } from '../security/encoding';
+
 export const BOOTSTRAP_LOCKED_HASH = '!BOOTSTRAP_LOCKED!';
-export const PBKDF2_ITERATIONS = 100_000;
+export const PBKDF2_ITERATIONS = 600_000;
+export const LEGACY_MIN_PBKDF2_ITERATIONS = 10_000;
 const SALT_LENGTH_BYTES = 16;
 const DERIVED_KEY_BYTES = 32;
 
@@ -11,30 +14,6 @@ const DUMMY_SALT = new Uint8Array([
   0x3a, 0x91, 0x5c, 0x04, 0x8e, 0x17, 0xd2, 0x6b,
   0x4f, 0xa3, 0x20, 0x79, 0xe8, 0x11, 0x55, 0xc6,
 ]);
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i] ?? 0);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(input: string): Uint8Array | null {
-  try {
-    const padded = input.replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (padded.length % 4)) % 4;
-    const base64 = padded + '='.repeat(padLen);
-    const binary = atob(base64);
-    const out = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      out[i] = binary.charCodeAt(i);
-    }
-    return out;
-  } catch {
-    return null;
-  }
-}
 
 async function derivePbkdf2Bits(
   password: string,
@@ -73,13 +52,21 @@ function constantTimeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /**
- * Hashes a plaintext password using Web Crypto PBKDF2-SHA256 (100,000 iterations).
- * Portable across Node 20 Docker and Cloudflare Workers (`workerd` cap = 100k).
+ * Hashes a plaintext password using Web Crypto PBKDF2-SHA256 (600,000 iterations, OWASP baseline).
  */
 export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(SALT_LENGTH_BYTES));
   const derived = await derivePbkdf2Bits(password, salt, PBKDF2_ITERATIONS);
   return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${toBase64Url(salt)}$${toBase64Url(derived)}`;
+}
+
+/**
+ * Returns true if a stored password hash uses an older iteration count below the current target.
+ */
+export function needsPasswordRehash(storedHash: string | null | undefined): boolean {
+  if (!storedHash || !storedHash.startsWith('pbkdf2_sha256$')) return false;
+  const iterations = Number(storedHash.split('$')[1]);
+  return Number.isInteger(iterations) && iterations < PBKDF2_ITERATIONS;
 }
 
 /**
@@ -108,7 +95,7 @@ export async function verifyPassword(
 
   if (
     !Number.isInteger(iterations) ||
-    iterations < 10_000 ||
+    iterations < LEGACY_MIN_PBKDF2_ITERATIONS ||
     iterations > PBKDF2_ITERATIONS ||
     !salt ||
     salt.length < 8 ||

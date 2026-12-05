@@ -33,10 +33,12 @@ import {
   parseServerTimingHeader,
   recordDebugEvent,
 } from '../observability/debug-log';
+import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 
 export const MAX_SYNC_BATCH_SIZE = 50;
 export const MAX_FLUSH_PASSES = 20;
 export const DEFAULT_UNDO_HOLD_MS = 5_000;
+const MAX_ALLOWED_HOLD_SKEW_MS = 60_000;
 export const SYNC_BROADCAST_CHANNEL = 'mohasba-sync';
 export const SYNC_LOCK_NAME = 'mohasba-outbox-drain';
 
@@ -172,6 +174,12 @@ export type SyncBroadcastMessage =
       type: 'auth_changed';
       reason: 'login' | 'logout' | 'user_switched';
       userId: string | null;
+      ts: number;
+      senderId?: string;
+    }
+  | {
+      type: 'workspace_reset';
+      workspaceEpoch: number | null;
       ts: number;
       senderId?: string;
     };
@@ -368,12 +376,13 @@ export class OutboxEngine {
   private readonly channel: BroadcastChannel | null;
   private inMemoryLock: Promise<void> | null = null;
   private lastCreatedAt = 0;
+  private clockOffsetMs = 0;
 
   constructor(options: OutboxEngineOptions = {}) {
     this.dbName = options.dbName ?? DEFAULT_DB_NAME;
     this.senderId = options.senderId ?? generateUuid();
     this.fetchFn =
-      options.fetchFn ?? ((...args) => globalThis.fetch(...args));
+      options.fetchFn ?? ((input, init) => fetchWithTimeout(input, init));
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.isOnlineFn =
       options.isOnlineFn ??
@@ -383,6 +392,34 @@ export class OutboxEngine {
       typeof BroadcastChannel !== 'undefined'
         ? new BroadcastChannel(SYNC_BROADCAST_CHANNEL)
         : null;
+  }
+
+  getClockOffsetMs(): number {
+    return this.clockOffsetMs;
+  }
+
+  private updateClockOffset(serverNowIso: string): void {
+    const serverMs = Date.parse(serverNowIso);
+    if (Number.isFinite(serverMs)) {
+      this.clockOffsetMs = serverMs - this.nowFn();
+    }
+  }
+
+  emitWorkspaceResetBroadcast(workspaceEpoch: number | null): void {
+    const msg: SyncBroadcastMessage = {
+      type: 'workspace_reset',
+      workspaceEpoch,
+      ts: this.nowFn(),
+      senderId: this.senderId,
+    };
+    this.onBroadcast?.(msg);
+    if (this.channel) {
+      try {
+        this.channel.postMessage(msg);
+      } catch {
+        // Channel may be closed during teardown
+      }
+    }
   }
 
   dispose(): void {
@@ -606,7 +643,10 @@ export class OutboxEngine {
 
     const startPerf = typeof performance !== 'undefined' ? performance.now() : this.nowFn();
     const nowMs = this.nowFn();
-    const nowIso = new Date(nowMs).toISOString();
+    // Normalize client_updated_at when device clock is >60s skewed from last confirmed server_now.
+    const adjustedNowMs =
+      Math.abs(this.clockOffsetMs) > 60_000 ? nowMs + this.clockOffsetMs : nowMs;
+    const nowIso = new Date(adjustedNowMs).toISOString();
     const holdMs = options.holdMs ?? DEFAULT_UNDO_HOLD_MS;
     const batchId =
       options.batchId !== undefined
@@ -676,11 +716,18 @@ export class OutboxEngine {
                   ?.id ??
                 null;
 
-          const existingMutable = cellOutbox.find(
-            (item) =>
-              item.attempt_count === 0 &&
-              (item.state === 'held' || item.state === 'pending'),
-          );
+          // Coalesce strictly into the tail entry (never an older entry behind a held item).
+          // When `holdMs > 0` (Undoable tap), NEVER overwrite a prior `pending` offline edit's
+          // `undo_prior_snapshot`/`batch_id`; chain a new `held` child instead (REL-P2-04).
+          const latestCellItem =
+            cellOutbox.length > 0 ? cellOutbox[cellOutbox.length - 1]! : null;
+          const existingMutable =
+            latestCellItem &&
+            latestCellItem.attempt_count === 0 &&
+            (latestCellItem.state === 'held' ||
+              (holdMs === 0 && latestCellItem.state === 'pending'))
+              ? latestCellItem
+              : undefined;
 
           const nextState: OutboxState = holdMs > 0 ? 'held' : 'pending';
           const holdUntil = holdMs > 0 ? nowMs + holdMs : null;
@@ -811,11 +858,20 @@ export class OutboxEngine {
           return { undoneCount: 0, cellKeys: [] };
         }
 
+        const cellItems = await outboxStore.index('by_cell_key').getAll(item.cell_key);
+        const hasNewerQueued = cellItems.some(
+          (other) =>
+            other.mutation_id !== item.mutation_id &&
+            other.created_at > item.created_at,
+        );
+
         await outboxStore.delete(item.mutation_id);
-        if (item.undo_prior_snapshot) {
-          await logsStore.put(item.undo_prior_snapshot);
-        } else {
-          await logsStore.delete(item.cell_key);
+        if (!hasNewerQueued) {
+          if (item.undo_prior_snapshot) {
+            await logsStore.put(item.undo_prior_snapshot);
+          } else {
+            await logsStore.delete(item.cell_key);
+          }
         }
 
         return { undoneCount: 1, cellKeys: [item.cell_key] };
@@ -843,13 +899,22 @@ export class OutboxEngine {
             (item.state === 'held' || item.state === 'pending'),
         );
 
+        const targetIdSet = new Set(targets.map((t) => t.mutation_id));
         const cellKeys: string[] = [];
         for (const item of targets) {
+          const hasNewerQueued = all.some(
+            (other) =>
+              other.cell_key === item.cell_key &&
+              !targetIdSet.has(other.mutation_id) &&
+              other.created_at > item.created_at,
+          );
           await outboxStore.delete(item.mutation_id);
-          if (item.undo_prior_snapshot) {
-            await logsStore.put(item.undo_prior_snapshot);
-          } else {
-            await logsStore.delete(item.cell_key);
+          if (!hasNewerQueued) {
+            if (item.undo_prior_snapshot) {
+              await logsStore.put(item.undo_prior_snapshot);
+            } else {
+              await logsStore.delete(item.cell_key);
+            }
           }
           cellKeys.push(item.cell_key);
         }
@@ -872,6 +937,31 @@ export class OutboxEngine {
       recoverAllInFlight?: boolean;
     } = {},
   ): Promise<number> {
+    // Guard stale in_flight recovery under cross-tab drain lock so another tab's
+    // active HTTP sync is never prematurely re-queued; expired held items always promote.
+    const lockRes = await this.withDrainLock(true, async ({ hasCrossTabLock }) =>
+      this.promoteExpiredHoldsUnlocked({
+        ...options,
+        recoverAllInFlight: options.recoverAllInFlight ?? hasCrossTabLock,
+      }),
+    );
+    if (lockRes.acquired) {
+      return lockRes.value;
+    }
+    return this.promoteExpiredHoldsUnlocked({
+      releaseAll: options.releaseAll,
+      staleInFlightMs: 0,
+      recoverAllInFlight: false,
+    });
+  }
+
+  private async promoteExpiredHoldsUnlocked(
+    options: {
+      releaseAll?: boolean;
+      staleInFlightMs?: number;
+      recoverAllInFlight?: boolean;
+    } = {},
+  ): Promise<number> {
     const nowMs = this.nowFn();
     const releaseAll = options.releaseAll ?? false;
     const staleInFlightMs = options.staleInFlightMs ?? 30_000;
@@ -885,9 +975,15 @@ export class OutboxEngine {
         let promoted = 0;
 
         for (const item of all) {
+          const skewExceeded =
+            item.hold_until !== null &&
+            item.hold_until - nowMs > MAX_ALLOWED_HOLD_SKEW_MS;
           if (
             item.state === 'held' &&
-            (releaseAll || item.hold_until === null || nowMs >= item.hold_until)
+            (releaseAll ||
+              item.hold_until === null ||
+              nowMs >= item.hold_until ||
+              skewExceeded)
           ) {
             await outboxStore.put({
               ...item,
@@ -1223,7 +1319,7 @@ export class OutboxEngine {
           };
         }
 
-        await this.promoteExpiredHolds({
+        await this.promoteExpiredHoldsUnlocked({
           releaseAll: releaseAllHolds,
           recoverAllInFlight: hasCrossTabLock,
         });
@@ -1502,6 +1598,7 @@ export class OutboxEngine {
           return abortWithNetworkError(batchUserId, mutationIds);
         }
 
+        this.updateClockOffset(data.server_now);
         const ackSummary = await this.applySyncAckResults(
           batchUserId,
           data.server_now,
@@ -1762,6 +1859,7 @@ export class OutboxEngine {
             payload.daily_logs.map((l) => makeCellKey(l.action_id, l.log_date)),
           );
 
+          this.updateClockOffset(payload.server_now);
           const serverNowMs = Date.parse(payload.server_now);
           const todayIslamic = resolveIslamicDate(
             Number.isFinite(serverNowMs) ? serverNowMs : this.nowFn(),
@@ -1816,6 +1914,22 @@ export class OutboxEngine {
               existingLocal &&
               existingLocal.server_row_version !== null &&
               existingLocal.server_row_version > serverLog.row_version
+            ) {
+              continue;
+            }
+            // Skip redundant IDB writes for unchanged server rows (PERF-02)
+            if (
+              existingLocal &&
+              existingLocal.server_row_version === serverLog.row_version &&
+              existingLocal.updated_at === serverLog.updated_at &&
+              existingLocal.client_updated_at === serverLog.client_updated_at &&
+              existingLocal.status === serverLog.status &&
+              existingLocal.availability_override === serverLog.availability_override &&
+              existingLocal.percent_value === serverLog.percent_value &&
+              existingLocal.qadaa_resolved_at === serverLog.qadaa_resolved_at &&
+              existingLocal.qadaa_dismissed_at === serverLog.qadaa_dismissed_at &&
+              existingLocal.target_version_id === serverLog.target_version_id &&
+              existingLocal.note === serverLog.note
             ) {
               continue;
             }

@@ -2,11 +2,15 @@ import { z } from 'zod';
 import { DisplayNameSchema, UsernameSchema } from '@/domain/auth-rules';
 import {
   buildSessionSetCookieHeader,
-  hashClientIp,
   parseCookieHeader,
-  resolveClientIpForRateLimit,
+  resolveHashedClientIp,
 } from '@/server/access/guard';
-import { jsonError, jsonOk, parseJsonBody } from '@/server/http/response';
+import {
+  MAX_AUTH_BODY_BYTES,
+  jsonError,
+  jsonOk,
+  parseJsonBody,
+} from '@/server/http/response';
 import { handleAppRoute } from '@/server/http/route-handler';
 import { completeGoogleSignup } from '@/server/services/auth-service';
 import {
@@ -58,15 +62,13 @@ export async function POST(req: Request): Promise<Response> {
         request,
         GoogleCompleteBodySchema,
         requestId,
+        { maxBytes: MAX_AUTH_BODY_BYTES },
       );
       if (!body.ok) {
         return body.response;
       }
 
-      const ip = resolveClientIpForRateLimit(request, config.isProduction);
-      const ipHash = ip
-        ? await hashClientIp(ip, config.sessionSecret ?? config.cronSecret)
-        : null;
+      const ipHash = await resolveHashedClientIp(request, config);
 
       const effectiveInviteCode =
         body.data.invite_code.trim().length > 0

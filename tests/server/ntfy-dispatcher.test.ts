@@ -225,10 +225,15 @@ function makeCronSupabase(fixtures: MockCronOptions) {
         let minDate: string | null = null;
         let maxDate: string | null = null;
         let lteDate: string | null = null;
+        let actionIdsFilter: Set<string> | null = null;
+        let limitN: number | null = null;
         const filterLogs = () => {
-          return (fixtures.dailyLogs ?? []).filter((l) => {
+          const rows = (fixtures.dailyLogs ?? []).filter((l) => {
             if (statusFilter && l.status !== statusFilter) return false;
             if (statusFilter === 'MISSED' && l.qadaa_dismissed_at != null) {
+              return false;
+            }
+            if (actionIdsFilter && !actionIdsFilter.has(String(l.action_id))) {
               return false;
             }
             const d = String(l.log_date);
@@ -237,6 +242,7 @@ function makeCronSupabase(fixtures: MockCronOptions) {
             if (lteDate && d > lteDate) return false;
             return true;
           });
+          return limitN !== null ? rows.slice(0, limitN) : rows;
         };
         const q = {
           select: () => q,
@@ -245,6 +251,18 @@ function makeCronSupabase(fixtures: MockCronOptions) {
             return q;
           },
           is: () => q,
+          in: (col: string, vals: unknown[]) => {
+            if (col === 'action_id') {
+              actionIdsFilter = new Set(vals.map((v) => String(v)));
+            }
+            return q;
+          },
+          or: () => q,
+          order: () => q,
+          limit: (n: number) => {
+            limitN = n;
+            return q;
+          },
           gte: (_col: string, val: string) => {
             minDate = val;
             return q;
@@ -252,15 +270,14 @@ function makeCronSupabase(fixtures: MockCronOptions) {
           lte: (_col: string, val: string) => {
             maxDate = val;
             lteDate = val;
-            return {
-              then: (
-                resolve: (res: {
-                  data: Array<Record<string, unknown>>;
-                  error: null;
-                }) => void,
-              ) => resolve({ data: filterLogs(), error: null }),
-            };
+            return q;
           },
+          then: (
+            resolve: (res: {
+              data: Array<Record<string, unknown>>;
+              error: null;
+            }) => void,
+          ) => resolve({ data: filterLogs(), error: null }),
         };
         return q;
       }

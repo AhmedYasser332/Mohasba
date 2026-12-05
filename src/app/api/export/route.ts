@@ -1,6 +1,12 @@
-import { jsonOk } from '@/server/http/response';
+import {
+  RATE_LIMIT_POLICIES,
+  checkRateLimitBucket,
+  hashRateLimitInput,
+  recordRateLimitFailure,
+} from '@/server/access/guard';
+import { jsonError } from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
-import { buildFullExport } from '@/server/services/export-import-service';
+import { buildStreamingExportStream } from '@/server/services/export-import-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,15 +17,40 @@ export async function GET(req: Request): Promise<Response> {
       route: '/api/export',
       requireCsrf: false,
     },
-    async ({ requestId, supabase, user }) => {
-      const snapshot = await buildFullExport({ supabase, userId: user.id });
-      const dateStamp = snapshot.exported_at.slice(0, 10);
+    async ({ requestId, config, supabase, user }) => {
+      const bucketKey = await hashRateLimitInput(
+        `export:${user.id}`,
+        config.sessionSecret,
+      );
+      const rateState = await checkRateLimitBucket(supabase, bucketKey);
+      if (rateState.locked) {
+        return jsonError({
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: 'Too many backup exports. Please wait a few minutes.',
+          requestId,
+          headers: { 'Retry-After': String(rateState.retryAfterSec) },
+        });
+      }
+      await recordRateLimitFailure(
+        supabase,
+        bucketKey,
+        RATE_LIMIT_POLICIES.exportUser,
+      );
 
-      return jsonOk(snapshot, {
-        requestId,
+      const { exportedAt, stream } = await buildStreamingExportStream({
+        supabase,
+        userId: user.id,
+      });
+      const dateStamp = exportedAt.slice(0, 10);
+
+      return new Response(stream, {
+        status: 200,
         headers: {
+          'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': `attachment; filename="mohasba-${dateStamp}.json"`,
           'Cache-Control': 'no-store',
+          'X-Request-Id': requestId,
         },
       });
     },

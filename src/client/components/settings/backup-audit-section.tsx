@@ -20,6 +20,9 @@ import {
   useMohasba,
   type MergeTemplatePayload,
 } from '../../store/mohasba-provider';
+import { downloadBlobFile, downloadJsonBlob } from '../../utils/download';
+import { fetchWithTimeout } from '../../utils/fetch-with-timeout';
+import { AppDialog } from '../app-dialog';
 import {
   IconCopy,
   IconDownload,
@@ -46,15 +49,7 @@ const AUDIT_CATEGORIES: ReadonlyArray<AuditLogCategory> = [
 ];
 
 function triggerJsonDownload(filename: string, data: unknown): void {
-  const blob = new Blob([JSON.stringify(data, null, 2)], {
-    type: 'application/json',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadJsonBlob(data, filename);
 }
 
 export function BackupAuditSection({
@@ -85,6 +80,14 @@ export function BackupAuditSection({
   const [exportBusy, setExportBusy] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [importProgress, setImportProgress] = useState<string | null>(null);
+  const [pendingImportPreview, setPendingImportPreview] = useState<{
+    fileName: string;
+    parsed: Partial<ExportSnapshot>;
+    periodsCount: number;
+    actionsCount: number;
+    targetsCount: number;
+    logsCount: number;
+  } | null>(null);
   const [backupFeedback, setBackupFeedback] = useState<{
     text: string;
     isError: boolean;
@@ -163,10 +166,14 @@ export function BackupAuditSection({
     setBackupFeedback(null);
     try {
       await drainBeforeCrud();
-      const res = await fetch('/api/export', {
-        method: 'GET',
-        credentials: 'same-origin',
-      });
+      const res = await fetchWithTimeout(
+        '/api/export',
+        {
+          method: 'GET',
+          credentials: 'same-origin',
+        },
+        60_000,
+      );
       if (!res.ok) {
         setBackupFeedback({
           text: `تعذر تصدير النسخة الكاملة (HTTP ${res.status}).`,
@@ -174,13 +181,13 @@ export function BackupAuditSection({
         });
         return false;
       }
-      const snapshot = (await res.json()) as ExportSnapshot;
-      const stamp =
-        snapshot.exported_at?.slice(0, 10) ??
-        new Date().toISOString().slice(0, 10);
-      triggerJsonDownload(`mohasba-backup-${stamp}.json`, snapshot);
+      // Download streamed JSON directly as a Blob (avoids parsing & re-stringifying multi-MB backups in browser RAM)
+      const blob = await res.blob();
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadBlobFile(blob, `mohasba-backup-${stamp}.json`);
+      const sizeKb = Math.max(1, Math.round(blob.size / 1024));
       setBackupFeedback({
-        text: `تم تصدير النسخة الكاملة (${snapshot.daily_logs.length} سجل).`,
+        text: `تم تصدير النسخة الاحتياطية الكاملة بنجاح (${sizeKb} KB).`,
         isError: false,
       });
       return true;
@@ -256,10 +263,7 @@ export function BackupAuditSection({
     const file = e.target.files?.[0];
     if (!file || !isOnline || importBusy) return;
 
-    setImportBusy(true);
     setBackupFeedback(null);
-    setImportProgress('جاري قراءة الملف...');
-
     try {
       const rawText = await file.text();
       const parsed = JSON.parse(rawText) as Partial<ExportSnapshot>;
@@ -271,15 +275,67 @@ export function BackupAuditSection({
         return;
       }
 
-      const logsToImport = Array.isArray(parsed.daily_logs)
-        ? parsed.daily_logs
-        : [];
-      const firstBatch = logsToImport.slice(0, 200);
+      setPendingImportPreview({
+        fileName: file.name,
+        parsed,
+        periodsCount: Array.isArray(parsed.periods) ? parsed.periods.length : 0,
+        actionsCount: Array.isArray(parsed.actions) ? parsed.actions.length : 0,
+        targetsCount: Array.isArray(parsed.target_versions)
+          ? parsed.target_versions.length
+          : 0,
+        logsCount: Array.isArray(parsed.daily_logs)
+          ? parsed.daily_logs.length
+          : 0,
+      });
+    } catch {
+      setBackupFeedback({
+        text: 'تعذر قراءة أو تحليل ملف JSON.',
+        isError: true,
+      });
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const runConfirmedImport = async () => {
+    if (!pendingImportPreview || !isOnline || importBusy) return;
+    const { parsed } = pendingImportPreview;
+    setPendingImportPreview(null);
+    setImportBusy(true);
+    setBackupFeedback(null);
+
+    const logsToImport = Array.isArray(parsed.daily_logs)
+      ? parsed.daily_logs
+      : [];
+    const totalChunks = Math.max(1, Math.ceil(logsToImport.length / 200));
+    const firstBatch = logsToImport.slice(0, 200);
+    let anyChunkCommitted = false;
+
+    const sendChunkWithRetry = async (
+      payload: Record<string, unknown>,
+      isFinal: boolean,
+    ) => {
+      const res = await importBackupChunk(payload, {
+        bumpWorkspaceEpoch: isFinal,
+        skipRefresh: true,
+      });
+      if (res.ok || (res.errorCode && res.errorCode !== 'NETWORK_ERROR')) {
+        return res;
+      }
+      return importBackupChunk(payload, {
+        bumpWorkspaceEpoch: isFinal,
+        skipRefresh: true,
+      });
+    };
+
+    try {
       setImportProgress(
         `جاري استيراد البيانات الأساسية (${firstBatch.length} من ${logsToImport.length} سجل)...`,
       );
 
-      const firstRes = await importBackupChunk(
+      const firstRes = await sendChunkWithRetry(
         {
           schema_version: 1,
           settings: {
@@ -291,7 +347,7 @@ export function BackupAuditSection({
           target_versions: parsed.target_versions ?? [],
           daily_logs: firstBatch,
         },
-        { bumpWorkspaceEpoch: true },
+        totalChunks === 1,
       );
 
       if (!firstRes.ok) {
@@ -301,20 +357,28 @@ export function BackupAuditSection({
         });
         return;
       }
+      anyChunkCommitted = true;
 
-      const remapMode = (firstRes.data as { remap_mode?: string } | undefined)
-        ?.remap_mode;
+      const remapMode = firstRes.data?.remap_mode;
+      const targetIdRemap = firstRes.data?.target_id_remap;
 
       for (let i = 200; i < logsToImport.length; i += 200) {
         const chunk = logsToImport.slice(i, i + 200);
+        const isFinal = i + 200 >= logsToImport.length;
         setImportProgress(
           `جاري استيراد السجلات (${Math.min(i + chunk.length, logsToImport.length)} من ${logsToImport.length})...`,
         );
-        const chunkRes = await importBackupChunk({
-          schema_version: 1,
-          ...(remapMode ? { remap_mode: remapMode } : {}),
-          daily_logs: chunk,
-        });
+        const chunkRes = await sendChunkWithRetry(
+          {
+            schema_version: 1,
+            ...(remapMode ? { remap_mode: remapMode } : {}),
+            ...(targetIdRemap && Object.keys(targetIdRemap).length > 0
+              ? { target_id_remap: targetIdRemap }
+              : {}),
+            daily_logs: chunk,
+          },
+          isFinal,
+        );
         if (!chunkRes.ok) {
           setBackupFeedback({
             text:
@@ -325,22 +389,21 @@ export function BackupAuditSection({
         }
       }
 
-      await refreshBootstrap({ full: true });
       setBackupFeedback({
         text: `تم الاستيراد بنجاح (${logsToImport.length} سجل).`,
         isError: false,
       });
     } catch {
       setBackupFeedback({
-        text: 'تعذر قراءة أو تحليل ملف JSON.',
+        text: 'حدث خطأ غير متوقع أثناء استيراد النسخة الاحتياطية.',
         isError: true,
       });
     } finally {
+      if (anyChunkCommitted) {
+        await refreshBootstrap({ full: true });
+      }
       setImportBusy(false);
       setImportProgress(null);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
     }
   };
 
@@ -931,6 +994,65 @@ export function BackupAuditSection({
           </div>
         </div>
       </section>
+
+      <AppDialog
+        open={pendingImportPreview !== null}
+        canDismiss={!importBusy}
+        onRequestClose={() => setPendingImportPreview(null)}
+        aria-labelledby="import-preview-title"
+      >
+        <div className="dialog-header">
+          <h3 id="import-preview-title" className="dialog-title">
+            تأكيد استيراد النسخة الاحتياطية
+          </h3>
+        </div>
+        <div className="dialog-body space-y-3 text-sm">
+          {pendingImportPreview && (
+            <>
+              <p className="m-0 text-[var(--ink-secondary)]">
+                الملف:{' '}
+                <strong dir="ltr">{pendingImportPreview.fileName}</strong>
+              </p>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded border border-[var(--border-hairline)] p-2">
+                  الفترات: <strong className="nums">{pendingImportPreview.periodsCount}</strong>
+                </div>
+                <div className="rounded border border-[var(--border-hairline)] p-2">
+                  الأعمال: <strong className="nums">{pendingImportPreview.actionsCount}</strong>
+                </div>
+                <div className="rounded border border-[var(--border-hairline)] p-2">
+                  نسخ الأهداف: <strong className="nums">{pendingImportPreview.targetsCount}</strong>
+                </div>
+                <div className="rounded border border-[var(--border-hairline)] p-2">
+                  السجلات اليومية: <strong className="nums">{pendingImportPreview.logsCount}</strong>
+                </div>
+              </div>
+              <p className="m-0 text-xs text-[var(--ink-secondary)] leading-relaxed">
+                سيتم دمج السجلات والأعمال مع جدولك الحالي، وتحديث إعدادات الموقع
+                والمواقيت، ومزامنة الأجهزة الأخرى المرتبطة بحسابك.
+              </p>
+            </>
+          )}
+        </div>
+        <div className="dialog-footer">
+          <button
+            type="button"
+            className="btn"
+            disabled={importBusy}
+            onClick={() => setPendingImportPreview(null)}
+          >
+            إلغاء
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={importBusy || !isOnline}
+            onClick={() => void runConfirmedImport()}
+          >
+            بدء الاستيراد
+          </button>
+        </div>
+      </AppDialog>
 
       <TemplateMergeDialog
         open={mergeDialogOpen}

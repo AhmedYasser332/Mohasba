@@ -13,6 +13,8 @@ const nextConfig: NextConfig = {
       },
     ];
 
+    // Emit HSTS in production builds (RFC 6797 §8.1 mandates browsers ignore HSTS over plain http://)
+    const isProductionBuild = process.env.NODE_ENV === 'production';
     const pwaSecurityHeaders = [
       {
         key: 'X-Content-Type-Options',
@@ -26,6 +28,23 @@ const nextConfig: NextConfig = {
         key: 'Referrer-Policy',
         value: 'strict-origin-when-cross-origin',
       },
+      {
+        key: 'Permissions-Policy',
+        value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+      },
+      {
+        key: 'Content-Security-Policy',
+        value:
+          "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self'; manifest-src 'self'",
+      },
+      ...(isProductionBuild
+        ? [
+            {
+              key: 'Strict-Transport-Security',
+              value: 'max-age=31536000; includeSubDomains',
+            },
+          ]
+        : []),
     ];
 
     return [

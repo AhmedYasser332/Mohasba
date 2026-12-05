@@ -6,10 +6,14 @@ import {
 } from '@/domain/auth-rules';
 import {
   buildSessionSetCookieHeader,
-  hashClientIp,
-  resolveClientIpForRateLimit,
+  resolveHashedClientIp,
 } from '@/server/access/guard';
-import { jsonError, jsonOk, parseJsonBody } from '@/server/http/response';
+import {
+  MAX_AUTH_BODY_BYTES,
+  jsonError,
+  jsonOk,
+  parseJsonBody,
+} from '@/server/http/response';
 import { handleAppRoute } from '@/server/http/route-handler';
 import { registerUser } from '@/server/services/auth-service';
 
@@ -32,15 +36,14 @@ export async function POST(req: Request): Promise<Response> {
       requireJsonContentType: true,
     },
     async ({ req: request, requestId, config, supabase }) => {
-      const body = await parseJsonBody(request, RegisterBodySchema, requestId);
+      const body = await parseJsonBody(request, RegisterBodySchema, requestId, {
+        maxBytes: MAX_AUTH_BODY_BYTES,
+      });
       if (!body.ok) {
         return body.response;
       }
 
-      const ip = resolveClientIpForRateLimit(request, config.isProduction);
-      const ipHash = ip
-        ? await hashClientIp(ip, config.sessionSecret ?? config.cronSecret)
-        : null;
+      const ipHash = await resolveHashedClientIp(request, config);
 
       const result = await registerUser({
         supabase,

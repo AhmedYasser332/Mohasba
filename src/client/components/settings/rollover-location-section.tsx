@@ -229,6 +229,18 @@ export function RolloverLocationSection() {
       return;
     }
 
+    const trimmedTz = ianaTimezone.trim();
+    try {
+      if (!trimmedTz) throw new Error('empty');
+      new Intl.DateTimeFormat('en-CA', { timeZone: trimmedTz });
+    } catch {
+      setFeedback({
+        text: 'المنطقة الزمنية غير صالحة (مثال: Africa/Cairo أو Asia/Riyadh).',
+        isError: true,
+      });
+      return;
+    }
+
     setBusy(true);
     setFeedback(null);
     try {

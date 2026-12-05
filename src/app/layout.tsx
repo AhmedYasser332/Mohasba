@@ -3,7 +3,6 @@ import { Readex_Pro } from 'next/font/google';
 import './globals.css';
 import './ux-tooltips.css';
 import './ux-actions-dialogs.css';
-import './ux-tutorial.css';
 import './ux-v21.css';
 
 const readexPro = Readex_Pro({
@@ -19,6 +18,11 @@ export const metadata: Metadata = {
   title: 'جدول المحاسبة',
   description: 'محاسبة يومية سريعة ومتابعة أسبوعية منضبطة تعمل بدون إنترنت.',
   manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'default',
+    title: 'جدول المحاسبة',
+  },
   icons: {
     icon: [
       { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
@@ -32,6 +36,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: '#0F5257',
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({

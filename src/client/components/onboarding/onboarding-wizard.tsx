@@ -1,5 +1,6 @@
 'use client';
 
+import '../../../app/ux-settings.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AR_STRINGS,

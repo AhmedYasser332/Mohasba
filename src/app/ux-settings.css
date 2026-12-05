@@ -698,23 +698,11 @@
   }
 }
 
-/* General Preferences */
+/* General Preferences (.pref-heading, .pref-helper, .pref-toggle-card, .pref-toggle-text live in ux-actions-dialogs.css for CellEditorDialog) */
 .pref-block {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.pref-heading {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.pref-helper {
-  font-size: 0.75rem;
-  color: var(--ink-secondary);
-  line-height: 1.5;
 }
 
 .pref-seg-group {
@@ -755,31 +743,7 @@
   font-weight: 600;
 }
 
-.pref-toggle-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px;
-  border-radius: var(--r-control);
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-canvas);
-  cursor: pointer;
-}
-
-.pref-toggle-card input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  margin-block-start: 2px;
-  accent-color: var(--accent-live);
-  flex-shrink: 0;
-}
-
-.pref-toggle-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
+/* .pref-toggle-card & .pref-toggle-text moved to ux-actions-dialogs.css */
 
 /* Desktop Crosshair Preferences Card + Live Mini Preview */
 .crosshair-prefs-card {

@@ -1,6 +1,8 @@
+import { isIP } from 'node:net';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { RuntimeConfig } from '../config';
+import type { ClientIpHeaderMode, RuntimeConfig } from '../config';
 import { jsonError } from '../http/response';
+import { fromBase64Url, toBase64Url, toHex } from '../security/encoding';
 
 export const SESSION_COOKIE_NAME = 'mohasba_session';
 export const SESSION_MAX_AGE_SECONDS = 180 * 24 * 60 * 60; // 15552000 (180 days)
@@ -21,6 +23,7 @@ export interface AuthenticatedUser {
   hasPassword: boolean;
   googleLinked: boolean;
   googleEmail: string | null;
+  lastSeenAt?: string | null;
 }
 
 export function requireOwner(
@@ -50,6 +53,16 @@ export const RATE_LIMIT_POLICIES = {
     lockMs: 120_000,
     windowMs: 15 * 60_000,
   },
+  signupVelocityIp: {
+    maxAttempts: 3,
+    lockMs: 60 * 60_000,
+    windowMs: 60 * 60_000,
+  },
+  signupVelocityGlobalOpen: {
+    maxAttempts: 30,
+    lockMs: 30 * 60_000,
+    windowMs: 60 * 60_000,
+  },
   loginIpUser: {
     maxAttempts: 5,
     lockMs: 60_000,
@@ -75,6 +88,11 @@ export const RATE_LIMIT_POLICIES = {
     lockMs: 120_000,
     windowMs: 15 * 60_000,
   },
+  resetIpUser: {
+    maxAttempts: 5,
+    lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
   resetUser: {
     maxAttempts: 5,
     lockMs: 120_000,
@@ -82,44 +100,37 @@ export const RATE_LIMIT_POLICIES = {
   },
   pushTestUser: {
     maxAttempts: 5,
+    lockMs: 120_000,
+    windowMs: 15 * 60_000,
+  },
+  ntfyTestUser: {
+    maxAttempts: 5,
+    lockMs: 15 * 60_000,
+    windowMs: 15 * 60_000,
+  },
+  pushSubscribeUser: {
+    maxAttempts: 15,
+    lockMs: 15 * 60_000,
+    windowMs: 15 * 60_000,
+  },
+  exportUser: {
+    maxAttempts: 5,
+    lockMs: 15 * 60_000,
+    windowMs: 15 * 60_000,
+  },
+  importUser: {
+    maxAttempts: 10,
+    lockMs: 15 * 60_000,
+    windowMs: 15 * 60_000,
+  },
+  googleAuthIp: {
+    maxAttempts: 20,
     lockMs: 15 * 60_000,
     windowMs: 15 * 60_000,
   },
 } as const satisfies Record<string, RateLimitPolicy>;
 
 const encoder = new TextEncoder();
-
-function toHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += (bytes[i] ?? 0).toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i] ?? 0);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(input: string): Uint8Array | null {
-  try {
-    const padded = input.replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (padded.length % 4)) % 4;
-    const base64 = padded + '='.repeat(padLen);
-    const binary = atob(base64);
-    const out = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      out[i] = binary.charCodeAt(i);
-    }
-    return out;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Constant-time equality over SHA-256 digests so string length & prefix never leak via timing.
@@ -306,30 +317,71 @@ export function isSetupIncomplete(config: RuntimeConfig): boolean {
   );
 }
 
-export function extractClientIp(req: Request): string | null {
-  const cfIp = req.headers.get('cf-connecting-ip')?.trim();
-  if (cfIp) {
-    return cfIp;
+function normalizeValidatedIp(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  // Strip optional brackets on IPv6 literals
+  const cleaned =
+    trimmed.startsWith('[') && trimmed.endsWith(']')
+      ? trimmed.slice(1, -1)
+      : trimmed;
+  return isIP(cleaned) !== 0 ? cleaned : null;
+}
+
+function extractRightmostValidXffIp(xff: string | null): string | null {
+  if (!xff) return null;
+  const parts = xff.split(',');
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const ip = normalizeValidatedIp(parts[i]);
+    if (ip) return ip;
   }
-  const xff = req.headers.get('x-forwarded-for');
-  if (xff) {
-    const first = xff.split(',')[0]?.trim();
-    if (first) {
-      return first;
-    }
+  return null;
+}
+
+export function extractClientIp(
+  req: Request,
+  mode: ClientIpHeaderMode = 'caddy',
+): string | null {
+  if (mode === 'cloudflare') {
+    const cfIp = normalizeValidatedIp(req.headers.get('cf-connecting-ip'));
+    if (cfIp) return cfIp;
+    return extractRightmostValidXffIp(req.headers.get('x-forwarded-for'));
   }
+
+  if (mode === 'caddy') {
+    // Caddy's default reverse_proxy appends the verified peer IP to X-Forwarded-For,
+    // whereas client-supplied X-Real-Ip / X-Real-Client-Ip pass through unless stripped.
+    return extractRightmostValidXffIp(req.headers.get('x-forwarded-for'));
+  }
+
+  // In 'direct' mode (no trusted reverse proxy), never trust client-supplied forwarding headers.
   return null;
 }
 
 export function resolveClientIpForRateLimit(
   req: Request,
   isProduction: boolean,
+  mode: ClientIpHeaderMode = 'caddy',
 ): string | null {
-  const ip = extractClientIp(req);
+  const ip = extractClientIp(req, mode);
   if (ip) {
     return ip;
   }
   return isProduction ? 'unknown' : null;
+}
+
+export async function resolveHashedClientIp(
+  req: Request,
+  config: RuntimeConfig,
+): Promise<string | null> {
+  const ip = resolveClientIpForRateLimit(
+    req,
+    config.isProduction,
+    config.clientIpHeaderMode ?? 'caddy',
+  );
+  if (!ip) return null;
+  const secret = config.sessionSecret ?? (config.isProduction ? null : DEV_FALLBACK_SESSION_SECRET);
+  return hashRateLimitInput(ip, secret);
 }
 
 export async function hashRateLimitInput(
@@ -465,17 +517,18 @@ export async function clearRateLimitBucket(
 
 function getAllowedOrigins(req: Request, config: RuntimeConfig): Set<string> {
   const allowed = new Set<string>();
+  if (config.appUrl) {
+    try {
+      allowed.add(new URL(config.appUrl).origin);
+      return allowed;
+    } catch {
+      // fall through to request origin if APP_URL is malformed
+    }
+  }
   try {
     allowed.add(new URL(req.url).origin);
   } catch {
     // ignore
-  }
-  if (config.appUrl) {
-    try {
-      allowed.add(new URL(config.appUrl).origin);
-    } catch {
-      // ignore
-    }
   }
   return allowed;
 }
@@ -544,11 +597,13 @@ export async function guardAppRequest(
     requireJsonContentType?: boolean;
   } = {},
 ): Promise<
-  { ok: true; user: AuthenticatedUser | null } | { ok: false; response: Response }
+  | { ok: true; user: AuthenticatedUser | null }
+  | { ok: false; code: string; response: Response }
 > {
   if (isSetupIncomplete(config)) {
     return {
       ok: false,
+      code: 'SETUP_INCOMPLETE',
       response: jsonError({
         status: 503,
         code: 'SETUP_INCOMPLETE',
@@ -576,13 +631,18 @@ export async function guardAppRequest(
     );
     const parsed = token ? await verifySessionToken(token, config) : null;
     if (!parsed) {
+      const clearHeaders = token
+        ? { 'set-cookie': buildLogoutSetCookieHeader(req, config) }
+        : undefined;
       return {
         ok: false,
+        code: 'AUTH_REQUIRED',
         response: jsonError({
           status: 401,
           code: 'AUTH_REQUIRED',
           message: 'Authentication is required.',
           requestId,
+          headers: clearHeaders,
         }),
       };
     }
@@ -596,13 +656,14 @@ export async function guardAppRequest(
       google_sub?: unknown;
       google_email?: unknown;
       password_hash?: unknown;
+      last_seen_at?: unknown;
     } | null = null;
     let dbError: { message?: string } | null = null;
     try {
       const result = await supabase
         .from('users')
         .select(
-          'id, username, session_version, is_active, display_name, google_sub, google_email, password_hash',
+          'id, username, session_version, is_active, display_name, google_sub, google_email, password_hash, last_seen_at',
         )
         .eq('id', parsed.userId)
         .maybeSingle();
@@ -617,6 +678,7 @@ export async function guardAppRequest(
     if (dbError) {
       return {
         ok: false,
+        code: 'SERVICE_UNAVAILABLE',
         response: jsonError({
           status: 503,
           code: 'SERVICE_UNAVAILABLE',
@@ -626,18 +688,44 @@ export async function guardAppRequest(
       };
     }
 
-    if (
-      !data ||
-      data.is_active !== true ||
-      Number(data.session_version) !== parsed.sessionVersion
-    ) {
+    if (!data) {
       return {
         ok: false,
+        code: 'AUTH_REQUIRED',
         response: jsonError({
           status: 401,
           code: 'AUTH_REQUIRED',
           message: 'Session is invalid or has been revoked.',
           requestId,
+          headers: { 'set-cookie': buildLogoutSetCookieHeader(req, config) },
+        }),
+      };
+    }
+
+    if (data.is_active !== true) {
+      return {
+        ok: false,
+        code: 'ACCOUNT_SUSPENDED',
+        response: jsonError({
+          status: 401,
+          code: 'ACCOUNT_SUSPENDED',
+          message: 'Account has been suspended.',
+          requestId,
+          headers: { 'set-cookie': buildLogoutSetCookieHeader(req, config) },
+        }),
+      };
+    }
+
+    if (Number(data.session_version) !== parsed.sessionVersion) {
+      return {
+        ok: false,
+        code: 'SESSION_REVOKED',
+        response: jsonError({
+          status: 401,
+          code: 'SESSION_REVOKED',
+          message: 'Session has been signed out from another device.',
+          requestId,
+          headers: { 'set-cookie': buildLogoutSetCookieHeader(req, config) },
         }),
       };
     }
@@ -656,6 +744,10 @@ export async function guardAppRequest(
         ? data.google_email.trim()
         : null;
     const passwordHash = String(data.password_hash ?? '');
+    const lastSeenAt =
+      typeof data.last_seen_at === 'string' && data.last_seen_at.length > 0
+        ? data.last_seen_at
+        : null;
 
     authenticatedUser = {
       id: String(data.id),
@@ -665,9 +757,12 @@ export async function guardAppRequest(
       isOwner: Boolean(
         config.ownerUsername && username.toLowerCase() === config.ownerUsername,
       ),
-      hasPassword: passwordHash.startsWith('pbkdf2_sha256$'),
+      hasPassword:
+        passwordHash.startsWith('pbkdf2_sha256$') ||
+        passwordHash.startsWith('scrypt$'),
       googleLinked: Boolean(googleSub),
       googleEmail,
+      lastSeenAt,
     };
   }
 
@@ -676,6 +771,7 @@ export async function guardAppRequest(
     if (!csrf.ok) {
       return {
         ok: false,
+        code: csrf.code,
         response: jsonError({
           status: 403,
           code: csrf.code,

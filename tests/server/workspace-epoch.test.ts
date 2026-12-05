@@ -230,9 +230,13 @@ describe('Atomic workspace_epoch in sync-service', () => {
       return true;
     });
 
-    expect(rpcCalls).toHaveLength(2);
-    expect(rpcCalls[0]?.args.p_expected_workspace_epoch).toBe(2);
-    expect(rpcCalls[1]?.args.p_expected_workspace_epoch).toBe(2);
+    const commitRpcCalls = rpcCalls.filter((c) => c.fn === 'commit_sync_batch');
+    expect(commitRpcCalls).toHaveLength(2);
+    expect(commitRpcCalls[0]?.args.p_expected_workspace_epoch).toBe(2);
+    expect(commitRpcCalls[1]?.args.p_expected_workspace_epoch).toBe(2);
+    expect(
+      rpcCalls.filter((c) => c.fn === 'fetch_daily_logs_by_cells'),
+    ).toHaveLength(2);
   });
 
   it('checks expectedWorkspaceEpoch via commit_sync_batch even when commitItems.length === 0 and rejectedSummaries.length > 0 (TOCTOU concurrent reset)', async () => {
@@ -289,9 +293,10 @@ describe('Atomic workspace_epoch in sync-service', () => {
       return true;
     });
 
-    expect(rpcCalls).toHaveLength(1);
-    expect(rpcCalls[0]?.fn).toBe('commit_sync_batch');
-    expect(rpcCalls[0]?.args).toEqual({
+    const commitRpcCalls = rpcCalls.filter((c) => c.fn === 'commit_sync_batch');
+    expect(commitRpcCalls).toHaveLength(1);
+    expect(commitRpcCalls[0]?.fn).toBe('commit_sync_batch');
+    expect(commitRpcCalls[0]?.args).toEqual({
       p_user_id: USER_ID,
       p_items: [],
       p_expected_workspace_epoch: 2,

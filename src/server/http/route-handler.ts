@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   guardAppRequest,
+  requireOwner,
   type AuthenticatedUser,
 } from '../access/guard';
 import { loadRuntimeConfig, type RuntimeConfig } from '../config';
@@ -142,15 +143,16 @@ export async function handleAppRoute(
     const dbMs = computeMergedIntervalMs(dbIntervals);
     const dbCalls = dbIntervals.length;
     const guardCode =
-      guard.response.status === 401
+      guard.code ||
+      (guard.response.status === 401
         ? 'AUTH_REQUIRED'
         : guard.response.status === 403
           ? 'CSRF_REJECTED'
           : guard.response.status === 415
             ? 'UNSUPPORTED_MEDIA_TYPE'
             : guard.response.status === 503
-              ? 'SETUP_INCOMPLETE'
-              : 'GUARD_REJECTED';
+              ? 'SERVICE_UNAVAILABLE'
+              : 'GUARD_REJECTED');
     logAccess({
       requestId,
       route: options.route,
@@ -206,6 +208,7 @@ export async function handleAppRoute(
           code: err.code,
           message: err.message,
           details: err.details,
+          headers: err.headers,
           requestId,
         }),
         { totalMs, dbMs, dbCalls, requestId },
@@ -300,4 +303,24 @@ export async function handleAuthedAppRoute(
       return handler({ ...ctx, user: ctx.user });
     },
   );
+}
+
+/**
+ * Compile-time guarantee for Owner Panel routes:
+ * enforces `requireAuth: true` AND `user.isOwner === true` at the wrapper boundary.
+ */
+export async function handleOwnerAppRoute(
+  req: Request,
+  options: {
+    route: string;
+    requireCsrf?: boolean;
+    requireJsonContentType?: boolean;
+  },
+  handler: (ctx: AuthedRouteContext) => Promise<Response>,
+): Promise<Response> {
+  return handleAuthedAppRoute(req, options, async (ctx) => {
+    const denied = requireOwner(ctx.user, ctx.requestId);
+    if (denied) return denied;
+    return handler(ctx);
+  });
 }

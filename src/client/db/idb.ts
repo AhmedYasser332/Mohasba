@@ -184,10 +184,29 @@ export async function openClientDb(
       await db.put('meta', { key: 'schema_version', value: DB_VERSION });
     }
     return db;
+  }).catch((err) => {
+    // Evict rejected handle so transient open failures never permanently lock the tab (REL-04)
+    dbPromises.delete(dbName);
+    openInstances.delete(dbName);
+    throw err;
   });
 
   dbPromises.set(dbName, promise);
   return promise;
+}
+
+/**
+ * Evicts a broken/closed cached IDB handle so subsequent calls reopen cleanly.
+ */
+export function resetClientDbHandle(dbName: string = DEFAULT_DB_NAME): void {
+  const inst = openInstances.get(dbName);
+  openInstances.delete(dbName);
+  dbPromises.delete(dbName);
+  try {
+    inst?.close();
+  } catch {
+    // ignore
+  }
 }
 
 /**
@@ -212,6 +231,34 @@ export async function closeClientDb(dbName?: string): Promise<void> {
   await Promise.all(keys.map((k) => closeClientDb(k)));
 }
 
+function isClosingIdbError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name ?? '') : '';
+  const msg =
+    'message' in err ? String((err as { message?: unknown }).message ?? '') : '';
+  return (
+    name === 'InvalidStateError' ||
+    /database connection is closing|connection is closing/i.test(msg)
+  );
+}
+
+async function withIdbRetry<T>(
+  dbName: string,
+  op: (db: IDBPDatabase<MohasbaIdbSchema>) => Promise<T>,
+): Promise<T> {
+  try {
+    const db = await openClientDb(dbName);
+    return await op(db);
+  } catch (err) {
+    if (!isClosingIdbError(err)) {
+      throw err;
+    }
+    resetClientDbHandle(dbName);
+    const reopened = await openClientDb(dbName);
+    return await op(reopened);
+  }
+}
+
 /**
  * Executes an atomic read-only transaction across one or more stores.
  */
@@ -220,11 +267,12 @@ export async function runReadOnlyTx<S extends StoreName, T>(
   fn: (tx: IDBPTransaction<MohasbaIdbSchema, readonly S[], 'readonly'>) => Promise<T>,
   dbName: string = DEFAULT_DB_NAME,
 ): Promise<T> {
-  const db = await openClientDb(dbName);
-  const tx = db.transaction(stores, 'readonly');
-  const result = await fn(tx);
-  await tx.done;
-  return result;
+  return withIdbRetry(dbName, async (db) => {
+    const tx = db.transaction(stores, 'readonly');
+    const result = await fn(tx);
+    await tx.done;
+    return result;
+  });
 }
 
 /**
@@ -235,11 +283,12 @@ export async function runReadWriteTx<S extends StoreName, T>(
   fn: (tx: IDBPTransaction<MohasbaIdbSchema, readonly S[], 'readwrite'>) => Promise<T>,
   dbName: string = DEFAULT_DB_NAME,
 ): Promise<T> {
-  const db = await openClientDb(dbName);
-  const tx = db.transaction(stores, 'readwrite');
-  const result = await fn(tx);
-  await tx.done;
-  return result;
+  return withIdbRetry(dbName, async (db) => {
+    const tx = db.transaction(stores, 'readwrite');
+    const result = await fn(tx);
+    await tx.done;
+    return result;
+  });
 }
 
 /**
@@ -266,18 +315,20 @@ export async function getSnapshotValue<K extends SnapshotKey>(
   key: K,
   dbName: string = DEFAULT_DB_NAME,
 ): Promise<SnapshotValueMap[K] | null> {
-  const db = await openClientDb(dbName);
-  const record = await db.get('snapshot', key);
-  return record ? (record.value as SnapshotValueMap[K]) : null;
+  return withIdbRetry(dbName, async (db) => {
+    const record = await db.get('snapshot', key);
+    return record ? (record.value as SnapshotValueMap[K]) : null;
+  });
 }
 
 export async function getMetaValue<K extends MetaKey>(
   key: K,
   dbName: string = DEFAULT_DB_NAME,
 ): Promise<MetaValueMap[K] | null> {
-  const db = await openClientDb(dbName);
-  const record = await db.get('meta', key);
-  return record ? (record.value as MetaValueMap[K]) : null;
+  return withIdbRetry(dbName, async (db) => {
+    const record = await db.get('meta', key);
+    return record ? (record.value as MetaValueMap[K]) : null;
+  });
 }
 
 export async function setMetaValue<K extends MetaKey>(
@@ -285,20 +336,19 @@ export async function setMetaValue<K extends MetaKey>(
   value: MetaValueMap[K],
   dbName: string = DEFAULT_DB_NAME,
 ): Promise<void> {
-  const db = await openClientDb(dbName);
-  await db.put('meta', { key, value });
+  return withIdbRetry(dbName, async (db) => {
+    await db.put('meta', { key, value });
+  });
 }
 
 export async function getAllLogs(
   dbName: string = DEFAULT_DB_NAME,
 ): Promise<LocalDailyLog[]> {
-  const db = await openClientDb(dbName);
-  return db.getAll('logs');
+  return withIdbRetry(dbName, (db) => db.getAll('logs'));
 }
 
 export async function getAllOutboxItems(
   dbName: string = DEFAULT_DB_NAME,
 ): Promise<OutboxItem[]> {
-  const db = await openClientDb(dbName);
-  return db.getAllFromIndex('outbox', 'by_created_at');
+  return withIdbRetry(dbName, (db) => db.getAllFromIndex('outbox', 'by_created_at'));
 }

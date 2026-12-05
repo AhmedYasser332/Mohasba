@@ -57,18 +57,40 @@ export async function POST(req: Request): Promise<Response> {
     return auth.response;
   }
 
-  const supabase = createServerSupabaseClient(config);
+  let dbCalls = 0;
+  let dbMs = 0;
+  const supabase = createServerSupabaseClient(config, {
+    onFetchTiming: (ev) => {
+      dbCalls += 1;
+      dbMs += ev.ms;
+    },
+  });
 
   try {
     const summary = await runCronTick(config, supabase, { requestId });
+    const totalMs = performance.now() - startMs;
     logAccess({
       requestId,
       route: '/api/cron/tick',
       method: 'POST',
       status: 200,
-      ms: performance.now() - startMs,
+      ms: totalMs,
+      dbMs,
+      dbCalls,
+      errorDetails: {
+        users_evaluated: summary.users_evaluated,
+        dispatched_count: summary.dispatched_count,
+        failed_count: summary.failed_count,
+        failed_users_count: summary.failed_users_count,
+        pruned: summary.pruned,
+      },
     });
-    return jsonOk(summary, { requestId });
+    return jsonOk(summary, {
+      requestId,
+      headers: {
+        'server-timing': `total;dur=${Math.round(totalMs * 10) / 10}, db;dur=${Math.round(dbMs * 10) / 10};desc="calls=${dbCalls}"`,
+      },
+    });
   } catch (err) {
     await writeAuditLog(supabase, {
       level: 'ERROR',
@@ -79,13 +101,16 @@ export async function POST(req: Request): Promise<Response> {
       error: err,
     });
 
+    const totalMs = performance.now() - startMs;
     logAccess({
       level: 'ERROR',
       requestId,
       route: '/api/cron/tick',
       method: 'POST',
       status: 500,
-      ms: performance.now() - startMs,
+      ms: totalMs,
+      dbMs,
+      dbCalls,
       code: 'INTERNAL_ERROR',
     });
 

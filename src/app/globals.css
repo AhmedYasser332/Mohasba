@@ -3547,5 +3547,9 @@ table.analytics-table {
   }
 }
 
-@import "./ux-week.css";
-@import "./ux-settings.css";
+/* Off-screen mobile/qadaa row rendering optimization (PERF-08) */
+.m-whoop-row,
+.qadaa-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}

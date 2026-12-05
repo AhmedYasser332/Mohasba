@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import React, {
   useCallback,
   useEffect,
@@ -16,6 +17,7 @@ import {
   getShortcutDefinition,
   isSafeInternalHref,
   isShortcutCustomized,
+  isValidCalendarIsoDate,
   matchesShortcutEvent,
   resolveEffectiveShortcuts,
   shouldShowWhatsNewModal,
@@ -30,19 +32,17 @@ import {
   recordDebugEvent,
 } from '../observability/debug-log';
 import { usePersistedNullableBoolean } from '../utils/disclosure-storage';
+import { downloadJsonBlob } from '../utils/download';
 import {
   applyFontScaleToDocument,
   useFontScalePrefs,
 } from '../utils/font-scale-prefs';
 import { AnnouncementBanner, AnnouncementModal } from './announcement-banner';
 import { AppDialog } from './app-dialog';
-import { AuthGate } from './auth-gate';
 import { BellInbox, type BellInboxTab } from './bell-inbox';
 import { CelebrationLayer } from './celebration-layer';
-import {
-  CellEditorDialog,
-  type CellEditorTarget,
-} from './cell-editor-dialog';
+import { ViewErrorBoundary } from './view-error-boundary';
+import type { CellEditorTarget } from './cell-editor-dialog';
 import { EpochMismatchDialog } from './epoch-mismatch-dialog';
 import {
   IconAnalytics,
@@ -59,15 +59,54 @@ import {
   IconSun,
   IconX,
 } from './icons';
-import { OnboardingWizard } from './onboarding/onboarding-wizard';
-import { OnboardingTutorial } from './onboarding-tutorial';
 import { Tooltip } from './tooltip';
-import { WhatsNewModal } from './whats-new-modal';
-import { AnalyticsView } from './views/analytics-view';
 import { NowView } from './views/now-view';
-import { QadaaView } from './views/qadaa-view';
-import { SettingsView } from './views/settings-view';
-import { WeekView } from './views/week-view';
+
+const ViewChunkLoading = () => (
+  <section className="panel" aria-busy="true">
+    <div className="empty-state">
+      <span>جاري التحميل...</span>
+    </div>
+  </section>
+);
+
+const AuthGate = dynamic(
+  () => import('./auth-gate').then((m) => m.AuthGate),
+  { loading: ViewChunkLoading },
+);
+const OnboardingWizard = dynamic(
+  () =>
+    import('./onboarding/onboarding-wizard').then((m) => m.OnboardingWizard),
+  { loading: ViewChunkLoading },
+);
+const OnboardingTutorial = dynamic(
+  () => import('./onboarding-tutorial').then((m) => m.OnboardingTutorial),
+  { ssr: false },
+);
+const CellEditorDialog = dynamic(
+  () => import('./cell-editor-dialog').then((m) => m.CellEditorDialog),
+  { ssr: false },
+);
+const WhatsNewModal = dynamic(
+  () => import('./whats-new-modal').then((m) => m.WhatsNewModal),
+  { ssr: false },
+);
+const WeekView = dynamic(
+  () => import('./views/week-view').then((m) => m.WeekView),
+  { loading: ViewChunkLoading },
+);
+const QadaaView = dynamic(
+  () => import('./views/qadaa-view').then((m) => m.QadaaView),
+  { loading: ViewChunkLoading },
+);
+const AnalyticsView = dynamic(
+  () => import('./views/analytics-view').then((m) => m.AnalyticsView),
+  { loading: ViewChunkLoading },
+);
+const SettingsView = dynamic(
+  () => import('./views/settings-view').then((m) => m.SettingsView),
+  { loading: ViewChunkLoading },
+);
 
 type AppView = 'now' | 'week' | 'qadaa' | 'analytics' | 'settings';
 type ThemeMode = 'light' | 'dark';
@@ -99,7 +138,7 @@ function parseUrlParams(search: string): UrlParamsState {
       : 'now';
   const rawDate = params.get('date');
   const date =
-    rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+    rawDate && isValidCalendarIsoDate(rawDate) ? rawDate : null;
   return {
     view,
     period: params.get('period'),
@@ -244,7 +283,10 @@ export function MohasbaAppShell() {
   const {
     hydrated,
     authStatus,
+    storageErrorMessage,
+    retryBoot,
     currentUser,
+    activeWindowResolution,
     epochMismatch,
     bellAnnouncements,
     markBellRead,
@@ -271,11 +313,11 @@ export function MohasbaAppShell() {
     retryAttentionItem,
     discardAttentionItem,
     exportAndDiscardAttentionItem,
-    buildOfflineExport,
     login,
     register,
     completeGoogleSignup,
     resetPasswordWithToken,
+    clearLocalOfflineData,
     initOnboarding,
     importBackupChunk,
     signOut,
@@ -334,19 +376,23 @@ export function MohasbaAppShell() {
     whatsNewDismissedForUserId === currentUserDismissKey;
 
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    if (typeof window === 'undefined') {
       return;
     }
-    const checkTutorial = () => {
-      setTutorialOverlayOpen(
-        document.querySelector('[data-testid="onboarding-tutorial-overlay"]') !==
-          null,
+    const handleTutorialOpenChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ open?: boolean }>).detail;
+      setTutorialOverlayOpen(Boolean(detail?.open));
+    };
+    window.addEventListener(
+      'mohasba:tutorial-open-change',
+      handleTutorialOpenChange,
+    );
+    return () => {
+      window.removeEventListener(
+        'mohasba:tutorial-open-change',
+        handleTutorialOpenChange,
       );
     };
-    checkTutorial();
-    const observer = new MutationObserver(checkTutorial);
-    observer.observe(document.body, { childList: true });
-    return () => observer.disconnect();
   }, []);
 
   const syncWrapRef = useRef<HTMLDivElement | null>(null);
@@ -474,9 +520,33 @@ export function MohasbaAppShell() {
       setSignedOutNotice(false);
       syncFromLocation();
     };
+    const onNotificationNavigate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ url?: string }>).detail;
+      if (!detail?.url) return;
+      try {
+        const parsed = new URL(detail.url, window.location.origin);
+        if (parsed.origin !== window.location.origin) return;
+        const nextState = parseUrlParams(parsed.search);
+        setUserNavigated(true);
+        setUrlState(nextState);
+        window.history.pushState(null, '', buildSearchString(nextState));
+      } catch {
+        // ignore invalid notification URL
+      }
+    };
     syncFromLocation();
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener(
+      'mohasba:notification-navigate',
+      onNotificationNavigate,
+    );
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener(
+        'mohasba:notification-navigate',
+        onNotificationNavigate,
+      );
+    };
   }, []);
 
   const updateUrlState = useCallback(
@@ -968,44 +1038,80 @@ export function MohasbaAppShell() {
       }
 
       const logs = Array.isArray(parsed.daily_logs) ? parsed.daily_logs : [];
+      const totalChunks = Math.max(1, Math.ceil(logs.length / 200));
       const firstBatch = logs.slice(0, 200);
-      const firstRes = await importBackupChunk({
-        schema_version: 1,
-        settings: {
-          ...parsed.settings,
-          onboarding_completed: true,
-        },
-        periods: parsed.periods ?? [],
-        actions: parsed.actions ?? [],
-        target_versions: parsed.target_versions ?? [],
-        daily_logs: firstBatch,
-      });
+      let anyChunkCommitted = false;
 
-      if (!firstRes.ok) {
-        setOnboardingError(
-          firstRes.errorMessage ?? AR_STRINGS.errors.genericError,
-        );
-        return;
-      }
-
-      const remapMode = (firstRes.data as { remap_mode?: string } | undefined)
-        ?.remap_mode;
-
-      for (let i = 200; i < logs.length; i += 200) {
-        const chunk = logs.slice(i, i + 200);
-        const chunkRes = await importBackupChunk({
-          schema_version: 1,
-          ...(remapMode ? { remap_mode: remapMode } : {}),
-          daily_logs: chunk,
+      const sendChunkWithRetry = async (
+        payload: Record<string, unknown>,
+        isFinal: boolean,
+      ) => {
+        const res = await importBackupChunk(payload, {
+          bumpWorkspaceEpoch: isFinal,
+          skipRefresh: true,
         });
-        if (!chunkRes.ok) {
+        if (res.ok || (res.errorCode && res.errorCode !== 'NETWORK_ERROR')) {
+          return res;
+        }
+        return importBackupChunk(payload, {
+          bumpWorkspaceEpoch: isFinal,
+          skipRefresh: true,
+        });
+      };
+
+      try {
+        const firstRes = await sendChunkWithRetry(
+          {
+            schema_version: 1,
+            settings: {
+              ...parsed.settings,
+              onboarding_completed: true,
+            },
+            periods: parsed.periods ?? [],
+            actions: parsed.actions ?? [],
+            target_versions: parsed.target_versions ?? [],
+            daily_logs: firstBatch,
+          },
+          totalChunks === 1,
+        );
+
+        if (!firstRes.ok) {
           setOnboardingError(
-            chunkRes.errorMessage ?? AR_STRINGS.errors.genericError,
+            firstRes.errorMessage ?? AR_STRINGS.errors.genericError,
           );
           return;
         }
+        anyChunkCommitted = true;
+
+        const remapMode = firstRes.data?.remap_mode;
+        const targetIdRemap = firstRes.data?.target_id_remap;
+
+        for (let i = 200; i < logs.length; i += 200) {
+          const chunk = logs.slice(i, i + 200);
+          const isFinal = i + 200 >= logs.length;
+          const chunkRes = await sendChunkWithRetry(
+            {
+              schema_version: 1,
+              ...(remapMode ? { remap_mode: remapMode } : {}),
+              ...(targetIdRemap && Object.keys(targetIdRemap).length > 0
+                ? { target_id_remap: targetIdRemap }
+                : {}),
+              daily_logs: chunk,
+            },
+            isFinal,
+          );
+          if (!chunkRes.ok) {
+            setOnboardingError(
+              chunkRes.errorMessage ?? AR_STRINGS.errors.genericError,
+            );
+            return;
+          }
+        }
+      } finally {
+        if (anyChunkCommitted) {
+          await refreshBootstrap({ full: true });
+        }
       }
-      await refreshBootstrap({ full: true });
     } catch {
       setOnboardingError('تعذر قراءة ملف JSON.');
     } finally {
@@ -1014,30 +1120,12 @@ export function MohasbaAppShell() {
     }
   };
 
-  const handleDownloadEmergencyExport = async () => {
-    const data = await buildOfflineExport();
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `mohasba-emergency-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const handleExportAndDiscard = async (mutationId: string) => {
     const res = await exportAndDiscardAttentionItem(mutationId);
-    const blob = new Blob([JSON.stringify(res.emergencySnapshot, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `mohasba-attention-${mutationId.slice(0, 8)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadJsonBlob(
+      res.emergencySnapshot,
+      `mohasba-attention-${mutationId.slice(0, 8)}.json`,
+    );
   };
 
   const attentionItems = useMemo(
@@ -1068,7 +1156,18 @@ export function MohasbaAppShell() {
   const qadaaCount = openQadaaQueue.length;
   const isOverviewActive =
     showWorkspaceViews && effectiveUrlState.view === 'week' && oneGlanceMode;
-  const effectiveSelectedDate = effectiveUrlState.date ?? todayIslamicDate ?? '';
+  // Under MIDNIGHT rollover between 00:00 and Fajr, an active overnight window (e.g. Isha -> Fajr)
+  // belongs to yesterday's date; keep overnightLiveDate independent of period selection so
+  // navigating back to (today, null) never snaps unexpectedly to yesterday (REL-06).
+  const overnightLiveDate =
+    settings?.rollover_mode === 'MIDNIGHT' &&
+    activeWindowResolution?.primaryWindow?.islamicDate
+      ? activeWindowResolution.primaryWindow.islamicDate
+      : (todayIslamicDate ?? '');
+  const defaultLiveDate = !effectiveUrlState.period
+    ? overnightLiveDate
+    : (todayIslamicDate ?? '');
+  const effectiveSelectedDate = effectiveUrlState.date ?? defaultLiveDate;
 
   const themeTooltipLabel =
     theme === 'light'
@@ -1594,6 +1693,43 @@ export function MohasbaAppShell() {
             </div>
           )}
 
+          {/* Storage Error Recovery (REL-04) */}
+          {authStatus === 'storage_error' && (
+            <section className="panel auth-gate-wrap" role="alert">
+              <div className="panel-header">
+                <h2 className="panel-title">تعذر فتح التخزين المحلي في المتصفح</h2>
+              </div>
+              <div className="p-4 flex flex-col gap-3 text-sm">
+                <p className="m-0 text-[var(--ink-secondary)] leading-relaxed">
+                  يحتاج جدول المحاسبة إلى IndexedDB للعمل بدون إنترنت. قد يحدث
+                  هذا في وضع التصفح الخاص (Incognito) أو عند امتلاء مساحة
+                  التخزين.
+                </p>
+                {storageErrorMessage && (
+                  <p className="m-0 text-xs text-[var(--ink-muted)]" dir="ltr">
+                    {storageErrorMessage}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={retryBoot}
+                  >
+                    إعادة المحاولة
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => window.location.reload()}
+                  >
+                    تحديث الصفحة
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* Setup Incomplete */}
           {authStatus === 'setup_incomplete' && (
             <section className="panel auth-gate-wrap">
@@ -1624,7 +1760,7 @@ export function MohasbaAppShell() {
               onRegister={register}
               onCompleteGoogleSignup={completeGoogleSignup}
               onResetPasswordWithToken={resetPasswordWithToken}
-              onDownloadEmergencyExport={handleDownloadEmergencyExport}
+              onClearLocalOfflineData={clearLocalOfflineData}
               onSuccess={() => {
                 setShellMessage(null);
                 setSignedOutNotice(false);
@@ -1667,107 +1803,117 @@ export function MohasbaAppShell() {
             <AnnouncementBanner onNavigateHref={navigateInternalHref} />
           )}
 
-          {/* 5 Core Views (Eagerly Bundled for Offline Tab Switching) */}
-          {showWorkspaceViews && effectiveUrlState.view === 'now' && (
-            <NowView
-              selectedDate={effectiveSelectedDate}
-              onSelectDate={(d) =>
-                updateUrlState(
-                  {
-                    ...effectiveUrlState,
-                    view: 'now',
-                    date: d === todayIslamicDate ? null : d,
-                    section: null,
-                  },
-                  'replace',
-                )
-              }
-              selectedPeriodId={effectiveUrlState.period}
-              onSelectPeriodId={(periodId) =>
-                updateUrlState(
-                  {
-                    ...effectiveUrlState,
-                    view: 'now',
-                    period: periodId,
-                    section: null,
-                  },
-                  'replace',
-                )
-              }
-              onSelectDateAndPeriod={(d, periodId) =>
-                updateUrlState(
-                  {
-                    ...effectiveUrlState,
-                    view: 'now',
-                    date: d === todayIslamicDate ? null : d,
-                    period: periodId,
-                    section: null,
-                  },
-                  'replace',
-                )
-              }
-              onResetToToday={() =>
-                updateUrlState(
-                  {
-                    ...effectiveUrlState,
-                    view: 'now',
-                    date: null,
-                    period: null,
-                    section: null,
-                  },
-                  'replace',
-                )
-              }
-              onNavigateToCatchUp={() => handleNavigate('qadaa', 'catchup')}
-              onOpenCellEditor={(target) => setCellEditorTarget(target)}
-              onActionFeedback={handleActionFeedback}
-            />
-          )}
+          {/* 5 Core Views wrapped in Arabic RTL ViewErrorBoundary (REL-03, OPS-06) */}
+          {showWorkspaceViews && (
+            <ViewErrorBoundary viewName={effectiveUrlState.view}>
+              {effectiveUrlState.view === 'now' && (
+                <NowView
+                  selectedDate={effectiveSelectedDate}
+                  onSelectDate={(d) =>
+                    updateUrlState(
+                      {
+                        ...effectiveUrlState,
+                        view: 'now',
+                        date:
+                          d === overnightLiveDate && !effectiveUrlState.period
+                            ? null
+                            : d,
+                        section: null,
+                      },
+                      'replace',
+                    )
+                  }
+                  selectedPeriodId={effectiveUrlState.period}
+                  onSelectPeriodId={(periodId) =>
+                    updateUrlState(
+                      {
+                        ...effectiveUrlState,
+                        view: 'now',
+                        date:
+                          effectiveUrlState.date ??
+                          (overnightLiveDate !== todayIslamicDate
+                            ? overnightLiveDate
+                            : null),
+                        period: periodId,
+                        section: null,
+                      },
+                      'replace',
+                    )
+                  }
+                  onSelectDateAndPeriod={(d, periodId) =>
+                    updateUrlState(
+                      {
+                        ...effectiveUrlState,
+                        view: 'now',
+                        date: d === overnightLiveDate && !periodId ? null : d,
+                        period: periodId,
+                        section: null,
+                      },
+                      'replace',
+                    )
+                  }
+                  onResetToToday={() =>
+                    updateUrlState(
+                      {
+                        ...effectiveUrlState,
+                        view: 'now',
+                        date: null,
+                        period: null,
+                        section: null,
+                      },
+                      'replace',
+                    )
+                  }
+                  onNavigateToCatchUp={() => handleNavigate('qadaa', 'catchup')}
+                  onOpenCellEditor={(target) => setCellEditorTarget(target)}
+                  onActionFeedback={handleActionFeedback}
+                />
+              )}
 
-          {showWorkspaceViews && effectiveUrlState.view === 'week' && (
-            <WeekView
-              oneGlanceMode={oneGlanceMode}
-              onSetOneGlanceMode={handleSetOneGlance}
-              onOpenCellEditor={(target) => setCellEditorTarget(target)}
-              onActionFeedback={handleActionFeedback}
-            />
-          )}
+              {effectiveUrlState.view === 'week' && (
+                <WeekView
+                  oneGlanceMode={oneGlanceMode}
+                  onSetOneGlanceMode={handleSetOneGlance}
+                  onOpenCellEditor={(target) => setCellEditorTarget(target)}
+                  onActionFeedback={handleActionFeedback}
+                />
+              )}
 
-          {showWorkspaceViews && effectiveUrlState.view === 'qadaa' && (
-            <QadaaView
-              activeTab={effectiveUrlState.tab}
-              onSelectTab={(tab) =>
-                updateUrlState(
-                  { ...effectiveUrlState, view: 'qadaa', tab, section: null },
-                  'replace',
-                )
-              }
-              onOpenCellEditor={(target) => setCellEditorTarget(target)}
-              onActionFeedback={handleActionFeedback}
-            />
-          )}
+              {effectiveUrlState.view === 'qadaa' && (
+                <QadaaView
+                  activeTab={effectiveUrlState.tab}
+                  onSelectTab={(tab) =>
+                    updateUrlState(
+                      { ...effectiveUrlState, view: 'qadaa', tab, section: null },
+                      'replace',
+                    )
+                  }
+                  onOpenCellEditor={(target) => setCellEditorTarget(target)}
+                  onActionFeedback={handleActionFeedback}
+                />
+              )}
 
-          {showWorkspaceViews && effectiveUrlState.view === 'analytics' && (
-            <AnalyticsView />
-          )}
+              {effectiveUrlState.view === 'analytics' && <AnalyticsView />}
 
-          {showWorkspaceViews && effectiveUrlState.view === 'settings' && (
-            <SettingsView
-              initialSection={effectiveUrlState.section}
-              onConsumeInitialSection={handleConsumeInitialSection}
-              onOpenChangelog={handleOpenChangelog}
-              onCheckForUpdates={handleCheckForUpdates}
-              onStatusMessage={(msg) => {
-                setShellMessageAutoClear(false);
-                if (msg === 'signed_out') {
-                  setSignedOutNotice(true);
-                  setShellMessage('تم تسجيل الخروج بنجاح.');
-                } else {
-                  setSignedOutNotice(false);
-                  setShellMessage(msg);
-                }
-              }}
-            />
+              {effectiveUrlState.view === 'settings' && (
+                <SettingsView
+                  initialSection={effectiveUrlState.section}
+                  onConsumeInitialSection={handleConsumeInitialSection}
+                  onOpenChangelog={handleOpenChangelog}
+                  onCheckForUpdates={handleCheckForUpdates}
+                  onStatusMessage={(msg) => {
+                    setShellMessageAutoClear(false);
+                    if (msg === 'signed_out') {
+                      setSignedOutNotice(true);
+                      setShellMessage('تم تسجيل الخروج بنجاح.');
+                    } else {
+                      setSignedOutNotice(false);
+                      setShellMessage(msg);
+                    }
+                  }}
+                />
+              )}
+            </ViewErrorBoundary>
           )}
         </main>
       </div>
@@ -1854,12 +2000,14 @@ export function MohasbaAppShell() {
         </div>
       )}
 
-      {/* Native <dialog> Cell Editor */}
-      <CellEditorDialog
-        target={cellEditorTarget}
-        onClose={() => setCellEditorTarget(null)}
-        onSaved={(msg) => setUndoLabel(msg)}
-      />
+      {/* Native <dialog> Cell Editor (lazy chunk loads only on open) */}
+      {cellEditorTarget !== null && (
+        <CellEditorDialog
+          target={cellEditorTarget}
+          onClose={() => setCellEditorTarget(null)}
+          onSaved={(msg) => setUndoLabel(msg)}
+        />
+      )}
 
       {/* Keyboard Shortcuts Quick Reference <dialog> */}
       <AppDialog
@@ -2031,15 +2179,17 @@ export function MohasbaAppShell() {
         }}
       />
 
-      {/* Priority 4: One-Time What's New Modal */}
-      <WhatsNewModal
-        open={showWhatsNewModal}
-        onClose={() => setWhatsNewDismissedForUserId(currentUserDismissKey)}
-        onOpenFullChangelog={() => {
-          setWhatsNewDismissedForUserId(currentUserDismissKey);
-          handleOpenChangelog();
-        }}
-      />
+      {/* Priority 4: One-Time What's New Modal (lazy chunk loads only when shown) */}
+      {showWhatsNewModal && (
+        <WhatsNewModal
+          open={showWhatsNewModal}
+          onClose={() => setWhatsNewDismissedForUserId(currentUserDismissKey)}
+          onOpenFullChangelog={() => {
+            setWhatsNewDismissedForUserId(currentUserDismissKey);
+            handleOpenChangelog();
+          }}
+        />
+      )}
     </div>
   );
 }

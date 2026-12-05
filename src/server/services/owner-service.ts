@@ -20,7 +20,9 @@ import {
   type RuntimeConfig,
 } from '../config';
 import { ServiceError } from '../errors';
+import { fetchAllRangePages } from '../db/pagination';
 import { writeAuditLog } from '../observability/logger';
+import { toBase64Url, toHex } from '../security/encoding';
 import { writeUserNotification } from './notifications-service';
 
 export const INVITE_CODE_REGEX = /^[A-Z0-9_-]{4,48}$/;
@@ -110,22 +112,6 @@ export const UpdateAnnouncementSchema = z
     message: 'At least one announcement field must be provided.',
   });
 
-function toHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += (bytes[i] ?? 0).toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i] ?? 0);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
 function generateRandomInviteCode(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8));
   let suffix = '';
@@ -196,7 +182,9 @@ function mapUserSummary(params: {
       config.ownerUsername && username === config.ownerUsername,
     ),
     google_linked: Boolean(row.google_sub),
-    has_password: passwordHash.startsWith('pbkdf2_sha256$'),
+    has_password:
+      passwordHash.startsWith('pbkdf2_sha256$') ||
+      passwordHash.startsWith('scrypt$'),
     created_at: String(row.created_at),
     last_seen_at: row.last_seen_at ? String(row.last_seen_at) : null,
     invited_by_code: invitedByCode,
@@ -213,23 +201,52 @@ export async function getOwnerOverview(params: {
   config: RuntimeConfig;
 }): Promise<OwnerOverview> {
   const { supabase, config } = params;
-  const activeCutoffMs = Date.now() - ACTIVE_WINDOW_MS;
+  const nowMs = Date.now();
+  const activeCutoffIso = new Date(nowMs - ACTIVE_WINDOW_MS).toISOString();
+  const errors24hCutoffIso = new Date(nowMs - 24 * 60 * 60_000).toISOString();
+  const nowIso = new Date(nowMs).toISOString();
 
-  const [usersRes, pushRes, stateRes, invitesRes] = await Promise.all([
-    supabase.from('users').select('id, last_seen_at'),
-    supabase.from('push_subscriptions').select('id'),
+  const [
+    totalUsersRes,
+    active7dRes,
+    pushRes,
+    stateRes,
+    invitesRes,
+    errors24hRes,
+    lockoutsRes,
+  ] = await Promise.all([
+    supabase.from('users').select('id', { count: 'exact', head: true }),
+    supabase
+      .from('users')
+      .select('id', { count: 'exact', head: true })
+      .gte('last_seen_at', activeCutoffIso),
+    supabase.from('push_subscriptions').select('id', { count: 'exact', head: true }),
     supabase
       .from('system_state')
       .select(
-        'registration_mode, allowed_auth_methods, max_users, env_invite_fallback_disabled, last_cron_tick_at',
+        'registration_mode, allowed_auth_methods, max_users, env_invite_fallback_disabled, last_cron_tick_at, last_cron_ok_at, last_cron_failed_count',
       )
       .eq('id', 1)
       .maybeSingle(),
-    supabase.from('invite_codes').select('id'),
+    supabase.from('invite_codes').select('id', { count: 'exact', head: true }),
+    supabase
+      .from('audit_logs')
+      .select('id', { count: 'exact', head: true })
+      .eq('level', 'ERROR')
+      .gte('created_at', errors24hCutoffIso),
+    supabase
+      .from('unlock_rate_limits')
+      .select('ip_hash', { count: 'exact', head: true })
+      .gt('locked_until', nowIso),
   ]);
 
-  if (usersRes.error) {
-    throw new Error(`Failed to load users overview: ${usersRes.error.message}`);
+  if (totalUsersRes.error) {
+    throw new Error(`Failed to load users overview: ${totalUsersRes.error.message}`);
+  }
+  if (active7dRes.error) {
+    throw new Error(
+      `Failed to load active users overview: ${active7dRes.error.message}`,
+    );
   }
   if (pushRes.error) {
     throw new Error(
@@ -247,14 +264,32 @@ export async function getOwnerOverview(params: {
     );
   }
 
-  const users = usersRes.data ?? [];
-  const active7dUsers = users.filter((u) => {
-    if (!u.last_seen_at) return false;
-    const ts = Date.parse(String(u.last_seen_at));
-    return Number.isFinite(ts) && ts >= activeCutoffMs;
-  }).length;
+  const totalUsers =
+    typeof totalUsersRes.count === 'number'
+      ? totalUsersRes.count
+      : (totalUsersRes.data ?? []).length;
+  const active7dUsers =
+    typeof active7dRes.count === 'number'
+      ? active7dRes.count
+      : (active7dRes.data ?? []).length;
+  const webPushDevices =
+    typeof pushRes.count === 'number'
+      ? pushRes.count
+      : (pushRes.data ?? []).length;
+  const dbInviteCount =
+    typeof invitesRes.count === 'number'
+      ? invitesRes.count
+      : (invitesRes.data ?? []).length;
+  const errors24h =
+    !errors24hRes.error && typeof errors24hRes.count === 'number'
+      ? errors24hRes.count
+      : 0;
+  const activeLockouts =
+    !lockoutsRes.error && typeof lockoutsRes.count === 'number'
+      ? lockoutsRes.count
+      : 0;
 
-  const state = stateRes.data;
+  const state = stateRes.data as Record<string, unknown> | null;
   const registrationMode =
     (state?.registration_mode as RegistrationMode | undefined) ?? 'invite_only';
   const allowedAuthMethods =
@@ -264,16 +299,21 @@ export async function getOwnerOverview(params: {
       ? Number(state.max_users)
       : null;
   const envFallbackDisabled = Boolean(state?.env_invite_fallback_disabled);
-  const dbInviteCount = (invitesRes.data ?? []).length;
 
   return {
     health: {
-      total_users: users.length,
+      total_users: totalUsers,
       active_7d_users: active7dUsers,
-      web_push_devices: (pushRes.data ?? []).length,
+      web_push_devices: webPushDevices,
       last_cron_tick_at: state?.last_cron_tick_at
         ? String(state.last_cron_tick_at)
         : null,
+      last_cron_ok_at: state?.last_cron_ok_at
+        ? String(state.last_cron_ok_at)
+        : null,
+      last_cron_failed_count: Number(state?.last_cron_failed_count ?? 0),
+      errors_24h: errors24h,
+      active_rate_lockouts: activeLockouts,
     },
     system: {
       registration_mode: registrationMode,
@@ -294,6 +334,7 @@ export async function getOwnerOverview(params: {
  */
 export async function updateOwnerSystemSettings(params: {
   supabase: SupabaseClient;
+  config?: RuntimeConfig;
   ownerUserId: string;
   patch: z.infer<typeof OwnerSystemSettingsPatchSchema>;
   requestId: string;
@@ -302,7 +343,18 @@ export async function updateOwnerSystemSettings(params: {
   allowed_auth_methods: AllowedAuthMethods;
   max_users: number | null;
 }> {
-  const { supabase, ownerUserId, patch, requestId } = params;
+  const { supabase, config, ownerUserId, patch, requestId } = params;
+  if (
+    patch.allowed_auth_methods === 'google_only' &&
+    config &&
+    !isGoogleOAuthConfigured(config)
+  ) {
+    throw new ServiceError(
+      400,
+      'GOOGLE_OAUTH_NOT_CONFIGURED',
+      'Cannot enforce Google-only registration while Google OAuth is not configured.',
+    );
+  }
   const updates: Record<string, unknown> = {};
   if (patch.registration_mode !== undefined) {
     updates.registration_mode = patch.registration_mode;
@@ -355,42 +407,55 @@ export async function listOwnerInvites(params: {
 }): Promise<{ invites: OwnerInviteCode[] }> {
   const { supabase } = params;
 
-  const [invitesRes, usedByRes] = await Promise.all([
+  const [invitesRes, usedByRows] = await Promise.all([
     supabase
       .from('invite_codes')
       .select(
         'id, code, note, max_uses, uses_count, expires_at, is_active, created_at',
       )
       .order('created_at', { ascending: false }),
-    supabase
-      .from('users')
-      .select('username, display_name, created_at, invited_by_code_id')
-      .not('invited_by_code_id', 'is', null)
-      .order('created_at', { ascending: true }),
+    fetchAllRangePages<Record<string, unknown>>(
+      async (from, to) => {
+        const q = supabase
+          .from('users')
+          .select('username, display_name, created_at, invited_by_code_id')
+          .not('invited_by_code_id', 'is', null)
+          .order('created_at', { ascending: true });
+        if (typeof (q as unknown as { range?: unknown }).range === 'function') {
+          return (await q.range(from, to)) as {
+            data: Record<string, unknown>[] | null;
+            error: { message: string } | null;
+          };
+        }
+        return (await q) as {
+          data: Record<string, unknown>[] | null;
+          error: { message: string } | null;
+        };
+      },
+      { pageSize: 500, label: 'listOwnerInvites.usedBy' },
+    ),
   ]);
 
   if (invitesRes.error) {
     throw new Error(`Failed to list invite codes: ${invitesRes.error.message}`);
   }
-  if (usedByRes.error) {
-    throw new Error(
-      `Failed to load invite code usages: ${usedByRes.error.message}`,
-    );
-  }
 
+  const MAX_USED_BY_PREVIEW = 20;
   const usedByCodeId = new Map<string, OwnerInviteCodeUsage[]>();
-  for (const row of usedByRes.data ?? []) {
+  for (const row of usedByRows) {
     const codeId = row.invited_by_code_id
       ? String(row.invited_by_code_id)
       : null;
     if (!codeId) continue;
     const list = usedByCodeId.get(codeId) ?? [];
-    list.push({
-      username: String(row.username),
-      display_name: row.display_name ? String(row.display_name) : null,
-      created_at: String(row.created_at),
-    });
-    usedByCodeId.set(codeId, list);
+    if (list.length < MAX_USED_BY_PREVIEW) {
+      list.push({
+        username: String(row.username),
+        display_name: row.display_name ? String(row.display_name) : null,
+        created_at: String(row.created_at),
+      });
+      usedByCodeId.set(codeId, list);
+    }
   }
 
   const invites: OwnerInviteCode[] = (invitesRes.data ?? []).map((row) => {
@@ -539,7 +604,8 @@ export async function updateOwnerInvite(params: {
     .from('users')
     .select('username, display_name, created_at')
     .eq('invited_by_code_id', inviteId)
-    .order('created_at', { ascending: true });
+    .order('created_at', { ascending: true })
+    .limit(20);
 
   if (usedErr) {
     throw new Error(
@@ -628,24 +694,89 @@ export async function deleteOwnerInvite(params: {
 export async function listOwnerUsers(params: {
   supabase: SupabaseClient;
   config: RuntimeConfig;
-}): Promise<{ users: OwnerUserSummary[] }> {
+  q?: string | null;
+  status?: 'all' | 'active' | 'suspended';
+  page?: number;
+  limit?: number;
+}): Promise<{
+  users: OwnerUserSummary[];
+  total: number;
+  page: number;
+  limit: number;
+  has_more: boolean;
+}> {
   const { supabase, config } = params;
+  const page = Math.max(1, Math.floor(params.page ?? 1));
+  const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 50)));
+  const search = params.q?.trim().toLowerCase() ?? '';
+  const status = params.status ?? 'all';
+  const from = (page - 1) * limit;
+  const to = from + limit - 1;
 
-  const [usersRes, invitesRes, pushRes, ntfyRes] = await Promise.all([
-    supabase
-      .from('users')
-      .select(
-        'id, username, display_name, is_active, password_hash, google_sub, created_at, last_seen_at, invited_by_code_id',
-      )
-      .order('created_at', { ascending: true }),
-    supabase.from('invite_codes').select('id, code'),
-    supabase.from('push_subscriptions').select('user_id'),
-    supabase.from('app_settings').select('user_id').not('ntfy_topic_url', 'is', null),
-  ]);
+  let usersQuery = supabase
+    .from('users')
+    .select(
+      'id, username, display_name, is_active, password_hash, google_sub, created_at, last_seen_at, invited_by_code_id',
+      { count: 'exact' },
+    )
+    .order('created_at', { ascending: false });
 
+  if (status === 'active') {
+    usersQuery = usersQuery.eq('is_active', true);
+  } else if (status === 'suspended') {
+    usersQuery = usersQuery.eq('is_active', false);
+  }
+
+  if (search && typeof (usersQuery as { or?: unknown }).or === 'function') {
+    const safeTerm = search.replace(/[,()%*"\\]/g, '');
+    if (safeTerm.length > 0) {
+      usersQuery = usersQuery.or(
+        `username.ilike.%${safeTerm}%,display_name.ilike.%${safeTerm}%`,
+      );
+    }
+  }
+
+  if (typeof (usersQuery as { range?: unknown }).range === 'function') {
+    usersQuery = usersQuery.range(from, to);
+  }
+
+  const usersRes = await usersQuery;
   if (usersRes.error) {
     throw new Error(`Failed to list users: ${usersRes.error.message}`);
   }
+
+  const pageRows = (usersRes.data ?? []) as Array<Record<string, unknown>>;
+  const total =
+    typeof usersRes.count === 'number' ? usersRes.count : pageRows.length;
+
+  const pageUserIds = pageRows.map((r) => String(r.id));
+  const inviteIds = Array.from(
+    new Set(
+      pageRows
+        .map((r) => (r.invited_by_code_id ? String(r.invited_by_code_id) : null))
+        .filter((v): v is string => v !== null),
+    ),
+  );
+
+  const [invitesRes, pushRes, ntfyRes] = await Promise.all([
+    inviteIds.length > 0
+      ? supabase.from('invite_codes').select('id, code').in('id', inviteIds)
+      : Promise.resolve({ data: [], error: null }),
+    pageUserIds.length > 0
+      ? supabase
+          .from('push_subscriptions')
+          .select('user_id')
+          .in('user_id', pageUserIds)
+      : Promise.resolve({ data: [], error: null }),
+    pageUserIds.length > 0
+      ? supabase
+          .from('app_settings')
+          .select('user_id')
+          .in('user_id', pageUserIds)
+          .not('ntfy_topic_url', 'is', null)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
   if (invitesRes.error) {
     throw new Error(
       `Failed to load invite codes for users: ${invitesRes.error.message}`,
@@ -678,13 +809,13 @@ export async function listOwnerUsers(params: {
     ntfyUserIds.add(String(row.user_id));
   }
 
-  const users: OwnerUserSummary[] = (usersRes.data ?? []).map((row) => {
+  const users: OwnerUserSummary[] = pageRows.map((row) => {
     const id = String(row.id);
     const invId = row.invited_by_code_id
       ? String(row.invited_by_code_id)
       : null;
     return mapUserSummary({
-      row: row as Record<string, unknown>,
+      row,
       config,
       invitedByCode: invId ? (codeById.get(invId) ?? null) : null,
       webPushDeviceCount: pushCountByUser.get(id) ?? 0,
@@ -692,7 +823,13 @@ export async function listOwnerUsers(params: {
     });
   });
 
-  return { users };
+  return {
+    users,
+    total,
+    page,
+    limit,
+    has_more: from + users.length < total,
+  };
 }
 
 /**
@@ -804,6 +941,12 @@ export async function updateOwnerUser(params: {
         `Failed to revoke suspended user's push subscriptions: ${pushDelErr.message}`,
       );
     }
+
+    await supabase
+      .from('password_reset_tokens')
+      .delete()
+      .eq('user_id', targetUserId)
+      .is('used_at', null);
   }
 
   const [invRes, pushRes, ntfyRes] = await Promise.all([
@@ -957,9 +1100,29 @@ export async function createOwnerPasswordResetToken(params: {
     requestId,
   } = params;
 
+  const { data: stateRow } = await supabase
+    .from('system_state')
+    .select('registration_mode')
+    .eq('id', 1)
+    .maybeSingle();
+
+  const regMode = String(stateRow?.registration_mode ?? 'invite_only');
+  const ownerResetAllowed =
+    config.allowOwnerResetTokens !== null &&
+    config.allowOwnerResetTokens !== undefined
+      ? config.allowOwnerResetTokens
+      : regMode !== 'open';
+  if (!ownerResetAllowed) {
+    throw new ServiceError(
+      403,
+      'OWNER_RESET_DISABLED',
+      'Owner-issued password reset links are disabled in public open-registration mode.',
+    );
+  }
+
   const { data: target, error: fetchErr } = await supabase
     .from('users')
-    .select('id, username, is_active')
+    .select('id, username, is_active, password_hash')
     .eq('id', targetUserId)
     .maybeSingle();
 
@@ -974,6 +1137,13 @@ export async function createOwnerPasswordResetToken(params: {
       400,
       'USER_SUSPENDED',
       'Cannot issue a password reset link for a suspended account.',
+    );
+  }
+  if (String(target.password_hash ?? '') === '!GOOGLE_ONLY!') {
+    throw new ServiceError(
+      400,
+      'GOOGLE_ONLY_ACCOUNT',
+      'Cannot issue a password reset link for a Google-only account.',
     );
   }
 
@@ -1017,20 +1187,43 @@ export async function createOwnerPasswordResetToken(params: {
   const appBase = (config.appUrl ?? requestOrigin).replace(/\/+$/, '');
   const resetUrl = `${appBase}/#reset_token=${token}&user=${encodeURIComponent(username)}`;
 
-  await writeAuditLog(supabase, {
-    user_id: ownerUserId,
-    level: 'INFO',
-    category: 'AUTH',
-    event_name: 'owner_user_reset_token_created',
-    request_id: requestId,
-    entity_type: 'user',
-    entity_id: targetUserId,
-    summary: 'Owner issued a 30-minute password reset link for a user.',
-    context: {
-      target_user_id: targetUserId,
-      expires_at: expiresAt,
-    },
+  await writeUserNotification({
+    supabase,
+    userId: targetUserId,
+    kind: 'security',
+    title: 'تم إنشاء رابط إعادة تعيين كلمة المرور',
+    body: 'أصدر مسؤول الخادم رابطاً مؤقتاً (30 دقيقة) لإعادة تعيين كلمة مرور حسابك. إذا لم تطلب ذلك فغيّر كلمة مرورك فوراً.',
+    ctaHref: '/?view=settings&section=account',
+    bestEffort: true,
   });
+
+  await Promise.all([
+    writeAuditLog(supabase, {
+      user_id: ownerUserId,
+      level: 'INFO',
+      category: 'AUTH',
+      event_name: 'owner_user_reset_token_created',
+      request_id: requestId,
+      entity_type: 'user',
+      entity_id: targetUserId,
+      summary: 'Owner issued a 30-minute password reset link for a user.',
+      context: {
+        target_user_id: targetUserId,
+        expires_at: expiresAt,
+      },
+    }),
+    writeAuditLog(supabase, {
+      user_id: targetUserId,
+      level: 'WARN',
+      category: 'AUTH',
+      event_name: 'owner_reset_token_issued_for_account',
+      request_id: requestId,
+      entity_type: 'user',
+      entity_id: targetUserId,
+      summary: 'A 30-minute password reset link was issued by the server owner.',
+      context: { expires_at: expiresAt },
+    }),
+  ]);
 
   return {
     token,
@@ -1096,6 +1289,12 @@ export async function ownerSignoutAllUser(params: {
       `Failed to delete target user push subscriptions: ${pushErr.message}`,
     );
   }
+
+  await supabase
+    .from('password_reset_tokens')
+    .delete()
+    .eq('user_id', targetUserId)
+    .is('used_at', null);
 
   await writeUserNotification({
     supabase,

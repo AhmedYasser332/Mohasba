@@ -1,5 +1,7 @@
 'use client';
 
+import '../../../app/ux-settings.css';
+import dynamic from 'next/dynamic';
 import React, {
   useCallback,
   useEffect,
@@ -31,16 +33,57 @@ import {
   IconSettings,
   IconTarget,
 } from '../icons';
-import { AccountSecuritySection } from '../settings/account-security-section';
-import { ActionsSection } from '../settings/actions-section';
-import { BackupAuditSection } from '../settings/backup-audit-section';
 import { GeneralPreferencesSection } from '../settings/general-section';
-import { NtfySection } from '../settings/ntfy-section';
-import { OwnerPanelSection } from '../settings/owner-panel-section';
-import { PeriodsSection } from '../settings/periods-section';
-import { RolloverLocationSection } from '../settings/rollover-location-section';
-import { ShortcutsSection } from '../settings/shortcuts-section';
 import { Tooltip } from '../tooltip';
+
+const SectionChunkLoading = () => (
+  <div className="panel" aria-busy="true">
+    <div className="empty-state">
+      <span>جاري تحميل القسم...</span>
+    </div>
+  </div>
+);
+
+const AccountSecuritySection = dynamic(
+  () =>
+    import('../settings/account-security-section').then(
+      (m) => m.AccountSecuritySection,
+    ),
+  { loading: SectionChunkLoading },
+);
+const ActionsSection = dynamic(
+  () => import('../settings/actions-section').then((m) => m.ActionsSection),
+  { loading: SectionChunkLoading },
+);
+const BackupAuditSection = dynamic(
+  () =>
+    import('../settings/backup-audit-section').then((m) => m.BackupAuditSection),
+  { loading: SectionChunkLoading },
+);
+const NtfySection = dynamic(
+  () => import('../settings/ntfy-section').then((m) => m.NtfySection),
+  { loading: SectionChunkLoading },
+);
+const OwnerPanelSection = dynamic(
+  () =>
+    import('../settings/owner-panel-section').then((m) => m.OwnerPanelSection),
+  { loading: SectionChunkLoading },
+);
+const PeriodsSection = dynamic(
+  () => import('../settings/periods-section').then((m) => m.PeriodsSection),
+  { loading: SectionChunkLoading },
+);
+const RolloverLocationSection = dynamic(
+  () =>
+    import('../settings/rollover-location-section').then(
+      (m) => m.RolloverLocationSection,
+    ),
+  { loading: SectionChunkLoading },
+);
+const ShortcutsSection = dynamic(
+  () => import('../settings/shortcuts-section').then((m) => m.ShortcutsSection),
+  { loading: SectionChunkLoading },
+);
 
 function IconServerShield() {
   return (

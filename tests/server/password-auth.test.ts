@@ -50,7 +50,7 @@ describe('PBKDF2-SHA256 Web Crypto password hashing', () => {
     const hashUtf8 = await hashPassword(utf8WithSpaces);
     expect(await verifyPassword(utf8WithSpaces, hashUtf8)).toBe(true);
     expect(await verifyPassword(utf8WithSpaces.trim(), hashUtf8)).toBe(false);
-  });
+  }, 15_000);
 
   it('rejects BOOTSTRAP_LOCKED_HASH, null, and malformed hashes cleanly', async () => {
     expect(await verifyPassword('anything', BOOTSTRAP_LOCKED_HASH)).toBe(false);
@@ -180,6 +180,7 @@ describe('v2 HMAC session tokens & setup readiness', () => {
       hasPassword: false,
       googleLinked: true,
       googleEmail: 'ahmed@example.com',
+      lastSeenAt: null,
     });
 
     expect(requireOwner(guard.user, 'req-1')).toBeNull();

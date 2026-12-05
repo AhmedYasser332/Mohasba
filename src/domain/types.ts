@@ -126,7 +126,7 @@ export const KeyboardShortcutsMapSchema = z
       const existingActionId = seen.get(chord);
       if (existingActionId !== undefined) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: [actionId],
           message: `Duplicate keyboard shortcut chord "${chord}" conflicts with "${existingActionId}"`,
         });
@@ -214,32 +214,32 @@ export const PeriodSchema = z
   .superRefine((p, ctx) => {
     if (p.archived_at !== null && p.archived_at < p.active_from) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'archived_at must be >= active_from',
       });
     }
     if (p.side === 'TIME_BOUND') {
       if (p.start_anchor === null || p.end_anchor === null) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           message: 'TIME_BOUND period requires start_anchor and end_anchor',
         });
       }
     } else if (p.start_anchor !== null || p.end_anchor !== null) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'DAILY_GROUP period must have null start_anchor and end_anchor',
       });
     }
     if (p.start_anchor === 'FIXED_TIME' && p.start_fixed_hhmm === null) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'start_fixed_hhmm required when start_anchor is FIXED_TIME',
       });
     }
     if (p.end_anchor === 'FIXED_TIME' && p.end_fixed_hhmm === null) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'end_fixed_hhmm required when end_anchor is FIXED_TIME',
       });
     }
@@ -268,7 +268,7 @@ export const ActionSchema = z
     id: z.string().uuid(),
     period_id: z.string().uuid(),
     bound_time_period_id: z.string().uuid().nullable(),
-    bound_time_period_ids: z.array(z.string().uuid()).optional(),
+    bound_time_period_ids: z.array(z.string().uuid()).max(20).optional(),
     title: z.string().trim().min(1).max(120),
     sort_order: z.number().int(),
     is_mosque_action: z.boolean(),
@@ -276,8 +276,8 @@ export const ActionSchema = z
     supports_percentage: z.boolean(),
     include_in_normal_day_preset: z.boolean(),
     analytics_role: AnalyticsRoleSchema,
-    default_disabled_days: z.array(WeekdaySchema),
-    disabled_days_schedule: z.array(DisabledDaysScheduleEntrySchema).optional(),
+    default_disabled_days: z.array(WeekdaySchema).max(7),
+    disabled_days_schedule: z.array(DisabledDaysScheduleEntrySchema).max(50).optional(),
     active_from: IsoDateSchema,
     archived_at: IsoDateSchema.nullable(),
     created_at: z.string().optional(),
@@ -286,7 +286,7 @@ export const ActionSchema = z
   .superRefine((a, ctx) => {
     if (a.archived_at !== null && a.archived_at < a.active_from) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'archived_at must be >= active_from',
       });
     }
@@ -428,7 +428,7 @@ export const AuditLogEntrySchema = z.object({
   entity_type: z.string().max(40).nullable(),
   entity_id: z.string().max(80).nullable(),
   summary: z.string().max(500),
-  context: z.record(z.unknown()),
+  context: z.record(z.string(), z.unknown()),
   error_stack: z.string().max(1500).nullable(),
 });
 export type AuditLogEntry = z.infer<typeof AuditLogEntrySchema>;
@@ -554,6 +554,10 @@ export interface OwnerOverview {
     active_7d_users: number;
     web_push_devices: number;
     last_cron_tick_at: string | null;
+    last_cron_ok_at?: string | null;
+    last_cron_failed_count?: number;
+    errors_24h?: number;
+    active_rate_lockouts?: number;
   };
   system: {
     registration_mode: RegistrationMode;

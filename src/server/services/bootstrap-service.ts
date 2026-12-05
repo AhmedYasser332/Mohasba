@@ -26,6 +26,7 @@ import { deriveUserScopedUuid, scopeBundleForUser } from '@/domain/uuid-scope';
 import type { z } from 'zod';
 import type { AuthenticatedUser } from '../access/guard';
 import { isWebPushConfigured, type RuntimeConfig } from '../config';
+import { chunkArray } from '../db/pagination';
 import {
   buildNtfyStatusMeta,
   fetchAppSettings,
@@ -79,19 +80,22 @@ async function stampLastSeenThrottled(
   supabase: SupabaseClient,
   userId: string,
   nowIso: string,
+  knownLastSeenAt?: string | null,
 ): Promise<void> {
   try {
-    const { data, error } = await supabase
-      .from('users')
-      .select('last_seen_at')
-      .eq('id', userId)
-      .maybeSingle();
-    if (error) {
-      return;
+    let prevIso = knownLastSeenAt;
+    if (prevIso === undefined) {
+      const { data, error } = await supabase
+        .from('users')
+        .select('last_seen_at')
+        .eq('id', userId)
+        .maybeSingle();
+      if (error) {
+        return;
+      }
+      prevIso = data?.last_seen_at ? String(data.last_seen_at) : null;
     }
-    const prevMs = data?.last_seen_at
-      ? Date.parse(String(data.last_seen_at))
-      : NaN;
+    const prevMs = prevIso ? Date.parse(prevIso) : NaN;
     const nowMs = Date.parse(nowIso);
     if (!Number.isFinite(prevMs) || nowMs - prevMs > LAST_SEEN_THROTTLE_MS) {
       await supabase
@@ -183,17 +187,33 @@ export async function getBootstrap(params: {
   } else {
     const todayIslamic = resolveIslamicDate(Date.now(), settings);
     const cutoff90d = addDaysIso(todayIslamic, -90);
+    const qadaaActionIds = actions
+      .filter((a) => a.is_qadaa_eligible)
+      .map((a) => a.id);
 
     const [recentLogs, openQadaaLogs] = await Promise.all([
       fetchAllDailyLogsKeyset(supabase, userId, (q) =>
         q.gte('log_date', cutoff90d),
       ),
-      fetchAllDailyLogsKeyset(supabase, userId, (q) =>
-        q
-          .eq('status', 'MISSED')
-          .is('qadaa_dismissed_at', null)
-          .or('availability_override.is.null,availability_override.neq.DISABLED'),
-      ),
+      qadaaActionIds.length > 0
+        ? (async () => {
+            const chunks = chunkArray(qadaaActionIds, 100);
+            const results = await Promise.all(
+              chunks.map((idChunk) =>
+                fetchAllDailyLogsKeyset(supabase, userId, (q) =>
+                  q
+                    .eq('status', 'MISSED')
+                    .is('qadaa_dismissed_at', null)
+                    .in('action_id', idChunk)
+                    .or(
+                      'availability_override.is.null,availability_override.neq.DISABLED',
+                    ),
+                ),
+              ),
+            );
+            return results.flat();
+          })()
+        : Promise.resolve([] as DailyLog[]),
     ]);
 
     const dedup = new Map<string, DailyLog>();
@@ -217,7 +237,9 @@ export async function getBootstrap(params: {
     ntfyAccessTokenDb,
   });
 
-  await stampLastSeenThrottled(supabase, userId, serverNow);
+  const knownLastSeen =
+    'lastSeenAt' in user ? user.lastSeenAt : undefined;
+  void stampLastSeenThrottled(supabase, userId, serverNow, knownLastSeen);
 
   return {
     server_now: serverNow,

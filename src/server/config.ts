@@ -1,3 +1,5 @@
+export type ClientIpHeaderMode = 'caddy' | 'cloudflare' | 'direct';
+
 export interface RuntimeConfig {
   supabaseUrl: string;
   supabaseServiceRoleKey: string;
@@ -11,6 +13,10 @@ export interface RuntimeConfig {
   vapidPublicKey: string | null;
   vapidPrivateKey: string | null;
   vapidSubject: string | null;
+  clientIpHeaderMode?: ClientIpHeaderMode;
+  opsAlertNtfyUrl?: string | null;
+  allowOwnerResetTokens?: boolean | null;
+  pushExtraAllowedHosts?: string[];
   nodeEnv: string;
   isProduction: boolean;
 }
@@ -85,6 +91,9 @@ export function loadRuntimeConfig(
   if (!supabaseUrl) {
     throw new Error('Missing required environment variable: SUPABASE_URL');
   }
+  if (!isValidHttpUrl(supabaseUrl)) {
+    throw new Error('Invalid SUPABASE_URL: must be a valid http(s) URL');
+  }
   if (!supabaseServiceRoleKey) {
     throw new Error(
       'Missing required environment variable: SUPABASE_SERVICE_ROLE_KEY',
@@ -93,6 +102,24 @@ export function loadRuntimeConfig(
 
   const nodeEnv = trimToNull(env.NODE_ENV) ?? 'development';
   const rawOwner = trimToNull(env.OWNER_USERNAME);
+  const rawIpMode = trimToNull(env.CLIENT_IP_HEADER_MODE)?.toLowerCase();
+  const clientIpHeaderMode: ClientIpHeaderMode =
+    rawIpMode === 'cloudflare' || rawIpMode === 'caddy' || rawIpMode === 'direct'
+      ? rawIpMode
+      : trimToNull(env.CLOUDFLARE_TUNNEL_TOKEN)
+        ? 'cloudflare'
+        : 'caddy';
+  const rawAllowOwnerReset = trimToNull(env.ALLOW_OWNER_RESET_TOKENS)?.toLowerCase();
+  const allowOwnerResetTokens =
+    rawAllowOwnerReset === 'true'
+      ? true
+      : rawAllowOwnerReset === 'false'
+        ? false
+        : null;
+  const pushExtraAllowedHosts = (trimToNull(env.PUSH_EXTRA_ALLOWED_HOSTS) ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
 
   return {
     supabaseUrl,
@@ -107,6 +134,10 @@ export function loadRuntimeConfig(
     vapidPublicKey: trimToNull(env.VAPID_PUBLIC_KEY),
     vapidPrivateKey: trimToNull(env.VAPID_PRIVATE_KEY),
     vapidSubject: trimToNull(env.VAPID_SUBJECT),
+    clientIpHeaderMode,
+    opsAlertNtfyUrl: trimToNull(env.OPS_ALERT_NTFY_URL),
+    allowOwnerResetTokens,
+    pushExtraAllowedHosts,
     nodeEnv,
     isProduction: nodeEnv === 'production',
   };

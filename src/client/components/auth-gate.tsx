@@ -16,7 +16,7 @@ import {
   useOptionalMohasba,
   type CrudResponse,
 } from '../store/mohasba-provider';
-import { IconDownload, IconEye, IconEyeOff, IconLock } from './icons';
+import { IconEye, IconEyeOff, IconLock } from './icons';
 
 type AuthTab = 'login' | 'register';
 type GateMode = 'standard' | 'google_signup' | 'reset_password';
@@ -58,7 +58,8 @@ export interface AuthGateProps {
     token: string;
     new_password: string;
   }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
-  onDownloadEmergencyExport: () => Promise<void>;
+  onDownloadEmergencyExport?: () => Promise<void>;
+  onClearLocalOfflineData?: () => Promise<void>;
   onSuccess?: () => void;
 }
 
@@ -257,7 +258,7 @@ export function AuthGate({
   onRegister,
   onCompleteGoogleSignup,
   onResetPasswordWithToken,
-  onDownloadEmergencyExport,
+  onClearLocalOfflineData,
   onSuccess,
 }: AuthGateProps) {
   const mohasbaCtx = useOptionalMohasba();
@@ -697,20 +698,22 @@ export function AuthGate({
     outboxCount > 0 ? (
       <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border-hairline)]">
         <span className="panel-meta nums">
-          يوجد {outboxCount} تعديل محلي بانتظار المزامنة على هذا الجهاز. إذا
-          بدّلت الحساب أو سجّلت بعد ترقية النظام فسيتم مسح هذه التعديلات ما لم
-          تحفظ نسخة طوارئ أولاً.
+          يوجد {outboxCount} تعديل محلي بانتظار المزامنة على هذا الجهاز. سجّل الدخول
+          بنفس الحساب لإكمال مزامنتها تلقائياً، أو امسح البيانات المحلية قبل الدخول
+          بحساب آخر.
         </span>
-        <button
-          type="button"
-          className="btn min-h-[44px]"
-          onClick={() => {
-            void onDownloadEmergencyExport();
-          }}
-        >
-          <IconDownload size="sm" />
-          <span>{AR_STRINGS.settings.exportEmergencyButton}</span>
-        </button>
+        {onClearLocalOfflineData && (
+          <button
+            type="button"
+            className="btn min-h-[44px]"
+            data-testid="auth-clear-local-data-btn"
+            onClick={() => {
+              void onClearLocalOfflineData();
+            }}
+          >
+            <span>مسح البيانات المحلية والمتابعة لحساب آخر</span>
+          </button>
+        )}
       </div>
     ) : null;
 

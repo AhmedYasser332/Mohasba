@@ -144,7 +144,7 @@ export const AR_STRINGS = {
     onboardingBlank: 'البدء بجدول فارغ',
   },
   errors: {
-    setupIncomplete: 'إعدادات الحماية على الخادم غير مكتملة (APP_PASSCODE أو ALLOW_UNAUTHENTICATED).',
+    setupIncomplete: 'إعدادات الحماية على الخادم غير مكتملة (يرجى التأكد من ضبط SESSION_SECRET بطول 32 حرفاً على الأقل).',
     unlockRequired: 'يلزم إدخال رمز الدخول لإتمام العملية.',
     rateLimited: 'محاولات متكررة خاطئة. انتظر قليلاً ثم أعد المحاولة.',
     percentNotSupported: 'هذا العمل لا يدعم تسجيل نسبة مئوية جزئية.',

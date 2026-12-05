@@ -1,4 +1,8 @@
+const SW_BUILD_ID = '3Y_Y-uzZcZIBEb3tVuQRg';
+const IS_STAMPED = SW_BUILD_ID !== '__MOHASBA_' + 'BUILD_ID__';
 const CACHE_PREFIX = 'mohasba-shell-';
+const ACTIVE_CACHE_NAME = `${CACHE_PREFIX}${SW_BUILD_ID}`;
+const NAV_NETWORK_TIMEOUT_MS = 1500;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -12,15 +16,22 @@ self.addEventListener('install', (event) => {
         throw new Error('Invalid /sw-manifest.json payload');
       }
 
-      const cacheName = `${CACHE_PREFIX}${manifest.buildId}`;
-      const cache = await caches.open(cacheName);
-      const requests = manifest.assets.map(
-        (assetUrl) => new Request(assetUrl, { cache: 'reload' }),
-      );
+      const targetCacheName = IS_STAMPED
+        ? ACTIVE_CACHE_NAME
+        : `${CACHE_PREFIX}${manifest.buildId}`;
+      const cache = await caches.open(targetCacheName);
+      const requests = manifest.assets.map((assetUrl) => {
+        const isImmutableStatic =
+          typeof assetUrl === 'string' &&
+          assetUrl.startsWith('/_next/static/');
+        return new Request(assetUrl, {
+          cache: isImmutableStatic ? 'default' : 'reload',
+        });
+      });
       try {
         await cache.addAll(requests);
       } catch (err) {
-        await caches.delete(cacheName);
+        await caches.delete(targetCacheName);
         throw err;
       }
     })(),
@@ -30,22 +41,11 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      let activeCacheName = null;
-      try {
-        const res = await fetch('/sw-manifest.json', { cache: 'no-store' });
-        if (res.ok) {
-          const manifest = await res.json();
-          if (manifest && manifest.buildId) {
-            activeCacheName = `${CACHE_PREFIX}${manifest.buildId}`;
-          }
-        }
-      } catch {
-        // Offline activation: keep newest existing mohasba-shell-* cache if manifest fetch fails
-      }
-
       const keys = await caches.keys();
       const shellKeys = keys.filter((k) => k.startsWith(CACHE_PREFIX));
-      const keepKey = activeCacheName || shellKeys[shellKeys.length - 1] || null;
+      const keepKey = IS_STAMPED
+        ? ACTIVE_CACHE_NAME
+        : shellKeys[shellKeys.length - 1] || null;
 
       await Promise.all(
         shellKeys
@@ -64,6 +64,11 @@ self.addEventListener('message', (event) => {
 });
 
 async function matchPrecachedAsset(request, options) {
+  if (IS_STAMPED) {
+    const activeCache = await caches.open(ACTIVE_CACHE_NAME);
+    const activeHit = await activeCache.match(request, options);
+    if (activeHit) return activeHit;
+  }
   const keys = await caches.keys();
   for (let i = keys.length - 1; i >= 0; i -= 1) {
     const key = keys[i];
@@ -73,6 +78,27 @@ async function matchPrecachedAsset(request, options) {
     if (hit) return hit;
   }
   return undefined;
+}
+
+function fetchWithNavTimeout(request, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => {
+      if (controller) controller.abort();
+      reject(new Error('Navigation fetch timed out'));
+    }, timeoutMs);
+
+    fetch(request, controller ? { signal: controller.signal } : undefined)
+      .then((res) => {
+        clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
 }
 
 self.addEventListener('fetch', (event) => {
@@ -98,12 +124,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: Network-first falling back to cached '/' (ignoring search query for deep links)
+  // Navigation requests: race network against 1.5s timeout so lie-fi falls back fast to precached '/'
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
         try {
-          const networkResponse = await fetch(request);
+          const networkResponse = await fetchWithNavTimeout(
+            request,
+            NAV_NETWORK_TIMEOUT_MS,
+          );
           if (networkResponse && networkResponse.ok && !networkResponse.redirected) {
             return networkResponse;
           }
@@ -200,6 +229,43 @@ self.addEventListener('push', (event) => {
   );
 });
 
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const oldSub = event.oldSubscription;
+        const options = oldSub?.options?.applicationServerKey
+          ? {
+              userVisibleOnly: true,
+              applicationServerKey: oldSub.options.applicationServerKey,
+            }
+          : null;
+        if (!options) return;
+
+        const newSub = await self.registration.pushManager.subscribe(options);
+        const subJson = newSub.toJSON();
+        if (!subJson.endpoint || !subJson.keys?.p256dh || !subJson.keys?.auth) {
+          return;
+        }
+        await fetch('/api/push/subscribe', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: subJson.endpoint,
+            keys: {
+              p256dh: subJson.keys.p256dh,
+              auth: subJson.keys.auth,
+            },
+          }),
+        });
+      } catch {
+        // Best-effort silent re-subscription; client refreshes on next open
+      }
+    })(),
+  );
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
@@ -230,13 +296,10 @@ self.addEventListener('notificationclick', (event) => {
           const clientUrl = new URL(client.url);
           if (clientUrl.origin === self.location.origin && 'focus' in client) {
             await client.focus();
-            if ('navigate' in client) {
-              try {
-                await client.navigate(targetUrl);
-              } catch {
-                await self.clients.openWindow(targetUrl);
-              }
-            }
+            client.postMessage({
+              type: 'NOTIFICATION_NAVIGATE',
+              url: targetUrl,
+            });
             return;
           }
         } catch {

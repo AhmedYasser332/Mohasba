@@ -7,7 +7,17 @@ export function assertSafeTestDatabase(): {
   serviceRoleKey: string;
   testRef: string;
 } {
+  // Capture ephemeral shell confirmation BEFORE loadTestEnv() so a persistent
+  // .env.local pointing at shared staging can NEVER accidentally wipe live data.
+  const shellWipeConfirm = process.env.I_UNDERSTAND_THIS_WIPES_DB;
+
   loadTestEnv();
+
+  if (shellWipeConfirm !== 'yes') {
+    throw new Error(
+      'Refusing to reset database: pass I_UNDERSTAND_THIS_WIPES_DB=yes explicitly in the shell environment (never store it in .env.local).',
+    );
+  }
 
   if (process.env.ALLOW_TEST_DB_RESET !== 'true') {
     throw new Error(
@@ -79,8 +89,12 @@ async function deleteAllRows(
 export async function resetTestDb(): Promise<void> {
   const supabase = createTestAdminClient();
 
-  // Delete in strict FK order:
-  // daily_logs -> applied_mutations -> reminder_dispatches -> target_versions -> actions -> periods -> unlock_rate_limits -> audit_logs -> app_settings -> users
+  // Delete in strict FK order across all 17 tables (v2.0 + v2.1 0008 tables)
+  await deleteAllRows(supabase, 'user_announcement_reads', 'user_id');
+  await deleteAllRows(supabase, 'user_notifications', 'id');
+  await deleteAllRows(supabase, 'announcements', 'id');
+  await deleteAllRows(supabase, 'push_subscriptions', 'id');
+  await deleteAllRows(supabase, 'password_reset_tokens', 'id');
   await deleteAllRows(supabase, 'daily_logs', 'action_id');
   await deleteAllRows(supabase, 'applied_mutations', 'mutation_id');
   await deleteAllRows(supabase, 'reminder_dispatches', 'id');
@@ -91,10 +105,26 @@ export async function resetTestDb(): Promise<void> {
   await deleteAllRows(supabase, 'audit_logs', 'id');
   await deleteAllRows(supabase, 'app_settings', 'user_id');
   await deleteAllRows(supabase, 'users', 'id');
+  await deleteAllRows(supabase, 'invite_codes', 'id');
 
   const { error: sysErr } = await supabase
     .from('system_state')
-    .upsert({ id: 1, last_pruned_date: null }, { onConflict: 'id' });
+    .upsert(
+      {
+        id: 1,
+        last_pruned_date: null,
+        registration_mode: 'invite_only',
+        allowed_auth_methods: 'both',
+        max_users: null,
+        env_invite_fallback_disabled: false,
+        last_cron_tick_at: null,
+        last_cron_ok_at: null,
+        last_cron_failed_count: 0,
+        cron_lease_holder: null,
+        cron_lease_until: null,
+      },
+      { onConflict: 'id' },
+    );
 
   if (sysErr) {
     throw new Error(`Failed resetting system_state: ${sysErr.message}`);
@@ -103,15 +133,16 @@ export async function resetTestDb(): Promise<void> {
 
 export async function seedTestUser(
   username = 'testuser',
-  password = 'password123',
+  password = 'TestPassword!123',
 ): Promise<{ id: string; username: string; password: string }> {
   const supabase = createTestAdminClient();
   const passwordHash = await hashPassword(password);
   const { data, error } = await supabase.rpc(
-    'create_user_with_settings_atomic',
+    'create_user_with_settings_atomic_v2',
     {
       p_username: username,
       p_password_hash: passwordHash,
+      p_enforce_max_users: false,
     },
   );
 
