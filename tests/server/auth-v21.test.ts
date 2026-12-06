@@ -12,8 +12,10 @@ import {
   GOOGLE_ONLY_HASH,
   changeUserPassword,
   completeGoogleSignup,
+  deleteOwnUserAccount,
   getAuthConfig,
   loginUser,
+  regenerateUserRecoveryCodes,
   registerUser,
   resetPasswordWithToken,
   sha256Hex,
@@ -621,8 +623,37 @@ describe('v2.1 Registration Policies & .env Invite Fallback', () => {
 });
 
 describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Unlink', () => {
-  it('skips current_password STRICTLY for !GOOGLE_ONLY!, preserves current_push_endpoint BEFORE deleting older subs, and writes security notification', async () => {
-    // 1. !GOOGLE_ONLY! can set initial password without current_password
+  it('requires fresh Google re-auth for !GOOGLE_ONLY!, preserves current_push_endpoint BEFORE deleting older subs, and writes security notification', async () => {
+    // 1a. !GOOGLE_ONLY! WITHOUT fresh Google re-auth proof MUST be rejected (403 GOOGLE_REAUTH_REQUIRED)
+    const mockGoogleOnlyBlocked = createAuthMockSupabase({
+      users: [
+        {
+          id: USER_ID,
+          username: 'ahmed',
+          display_name: 'أحمد',
+          password_hash: GOOGLE_ONLY_HASH,
+          google_sub: 'sub-1',
+          google_email: 'ahmed@example.com',
+          session_version: 2,
+          is_active: true,
+        },
+      ],
+    });
+    const blockedRes = await changeUserPassword({
+      supabase: mockGoogleOnlyBlocked.supabase,
+      config: makeConfig(),
+      user: makeAuthedUser({ hasPassword: false, googleLinked: true }),
+      newPassword: 'newpassword123',
+      allowGoogleReauthBypass: false,
+      requestId: 'req-pw-0',
+    });
+    expect(blockedRes.ok).toBe(false);
+    if (!blockedRes.ok) {
+      expect(blockedRes.status).toBe(403);
+      expect(blockedRes.code).toBe('GOOGLE_REAUTH_REQUIRED');
+    }
+
+    // 1b. !GOOGLE_ONLY! WITH fresh Google re-auth proof succeeds without current_password
     const mockGoogleOnly = createAuthMockSupabase({
       users: [
         {
@@ -643,6 +674,7 @@ describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Un
       user: makeAuthedUser({ hasPassword: false, googleLinked: true }),
       newPassword: 'newpassword123',
       currentPushEndpoint: 'https://push.example.com/sub/current',
+      allowGoogleReauthBypass: true,
       requestId: 'req-pw-1',
     });
     expect(res.ok).toBe(true);
@@ -990,5 +1022,91 @@ describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Un
       expect(ok.user.google_email).toBeNull();
     }
     expect(withPwMock.notifications.length).toBe(1);
+  });
+
+  it('rejects already-taken username on registerUser WITHOUT burning 1-hour signupVelocityIp (v2.1.4)', async () => {
+    const hashSpy = vi.spyOn(passwordMod, 'hashPassword');
+    const mock = createAuthMockSupabase({
+      systemState: { registration_mode: 'open', allowed_auth_methods: 'both' },
+      users: [
+        {
+          id: USER_ID,
+          username: 'taken_user',
+          password_hash: GOOGLE_ONLY_HASH,
+          is_active: true,
+        },
+      ],
+    });
+
+    const res = await registerUser({
+      supabase: mock.supabase,
+      config: makeConfig(),
+      ipHash: 'ip-taken-test',
+      username: 'taken_user',
+      password: 'password123',
+      requestId: 'req-taken-1',
+    });
+
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.status).toBe(409);
+      expect(res.code).toBe('USERNAME_TAKEN');
+    }
+    expect(hashSpy).not.toHaveBeenCalled();
+    const velocityRpc = mock.rpcCalls.find(
+      (c) =>
+        c.fn === 'record_unlock_failure_atomic' &&
+        String(c.args.p_ip_hash ?? '').startsWith('signup:'),
+    );
+    expect(velocityRpc).toBeUndefined();
+  });
+
+  it('requires fresh Google re-auth for !GOOGLE_ONLY! on regenerateUserRecoveryCodes and deleteOwnUserAccount (v2.1.4)', async () => {
+    const mock = createAuthMockSupabase({
+      users: [
+        {
+          id: USER_ID,
+          username: 'ahmed',
+          password_hash: GOOGLE_ONLY_HASH,
+          google_sub: 'sub-1',
+          google_email: 'ahmed@example.com',
+          session_version: 2,
+          is_active: true,
+        },
+      ],
+    });
+    const googleUser = makeAuthedUser({ hasPassword: false, googleLinked: true });
+
+    const regenBlocked = await regenerateUserRecoveryCodes({
+      supabase: mock.supabase,
+      user: googleUser,
+      allowGoogleReauthBypass: false,
+      requestId: 'req-rec-block',
+    });
+    expect(regenBlocked.ok).toBe(false);
+    if (!regenBlocked.ok) {
+      expect(regenBlocked.status).toBe(403);
+      expect(regenBlocked.code).toBe('GOOGLE_REAUTH_REQUIRED');
+    }
+
+    const delBlocked = await deleteOwnUserAccount({
+      supabase: mock.supabase,
+      user: googleUser,
+      confirmUsername: 'ahmed',
+      allowGoogleReauthBypass: false,
+    });
+    expect(delBlocked.ok).toBe(false);
+    if (!delBlocked.ok) {
+      expect(delBlocked.status).toBe(403);
+      expect(delBlocked.code).toBe('GOOGLE_REAUTH_REQUIRED');
+    }
+
+    const delAllowed = await deleteOwnUserAccount({
+      supabase: mock.supabase,
+      user: googleUser,
+      confirmUsername: 'ahmed',
+      allowGoogleReauthBypass: true,
+    });
+    expect(delAllowed.ok).toBe(true);
   });
 });

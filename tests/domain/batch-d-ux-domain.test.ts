@@ -312,10 +312,21 @@ describe('Batch D Domain Hardening (v2.1.3)', () => {
       periods: [p1],
       logsByKey,
     });
-    // Preserves already-logged DONE and MISSED cells when onlyUnlogged=true
+    // Preserves already-logged DONE and MISSED cells when onlyUnlogged=true (default)
     expect(planned.map((m) => m.action_id)).toEqual(['a2']);
     expect(planned[0]?.availability_override).toBe('DISABLED');
     expect(planned[0]?.status).toBeNull();
+
+    // When includeMissed=true, excuses BOTH empty and MISSED cells while preserving DONE
+    const plannedWithMissed = planExcuseDay({
+      logDate: '2026-12-01',
+      actions: [a1, a2, a3, a4],
+      periods: [p1],
+      logsByKey,
+      includeMissed: true,
+    });
+    expect(plannedWithMissed.map((m) => m.action_id)).toEqual(['a2', 'a4']);
+    expect(plannedWithMissed.every((m) => m.availability_override === 'DISABLED' && m.status === null)).toBe(true);
   });
 
   it('computes history-safe archive date honoring archived_at >= active_from (M-13)', () => {

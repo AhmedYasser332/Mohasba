@@ -1,4 +1,4 @@
-const SW_BUILD_ID = 'MDxtv1JkM4c86vCNdaz_Q';
+const SW_BUILD_ID = 'g-bbiDaRMF3ieLOt0KRcQ';
 const IS_STAMPED = SW_BUILD_ID !== '__MOHASBA_' + 'BUILD_ID__';
 const CACHE_PREFIX = 'mohasba-shell-';
 const ACTIVE_CACHE_NAME = `${CACHE_PREFIX}${SW_BUILD_ID}`;
@@ -124,10 +124,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: race network against 1.5s timeout so lie-fi falls back fast to precached '/'
+  // Navigation requests: race network against 1.5s timeout so lie-fi falls back fast.
+  // Match the exact requested route first (preserving /privacy & /terms) and only fall back
+  // to the SPA shell '/' for root/app routes.
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
+        const fallbackFromCache = async () => {
+          const exactHit = await matchPrecachedAsset(url.pathname, {
+            ignoreSearch: true,
+          });
+          if (exactHit) return exactHit;
+          if (url.pathname === '/') {
+            return matchPrecachedAsset('/', { ignoreSearch: true });
+          }
+          return undefined;
+        };
+
         try {
           const networkResponse = await fetchWithNavTimeout(
             request,
@@ -136,10 +149,10 @@ self.addEventListener('fetch', (event) => {
           if (networkResponse && networkResponse.ok && !networkResponse.redirected) {
             return networkResponse;
           }
-          const cached = await matchPrecachedAsset('/', { ignoreSearch: true });
+          const cached = await fallbackFromCache();
           return cached || networkResponse;
         } catch {
-          const cached = await matchPrecachedAsset('/', { ignoreSearch: true });
+          const cached = await fallbackFromCache();
           if (cached) return cached;
           return new Response('Offline', {
             status: 503,

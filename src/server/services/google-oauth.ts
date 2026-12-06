@@ -31,7 +31,7 @@ export const GOOGLE_USERINFO_URL =
 export interface GoogleOAuthStatePayload {
   state: string;
   codeVerifier: string;
-  intent: 'login' | 'link';
+  intent: 'login' | 'link' | 'reauth';
   expectedUserId: string | null;
   expectedSessionVersion: number | null;
   inviteCode: string | null;
@@ -272,7 +272,7 @@ export async function verifyGoogleStateCookie(
   if (
     !state ||
     !codeVerifier ||
-    (intent !== 'login' && intent !== 'link') ||
+    (intent !== 'login' && intent !== 'link' && intent !== 'reauth') ||
     !Number.isInteger(exp) ||
     exp <= Math.floor(nowMs / 1000)
   ) {
@@ -288,7 +288,7 @@ export async function verifyGoogleStateCookie(
       ? null
       : Number(raw.expectedSessionVersion);
 
-  if (intent === 'link') {
+  if (intent === 'link' || intent === 'reauth') {
     if (
       !expectedUserId ||
       expectedSessionVersion === null ||
@@ -674,7 +674,7 @@ export async function handleGoogleCallback(params: {
     : null;
 
   const redirectError = (code: string): Response => {
-    if (parsedState?.intent === 'link') {
+    if (parsedState?.intent === 'link' || parsedState?.intent === 'reauth') {
       return buildRedirect(
         `${appBaseUrl}/?view=settings&section=account&google_error=${encodeURIComponent(code)}`,
       );
@@ -800,6 +800,65 @@ export async function handleGoogleCallback(params: {
 
     return buildRedirect(
       `${appBaseUrl}/?view=settings&section=account&google_linked=1`,
+    );
+  }
+
+  // Branch A2: Fresh Google Re-Auth proof for sensitive account actions (v2.1.4)
+  if (parsedState.intent === 'reauth') {
+    const sessionToken = parseCookieHeader(
+      req.headers.get('cookie'),
+      SESSION_COOKIE_NAME,
+    );
+    const session = sessionToken
+      ? await verifySessionToken(sessionToken, config)
+      : null;
+
+    if (
+      !session ||
+      !parsedState.expectedUserId ||
+      session.userId !== parsedState.expectedUserId ||
+      session.sessionVersion !== parsedState.expectedSessionVersion
+    ) {
+      return redirectError('session_mismatch');
+    }
+
+    const { data: userRow, error: userErr } = await supabase
+      .from('users')
+      .select('id, username, session_version, is_active, google_sub')
+      .eq('id', parsedState.expectedUserId)
+      .maybeSingle();
+
+    if (
+      userErr ||
+      !userRow ||
+      userRow.is_active !== true ||
+      Number(userRow.session_version) !== parsedState.expectedSessionVersion
+    ) {
+      return redirectError('session_mismatch');
+    }
+
+    if (!userRow.google_sub || String(userRow.google_sub) !== profile.sub) {
+      return redirectError('google_reauth_mismatch');
+    }
+
+    const reauthCookieValue = await signGoogleReauthCookie(config, {
+      userId: String(userRow.id),
+      sessionVersion: Number(userRow.session_version),
+      exp: Math.floor(Date.now() / 1000) + GOOGLE_OAUTH_COOKIE_MAX_AGE_SECONDS,
+    });
+
+    await writeAuditLog(supabase, {
+      user_id: String(userRow.id),
+      level: 'INFO',
+      category: 'AUTH',
+      event_name: 'google_reauth_succeeded',
+      request_id: requestId,
+      summary: `Confirmed Google re-auth for @${String(userRow.username)}.`,
+    });
+
+    return buildRedirect(
+      `${appBaseUrl}/?view=settings&section=account&google_reauth=1`,
+      [buildGoogleReauthSetCookieHeader(req, config, reauthCookieValue)],
     );
   }
 

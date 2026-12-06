@@ -71,6 +71,8 @@ const filteredNextStaticAssets = hasPreloadedWoff2
 const assets = Array.from(
   new Set([
     '/',
+    '/privacy',
+    '/terms',
     '/manifest.webmanifest',
     ...filteredNextStaticAssets,
     ...walkFiles(publicIconsDir, '/icons'),

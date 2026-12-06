@@ -356,6 +356,7 @@ export function MohasbaAppShell() {
   >(null);
   const [tutorialOverlayOpen, setTutorialOverlayOpen] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
+  const [recoveryCodesCopied, setRecoveryCodesCopied] = useState(false);
   const [iosNoticeDismissed, setIosNoticeDismissed] = useState(false);
 
   const [onboardingBusy, setOnboardingBusy] = useState(false);
@@ -2018,15 +2019,19 @@ export function MohasbaAppShell() {
             <button
               type="button"
               className="btn"
+              data-testid="signup-recovery-codes-copy-btn"
               onClick={() => {
                 if (!pendingRecoveryCodes) return;
                 void navigator.clipboard
                   ?.writeText(pendingRecoveryCodes.join('\n'))
-                  .then(() => handleActionFeedback('تم نسخ أكواد الاسترداد'))
+                  .then(() => {
+                    setRecoveryCodesCopied(true);
+                    setTimeout(() => setRecoveryCodesCopied(false), 2500);
+                  })
                   .catch(() => {});
               }}
             >
-              نسخ جميع الأكواد
+              {recoveryCodesCopied ? 'تم النسخ ✓' : 'نسخ جميع الأكواد'}
             </button>
             <button
               type="button"
@@ -2059,7 +2064,10 @@ export function MohasbaAppShell() {
             type="button"
             className="btn btn-live"
             data-testid="signup-recovery-codes-done-btn"
-            onClick={dismissPendingRecoveryCodes}
+            onClick={() => {
+              setRecoveryCodesCopied(false);
+              dismissPendingRecoveryCodes();
+            }}
           >
             حفظت الأكواد — المتابعة للتطبيق
           </button>

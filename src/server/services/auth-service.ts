@@ -508,6 +508,53 @@ async function createAccountWithPolicy(params: {
     };
   }
 
+  // Pre-check username & google_sub conflicts BEFORE consuming 1-hour signupVelocityIp slots
+  // or running 600k PBKDF2 so picking an already-taken username never triggers a 1-hour IP lock.
+  const { data: existingUsernameRow, error: usernameCheckErr } = await supabase
+    .from('users')
+    .select('id')
+    .eq('username', username)
+    .maybeSingle();
+
+  if (usernameCheckErr) {
+    throw new Error(`Failed checking username availability: ${usernameCheckErr.message}`);
+  }
+  if (existingUsernameRow) {
+    const lockedRes = await recordRegisterFailure({
+      supabase,
+      ipBucket,
+      ipHash,
+      requestId,
+    });
+    if (lockedRes) return lockedRes;
+    return {
+      ok: false,
+      status: 409,
+      code: 'USERNAME_TAKEN',
+      message: 'Username is already taken.',
+    };
+  }
+
+  if (googleSub) {
+    const { data: existingGoogleRow, error: googleSubCheckErr } = await supabase
+      .from('users')
+      .select('id')
+      .eq('google_sub', googleSub)
+      .maybeSingle();
+
+    if (googleSubCheckErr) {
+      throw new Error(`Failed checking Google account availability: ${googleSubCheckErr.message}`);
+    }
+    if (existingGoogleRow) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'GOOGLE_ACCOUNT_ALREADY_LINKED',
+        message: 'This Google account is already linked to another user.',
+      };
+    }
+  }
+
   // Atomically reserve signup velocity slots BEFORE 600k PBKDF2 so parallel signup
   // bursts cannot bypass velocity caps during the hashing window.
   const [velIpRes, velGlobalRes] = await Promise.all([
@@ -1030,12 +1077,22 @@ export async function changeUserPassword(params: {
     };
   }
 
-  // Skip current_password verification ONLY when user is Google-only OR authenticated via fresh Google re-auth cookie
+  // Require fresh Google re-auth proof for Google-only accounts (preventing hijacked
+  // 180-day session cookies from setting a password without proving Google ownership).
   const isGoogleOnly = String(userRow.password_hash) === GOOGLE_ONLY_HASH;
-  const skipCurrentPassword =
-    isGoogleOnly || (allowGoogleReauthBypass && user.googleLinked);
+  const hasFreshGoogleReauth = allowGoogleReauthBypass && user.googleLinked;
 
-  if (!skipCurrentPassword) {
+  if (isGoogleOnly) {
+    if (!hasFreshGoogleReauth) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'GOOGLE_REAUTH_REQUIRED',
+        message:
+          'Please confirm your identity with Google before setting a password.',
+      };
+    }
+  } else if (!hasFreshGoogleReauth) {
     if (!currentPassword) {
       return {
         ok: false,
@@ -1894,10 +1951,19 @@ export async function regenerateUserRecoveryCodes(params: {
 
   const storedHash = String(userRow.password_hash ?? '');
   const isGoogleOnly = storedHash === GOOGLE_ONLY_HASH;
-  const skipPasswordCheck =
-    isGoogleOnly || (allowGoogleReauthBypass && user.googleLinked);
+  const hasFreshGoogleReauth = allowGoogleReauthBypass && user.googleLinked;
 
-  if (!skipPasswordCheck) {
+  if (isGoogleOnly) {
+    if (!hasFreshGoogleReauth) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'GOOGLE_REAUTH_REQUIRED',
+        message:
+          'Please confirm your identity with Google before regenerating recovery codes.',
+      };
+    }
+  } else if (!hasFreshGoogleReauth) {
     if (!currentPassword) {
       return {
         ok: false,
@@ -2021,8 +2087,19 @@ export async function deleteOwnUserAccount(params: {
 
   const storedHash = String(userRow.password_hash ?? '');
   const isGoogleOnly = storedHash === GOOGLE_ONLY_HASH;
+  const hasFreshGoogleReauth = allowGoogleReauthBypass && user.googleLinked;
 
-  if (!isGoogleOnly && !(allowGoogleReauthBypass && user.googleLinked)) {
+  if (isGoogleOnly && !hasFreshGoogleReauth) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'GOOGLE_REAUTH_REQUIRED',
+      message:
+        'Please confirm your identity with Google before deleting your account.',
+    };
+  }
+
+  if (!isGoogleOnly && !hasFreshGoogleReauth) {
     if (!currentPassword) {
       return {
         ok: false,

@@ -225,7 +225,7 @@ export interface MohasbaContextValue {
   ) => Promise<EnqueueResult>;
   logBulkExcuseDay: (
     logDate: string | readonly string[],
-    options?: { onlyUnlogged?: boolean },
+    options?: { onlyUnlogged?: boolean; includeMissed?: boolean },
   ) => Promise<EnqueueResult>;
   undoMutation: (mutationId: string) => Promise<UndoResult>;
   undoBatch: (batchId: string) => Promise<UndoResult>;
@@ -1779,7 +1779,7 @@ export function MohasbaProvider({
   const logBulkExcuseDay = useCallback(
     async (
       logDate: string | readonly string[],
-      options?: { onlyUnlogged?: boolean },
+      options?: { onlyUnlogged?: boolean; includeMissed?: boolean },
     ): Promise<EnqueueResult> => {
       const dates = Array.isArray(logDate) ? logDate : [logDate];
       const planned = dates.flatMap((d) =>
@@ -1789,6 +1789,7 @@ export function MohasbaProvider({
           periods,
           logsByKey,
           onlyUnlogged: options?.onlyUnlogged ?? true,
+          includeMissed: options?.includeMissed ?? false,
         }),
       );
       return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, true);

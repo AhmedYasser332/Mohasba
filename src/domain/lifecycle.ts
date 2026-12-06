@@ -938,8 +938,12 @@ export function planDeferToQadaa(params: {
 /**
  * Bulk Planner 5: `إعذار اليوم` (Sick / Travel Day Recovery — `M-13`)
  * Marks active cells on `logDate` as `availability_override = 'DISABLED'` (excused)
- * with `status = null`. When `onlyUnlogged` is true (default), preserves already-logged
- * `DONE` / `PERCENT` / `QADAA_DONE` cells while excusing empty or `MISSED` cells.
+ * with `status = null`.
+ * - When `onlyUnlogged` is true (default) and `includeMissed` is false (default):
+ *   excuses EMPTY cells only, preserving all already-logged cells.
+ * - When `onlyUnlogged` is true and `includeMissed` is true:
+ *   excuses EMPTY and `MISSED` cells while preserving `DONE` / `PERCENT` / `QADAA_DONE`.
+ * - When `onlyUnlogged` is false: excuses all active enabled cells on `logDate`.
  */
 export function planExcuseDay(params: {
   logDate: string;
@@ -947,6 +951,7 @@ export function planExcuseDay(params: {
   periods: readonly Period[];
   logsByKey: ReadonlyMap<string, DailyLog>;
   onlyUnlogged?: boolean;
+  includeMissed?: boolean;
 }): PlannedCellMutation[] {
   const {
     logDate,
@@ -954,6 +959,7 @@ export function planExcuseDay(params: {
     periods,
     logsByKey,
     onlyUnlogged = true,
+    includeMissed = false,
   } = params;
   const periodsById = new Map(periods.map((p) => [p.id, p]));
   const planned: PlannedCellMutation[] = [];
@@ -967,7 +973,9 @@ export function planExcuseDay(params: {
     if (!availability.isActive || !availability.isEnabled) continue;
 
     if (onlyUnlogged && log?.status != null) {
-      continue;
+      if (!(includeMissed && log.status === 'MISSED')) {
+        continue;
+      }
     }
 
     planned.push({

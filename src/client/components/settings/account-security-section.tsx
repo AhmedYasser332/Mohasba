@@ -59,8 +59,10 @@ function mapGoogleLinkErrorToArabic(code: string): string {
       return 'حساب Google هذا مرتبط بالفعل بحساب مستخدم آخر.';
     case 'google_link_failed':
       return 'تعذر حفظ ربط حساب Google — حاول مرة أخرى.';
+    case 'google_reauth_mismatch':
+      return 'حساب Google المختار لا يطابق الحساب المرتبط بهذا الحساب.';
     default:
-      return 'تعذر ربط حساب Google — حاول مرة أخرى.';
+      return 'تعذر إتمام التحقق عبر Google — حاول مرة أخرى.';
   }
 }
 
@@ -72,10 +74,17 @@ function readGoogleCallbackBanner(): {
   try {
     const url = new URL(window.location.href);
     const linked = url.searchParams.get('google_linked');
+    const reauthed = url.searchParams.get('google_reauth');
     const errCode = url.searchParams.get('google_error')?.trim();
     if (linked === '1') {
       return {
         text: 'تم ربط حساب Google بحسابك بنجاح.',
+        isError: false,
+      };
+    }
+    if (reauthed === '1') {
+      return {
+        text: 'تم تأكيد هويتك عبر Google لمدة 10 دقائق — يمكنك الآن إتمام الإجراءات الحساسة بأمان.',
         isError: false,
       };
     }
@@ -164,6 +173,7 @@ export function AccountSecuritySection({
     number | null
   >(null);
   const [googleReauthActive, setGoogleReauthActive] = useState(false);
+  const [reauthBusy, setReauthBusy] = useState(false);
   const [regenPassword, setRegenPassword] = useState('');
   const [regenBusy, setRegenBusy] = useState(false);
   const [generatedCodes, setGeneratedCodes] = useState<string[] | null>(null);
@@ -187,11 +197,13 @@ export function AccountSecuritySection({
       const url = new URL(window.location.href);
       if (
         !url.searchParams.has('google_linked') &&
+        !url.searchParams.has('google_reauth') &&
         !url.searchParams.has('google_error')
       ) {
         return;
       }
       url.searchParams.delete('google_linked');
+      url.searchParams.delete('google_reauth');
       url.searchParams.delete('google_error');
       const nextSearch = url.searchParams.toString();
       const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
@@ -255,8 +267,37 @@ export function AccountSecuritySection({
   const effectiveGoogleConfigLoaded = !isOnline || googleConfigLoaded;
   const hasPassword = currentUser?.has_password !== false;
   const googleLinked = Boolean(currentUser?.google_linked);
-  const canSkipCurrentPassword =
-    !hasPassword || (googleLinked && googleReauthActive);
+  const needsGoogleReauth = !hasPassword && googleLinked && !googleReauthActive;
+  const canSkipCurrentPassword = googleLinked && googleReauthActive;
+
+  const handleStartGoogleReauth = async () => {
+    if (!isOnline || reauthBusy) return;
+    setReauthBusy(true);
+    setGoogleFeedback(null);
+    try {
+      const res = await apiFetchJson<{ authorize_url: string }>(
+        '/api/auth/google/reauth-start',
+        { method: 'POST' },
+      );
+      if (res.ok && res.data?.authorize_url) {
+        window.location.assign(res.data.authorize_url);
+        return;
+      }
+      setGoogleFeedback({
+        text:
+          (!res.ok ? res.errorMessage : undefined) ??
+          'تعذر بدء تأكيد الهوية عبر Google.',
+        isError: true,
+      });
+      setReauthBusy(false);
+    } catch {
+      setGoogleFeedback({
+        text: 'تعذر الاتصال بالخادم لتأكيد الهوية عبر Google.',
+        isError: true,
+      });
+      setReauthBusy(false);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -366,6 +407,13 @@ export function AccountSecuritySection({
     if (!isOnline || pwBusy) return;
     setPwFeedback(null);
 
+    if (needsGoogleReauth) {
+      setPwFeedback({
+        text: 'أكّد هويتك عبر Google أولاً قبل تعيين كلمة مرور جديدة.',
+        isError: true,
+      });
+      return;
+    }
     if (!canSkipCurrentPassword && !currentPassword) {
       setPwFeedback({ text: 'أدخل كلمة المرور الحالية.', isError: true });
       return;
@@ -402,6 +450,12 @@ export function AccountSecuritySection({
           : 'تم تعيين كلمة المرور لحسابك بنجاح؛ يمكنك الآن الدخول بها أو فك ربط Google عند الحاجة.';
         setPwFeedback({ text: msg, isError: false });
         onStatusMessage?.(msg);
+      } else if (res.errorCode === 'GOOGLE_REAUTH_REQUIRED') {
+        setGoogleReauthActive(false);
+        setPwFeedback({
+          text: 'يلزم تأكيد هويتك عبر Google أولاً (صلاحية التحقق 10 دقائق).',
+          isError: true,
+        });
       } else if (res.errorCode === 'CURRENT_PASSWORD_REQUIRED') {
         setGoogleReauthActive(false);
         setPwFeedback({
@@ -435,6 +489,13 @@ export function AccountSecuritySection({
     e.preventDefault();
     if (!isOnline || regenBusy) return;
     setRecoveryFeedback(null);
+    if (needsGoogleReauth) {
+      setRecoveryFeedback({
+        text: 'أكّد هويتك عبر Google أولاً قبل تجديد أكواد الاسترداد.',
+        isError: true,
+      });
+      return;
+    }
     if (!canSkipCurrentPassword && !regenPassword) {
       setRecoveryFeedback({
         text: 'أدخل كلمة المرور الحالية لتجديد أكواد الاسترداد.',
@@ -456,16 +517,21 @@ export function AccountSecuritySection({
         ),
       });
       if (!res.ok) {
-        if (res.errorCode === 'CURRENT_PASSWORD_REQUIRED') {
+        if (
+          res.errorCode === 'CURRENT_PASSWORD_REQUIRED' ||
+          res.errorCode === 'GOOGLE_REAUTH_REQUIRED'
+        ) {
           setGoogleReauthActive(false);
         }
         setRecoveryFeedback({
           text:
-            res.errorCode === 'CURRENT_PASSWORD_REQUIRED'
-              ? 'انتهت صلاحية تحقق Google السريع — أدخل كلمة المرور الحالية للمتابعة.'
-              : res.errorCode === 'INVALID_CURRENT_PASSWORD'
-                ? 'كلمة المرور الحالية غير صحيحة.'
-                : (res.errorMessage ?? 'تعذر تجديد أكواد الاسترداد.'),
+            res.errorCode === 'GOOGLE_REAUTH_REQUIRED'
+              ? 'يلزم تأكيد هويتك عبر Google أولاً قبل تجديد أكواد الاسترداد.'
+              : res.errorCode === 'CURRENT_PASSWORD_REQUIRED'
+                ? 'انتهت صلاحية تحقق Google السريع — أدخل كلمة المرور الحالية للمتابعة.'
+                : res.errorCode === 'INVALID_CURRENT_PASSWORD'
+                  ? 'كلمة المرور الحالية غير صحيحة.'
+                  : (res.errorMessage ?? 'تعذر تجديد أكواد الاسترداد.'),
           isError: true,
         });
       } else if (res.data) {
@@ -486,6 +552,13 @@ export function AccountSecuritySection({
     e.preventDefault();
     if (!isOnline || deleteBusy || currentUser?.is_owner) return;
     setDeleteFeedback(null);
+    if (needsGoogleReauth) {
+      setDeleteFeedback({
+        text: 'أكّد هويتك عبر Google أولاً قبل حذف حسابك نهائياً.',
+        isError: true,
+      });
+      return;
+    }
     const requiresPassword = hasPassword && !(googleLinked && googleReauthActive);
     if (requiresPassword && !deletePassword) {
       setDeleteFeedback({
@@ -511,18 +584,23 @@ export function AccountSecuritySection({
       if (res.ok) {
         onStatusMessage?.('تم حذف حسابك وجميع بياناتك نهائياً.');
       } else {
-        if (res.errorCode === 'CURRENT_PASSWORD_REQUIRED') {
+        if (
+          res.errorCode === 'CURRENT_PASSWORD_REQUIRED' ||
+          res.errorCode === 'GOOGLE_REAUTH_REQUIRED'
+        ) {
           setGoogleReauthActive(false);
         }
         setDeleteFeedback({
           text:
-            res.errorCode === 'CURRENT_PASSWORD_REQUIRED'
-              ? 'انتهت صلاحية تحقق Google السريع — أدخل كلمة المرور الحالية لتأكيد الحذف.'
-              : res.errorCode === 'INVALID_CURRENT_PASSWORD'
-                ? 'كلمة المرور الحالية غير صحيحة.'
-                : res.errorCode === 'OWNER_CANNOT_SELF_DELETE'
-                  ? 'لا يمكن حذف حساب مدير السيرفر ذاتياً.'
-                  : (res.errorMessage ?? 'تعذر حذف الحساب.'),
+            res.errorCode === 'GOOGLE_REAUTH_REQUIRED'
+              ? 'يلزم تأكيد هويتك عبر Google أولاً قبل حذف الحساب نهائياً.'
+              : res.errorCode === 'CURRENT_PASSWORD_REQUIRED'
+                ? 'انتهت صلاحية تحقق Google السريع — أدخل كلمة المرور الحالية لتأكيد الحذف.'
+                : res.errorCode === 'INVALID_CURRENT_PASSWORD'
+                  ? 'كلمة المرور الحالية غير صحيحة.'
+                  : res.errorCode === 'OWNER_CANNOT_SELF_DELETE'
+                    ? 'لا يمكن حذف حساب مدير السيرفر ذاتياً.'
+                    : (res.errorMessage ?? 'تعذر حذف الحساب.'),
           isError: true,
         });
       }
@@ -872,7 +950,7 @@ export function AccountSecuritySection({
                 <span className="settings-row-desc">
                   {hasPassword
                     ? 'استخدم كلمة مرور قوية لا تقل عن 6 أحرف.'
-                    : 'لن يُطلب منك كلمة مرور حالية عند التعيين لأول مرة.'}
+                    : 'يتطلب تأكيد هويتك عبر Google أولاً لحماية حسابك قبل تعيين كلمة المرور.'}
                 </span>
               </div>
               <button
@@ -907,7 +985,32 @@ export function AccountSecuritySection({
                 noValidate
               >
                 <div className="field-grid">
-                  {!canSkipCurrentPassword && (
+                  {needsGoogleReauth && (
+                    <div className="confirm-banner col-span-full flex flex-col gap-2">
+                      <span>
+                        لحماية حسابك المسجّل بـ Google فقط، أكّد هويتك عبر Google أولاً (صالح لمدة 10 دقائق).
+                      </span>
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-live"
+                          data-testid="google-reauth-password-btn"
+                          disabled={!isOnline || reauthBusy}
+                          onClick={() => {
+                            void handleStartGoogleReauth();
+                          }}
+                        >
+                          <GoogleGlyph />
+                          <span>
+                            {reauthBusy
+                              ? 'جاري التحويل لـ Google...'
+                              : 'تأكيد الهوية عبر Google'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {!needsGoogleReauth && !canSkipCurrentPassword && (
                     <label className="field-label">
                       <span>كلمة المرور الحالية</span>
                       <input
@@ -920,11 +1023,11 @@ export function AccountSecuritySection({
                       />
                     </label>
                   )}
-                  {hasPassword && canSkipCurrentPassword && (
+                  {canSkipCurrentPassword && (
                     <div className="notice-bar col-span-full">
                       <span>
                         تم التحقق مؤخراً عبر Google — يمكنك تعيين كلمة مرور جديدة
-                        مباشرة بدون إدخال الكلمة القديمة.
+                        مباشرة.
                       </span>
                     </div>
                   )}
@@ -967,7 +1070,7 @@ export function AccountSecuritySection({
                     type="submit"
                     className="btn btn-live"
                     data-testid="change-password-submit-btn"
-                    disabled={!isOnline || pwBusy}
+                    disabled={!isOnline || pwBusy || needsGoogleReauth}
                     aria-busy={pwBusy}
                   >
                     {pwBusy && (
@@ -1213,35 +1316,61 @@ export function AccountSecuritySection({
               void handleRegenerateRecoveryCodes(e);
             }}
           >
-            <div className="flex flex-wrap items-end gap-2">
-              {!canSkipCurrentPassword && (
-                <label className="field-label flex-1 min-w-[200px]">
-                  <span>كلمة المرور الحالية للتأكيد</span>
-                  <input
-                    type="password"
-                    className="field-input"
-                    autoComplete="current-password"
-                    placeholder="أدخل كلمة مرورك الحالية"
-                    disabled={!isOnline || regenBusy}
-                    value={regenPassword}
-                    onChange={(e) => setRegenPassword(e.target.value)}
-                  />
-                </label>
-              )}
-              <button
-                type="submit"
-                className="btn btn-live"
-                data-testid="regenerate-recovery-codes-btn"
-                disabled={!isOnline || regenBusy}
-                aria-busy={regenBusy}
-              >
-                {regenBusy
-                  ? 'جاري الإنشاء...'
-                  : recoveryRemainingCount && recoveryRemainingCount > 0
-                    ? 'تجديد أكواد الاسترداد (8 أكواد)'
-                    : 'إنشاء 8 أكواد استرداد'}
-              </button>
-            </div>
+            {needsGoogleReauth ? (
+              <div className="confirm-banner flex flex-col gap-2">
+                <span>
+                  لحماية حسابك المسجّل بـ Google فقط، أكّد هويتك عبر Google أولاً قبل إنشاء أو تجديد أكواد الاسترداد.
+                </span>
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-live"
+                    data-testid="google-reauth-recovery-btn"
+                    disabled={!isOnline || reauthBusy}
+                    onClick={() => {
+                      void handleStartGoogleReauth();
+                    }}
+                  >
+                    <GoogleGlyph />
+                    <span>
+                      {reauthBusy
+                        ? 'جاري التحويل لـ Google...'
+                        : 'تأكيد الهوية عبر Google'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-end gap-2">
+                {!canSkipCurrentPassword && (
+                  <label className="field-label flex-1 min-w-[200px]">
+                    <span>كلمة المرور الحالية للتأكيد</span>
+                    <input
+                      type="password"
+                      className="field-input"
+                      autoComplete="current-password"
+                      placeholder="أدخل كلمة مرورك الحالية"
+                      disabled={!isOnline || regenBusy}
+                      value={regenPassword}
+                      onChange={(e) => setRegenPassword(e.target.value)}
+                    />
+                  </label>
+                )}
+                <button
+                  type="submit"
+                  className="btn btn-live"
+                  data-testid="regenerate-recovery-codes-btn"
+                  disabled={!isOnline || regenBusy}
+                  aria-busy={regenBusy}
+                >
+                  {regenBusy
+                    ? 'جاري الإنشاء...'
+                    : recoveryRemainingCount && recoveryRemainingCount > 0
+                      ? 'تجديد أكواد الاسترداد (8 أكواد)'
+                      : 'إنشاء 8 أكواد استرداد'}
+                </button>
+              </div>
+            )}
 
             {recoveryFeedback && (
               <div
@@ -1388,7 +1517,31 @@ export function AccountSecuritySection({
                     <span>تنزيل نسخة احتياطية JSON أولاً</span>
                   </button>
                 </div>
-                {hasPassword && !(googleLinked && googleReauthActive) ? (
+                {needsGoogleReauth ? (
+                  <div className="confirm-banner flex flex-col gap-2">
+                    <span>
+                      لحماية حسابك من الحذف غير المقصود، أكّد هويتك عبر Google أولاً ثم اكتب اسم المستخدم للتأكيد النهائي.
+                    </span>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-live"
+                        data-testid="google-reauth-delete-btn"
+                        disabled={!isOnline || reauthBusy}
+                        onClick={() => {
+                          void handleStartGoogleReauth();
+                        }}
+                      >
+                        <GoogleGlyph />
+                        <span>
+                          {reauthBusy
+                            ? 'جاري التحويل لـ Google...'
+                            : 'تأكيد الهوية عبر Google'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ) : hasPassword && !(googleLinked && googleReauthActive) ? (
                   <label className="field-label max-w-sm">
                     <span>أدخل كلمة المرور الحالية للتأكيد</span>
                     <input
@@ -1430,7 +1583,7 @@ export function AccountSecuritySection({
                     type="submit"
                     className="btn btn-danger"
                     data-testid="delete-account-confirm-btn"
-                    disabled={!isOnline || deleteBusy}
+                    disabled={!isOnline || deleteBusy || needsGoogleReauth}
                   >
                     {deleteBusy ? 'جاري الحذف النهائي...' : 'تأكيد حذف حسابي نهائياً'}
                   </button>

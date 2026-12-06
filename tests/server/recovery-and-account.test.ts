@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ImportChunkInputSchema } from '@/server/services/export-import-service';
 import {
   RECOVERY_CODES_COUNT,
   generateRecoveryCodes,
@@ -11,7 +12,9 @@ import {
   buildClearGoogleReauthCookieHeader,
   buildGoogleReauthSetCookieHeader,
   signGoogleReauthCookie,
+  signGoogleStateCookie,
   verifyGoogleReauthCookie,
+  verifyGoogleStateCookie,
 } from '@/server/services/google-oauth';
 
 describe('Batch F Server Security: Recovery Codes & Google Re-Auth Proof', () => {
@@ -110,6 +113,52 @@ describe('Batch F Server Security: Recovery Codes & Google Re-Auth Proof', () =>
       expect(clearHdr).toContain(`${GOOGLE_REAUTH_COOKIE_NAME}=;`);
       expect(clearHdr).toContain('Max-Age=0');
       expect(clearHdr).not.toContain('Secure');
+    });
+
+    it('signs and verifies intent=reauth state cookie bound to expectedUserId + sessionVersion (v2.1.4)', async () => {
+      const nowMs = 1_760_000_000_000;
+      const expSec = Math.floor(nowMs / 1000) + 600;
+      const validToken = await signGoogleStateCookie(config, {
+        state: 'st-reauth-1',
+        codeVerifier: 'cv-reauth-1',
+        intent: 'reauth',
+        expectedUserId: 'user-999',
+        expectedSessionVersion: 3,
+        inviteCode: null,
+        exp: expSec,
+      });
+      const verified = await verifyGoogleStateCookie(validToken, config, nowMs + 5_000);
+      expect(verified?.intent).toBe('reauth');
+      expect(verified?.expectedUserId).toBe('user-999');
+      expect(verified?.expectedSessionVersion).toBe(3);
+
+      // Missing expectedUserId must be rejected for intent=reauth
+      const invalidToken = await signGoogleStateCookie(config, {
+        state: 'st-reauth-2',
+        codeVerifier: 'cv-reauth-2',
+        intent: 'reauth',
+        expectedUserId: null,
+        expectedSessionVersion: null,
+        inviteCode: null,
+        exp: expSec,
+      });
+      expect(await verifyGoogleStateCookie(invalidToken, config, nowMs + 5_000)).toBeNull();
+    });
+  });
+
+  describe('Import settings schema parity (v2.1.4)', () => {
+    it('preserves show_hijri_date on JSON backup import', () => {
+      const parsedFalse = ImportChunkInputSchema.parse({
+        schema_version: 1,
+        settings: { show_hijri_date: false },
+      });
+      expect(parsedFalse.settings?.show_hijri_date).toBe(false);
+
+      const parsedTrue = ImportChunkInputSchema.parse({
+        schema_version: 1,
+        settings: { show_hijri_date: true },
+      });
+      expect(parsedTrue.settings?.show_hijri_date).toBe(true);
     });
   });
 });

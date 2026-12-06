@@ -644,6 +644,7 @@ export function WeekView({
   const [loadingWeekRange, setLoadingWeekRange] = useState(false);
   const [normalDialogOpen, setNormalDialogOpen] = useState(false);
   const [excuseDialogOpen, setExcuseDialogOpen] = useState(false);
+  const [excuseIncludeMissed, setExcuseIncludeMissed] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [dndSaving, setDndSaving] = useState(false);
   const pendingReorderFocusRef = useRef<{ actionId: string; col: number } | null>(
@@ -1592,15 +1593,35 @@ export function WeekView({
     }).length;
   }, [actions, effectiveBulkDate, logsByKey, nowMs, periods, settings]);
 
-  const excuseDayEligibleCount = useMemo(() => {
+  const excuseDayEmptyCount = useMemo(() => {
     if (!effectiveBulkDate) return 0;
     return planExcuseDay({
       logDate: effectiveBulkDate,
       actions,
       periods,
       logsByKey,
+      includeMissed: false,
     }).length;
   }, [actions, effectiveBulkDate, logsByKey, periods]);
+
+  const excuseDayWithMissedCount = useMemo(() => {
+    if (!effectiveBulkDate) return 0;
+    return planExcuseDay({
+      logDate: effectiveBulkDate,
+      actions,
+      periods,
+      logsByKey,
+      includeMissed: true,
+    }).length;
+  }, [actions, effectiveBulkDate, logsByKey, periods]);
+
+  const excuseDayMissedCount = Math.max(
+    0,
+    excuseDayWithMissedCount - excuseDayEmptyCount,
+  );
+  const excuseDayEligibleCount = excuseIncludeMissed
+    ? excuseDayWithMissedCount
+    : excuseDayEmptyCount;
 
   const pushUndoEntry = useCallback(
     (entry: Omit<SessionUndoEntry, 'createdAt'> & { createdAt?: number }) => {
@@ -3960,6 +3981,7 @@ export function WeekView({
         actions,
         periods,
         logsByKey,
+        includeMissed: excuseIncludeMissed,
       });
       const actionsById = new Map(actions.map((a) => [a.id, a]));
       const plannedActions = planned
@@ -3968,8 +3990,11 @@ export function WeekView({
       const priorInputs = plannedActions.map((act) =>
         capturePriorSnapshot(act, effectiveBulkDate),
       );
-      const res = await logBulkExcuseDay(effectiveBulkDate);
+      const res = await logBulkExcuseDay(effectiveBulkDate, {
+        includeMissed: excuseIncludeMissed,
+      });
       setExcuseDialogOpen(false);
+      setExcuseIncludeMissed(false);
       if (res.items.length > 0) {
         const appliedInputs: CellMutationInput[] = plannedActions.map((act) => ({
           action: act,
@@ -5592,19 +5617,28 @@ export function WeekView({
 
             <Tooltip
               content="إعذار اليوم (سفر / مرض)"
-              description="تحديد الخانات الفارغة في اليوم المحدد كمعذورة دون التأثير على الإحصائيات"
+              description="تحديد الخانات الفارغة (أو الفائتة اختيارياً) في اليوم المحدد كمعذورة دون التأثير على الإحصائيات"
             >
               <button
                 type="button"
                 className="btn"
                 data-testid="btn-excuse-day"
                 aria-busy={bulkBusy}
-                disabled={bulkBusy || excuseDayEligibleCount === 0}
-                onClick={() => setExcuseDialogOpen(true)}
+                disabled={bulkBusy || excuseDayWithMissedCount === 0}
+                onClick={() => {
+                  setExcuseIncludeMissed(
+                    excuseDayEmptyCount === 0 && excuseDayMissedCount > 0,
+                  );
+                  setExcuseDialogOpen(true);
+                }}
               >
                 <span>
                   إعذار اليوم
-                  {excuseDayEligibleCount > 0 ? ` (${excuseDayEligibleCount})` : ''}
+                  {excuseDayEmptyCount > 0
+                    ? ` (${excuseDayEmptyCount})`
+                    : excuseDayMissedCount > 0
+                      ? ` (${excuseDayMissedCount})`
+                      : ''}
                 </span>
               </button>
             </Tooltip>
@@ -6785,11 +6819,30 @@ export function WeekView({
             <strong className="nums">
               {formatArabicCells(excuseDayEligibleCount)}
             </strong>{' '}
-            فارغة في يوم{' '}
+            {excuseIncludeMissed ? 'فارغة أو فائتة' : 'فارغة'} في يوم{' '}
             <strong>{formatArabicDateFull(effectiveBulkDate)}</strong> كمعذورة.
           </p>
+          {excuseDayMissedCount > 0 && (
+            <label className="pref-toggle-card mt-2">
+              <input
+                type="checkbox"
+                data-testid="excuse-include-missed-checkbox"
+                checked={excuseIncludeMissed}
+                disabled={bulkBusy}
+                onChange={(e) => setExcuseIncludeMissed(e.target.checked)}
+              />
+              <span className="pref-toggle-text">
+                <span className="pref-heading nums">
+                  تضمين الأعمال الفائتة (✕) في هذا اليوم أيضاً ({excuseDayMissedCount})
+                </span>
+                <span className="pref-helper">
+                  يحوّل الفوائت المسجّلة اليوم إلى معذورة مع الحفاظ الكامل على الأعمال المكتملة (✓) أو الجزئية (%).
+                </span>
+              </span>
+            </label>
+          )}
           <p className="m-0 panel-meta">
-            الخلايا المسجّلة مسبقاً لا تُمسّ، والأيام المعذورة لا تُنقص نسبة التزامك في التحليل، ويمكنك التراجع بضغطة واحدة.
+            الأعمال المكتملة (✓) والجزئية (%) لا تُمسّ أبداً، والأيام المعذورة لا تُنقص نسبة التزامك في التحليل، ويمكنك التراجع بضغطة واحدة.
           </p>
         </div>
         <div className="dialog-foot">
