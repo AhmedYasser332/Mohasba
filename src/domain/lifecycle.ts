@@ -1,6 +1,6 @@
 import {
+  addDaysIso,
   getIsoDayOfWeek,
-  isWindowExpired,
   resolveIslamicDayEndInstant,
   resolvePeriodWindowsForDay,
   type PrayerSettingsInput,
@@ -50,7 +50,7 @@ export interface PlannedCellMutation {
   action_id: string;
   log_date: string;
   availability_override: AvailabilityOverride | null;
-  status: CellStatus;
+  status: CellStatus | null;
   percent_value: null;
   qadaa_resolved_at: null;
   qadaa_dismissed_at?: null;
@@ -266,18 +266,40 @@ export function resolveActionEffectiveBoundPeriodId(params: {
     return bestId;
   };
 
+  const pickBestOpenBoundId = (candidateIds: readonly string[]): string | null => {
+    if (candidateIds.length === 0) return null;
+    if (candidateIds.length === 1) return candidateIds[0]!;
+    // When multiple bound periods are simultaneously open (e.g., العصر+المساء or العشاء+الليل),
+    // prefer the latest-ending open bound period (tie-breaking by later sort_order) so
+    // logged/unlogged NowView rendering, planPeriodDone, and ntfy-dispatcher agree (UX-P2-01).
+    let bestId = candidateIds[candidateIds.length - 1]!;
+    if (windowLookup) {
+      let latestEnd = -Infinity;
+      for (const pid of candidateIds) {
+        const w = windowLookup.get(pid);
+        if (w && w.endInstant >= latestEnd) {
+          latestEnd = w.endInstant;
+          bestId = pid;
+        }
+      }
+    }
+    return bestId;
+  };
+
   const isLogged = log?.status != null;
   if (isLogged) {
     const loggedAtMs = log?.client_updated_at
       ? Date.parse(log.client_updated_at)
       : Number.NaN;
     if (Number.isFinite(loggedAtMs) && windowLookup) {
-      for (const pid of orderedBoundIds) {
+      const matchingWindows = orderedBoundIds.filter((pid) => {
         const w = windowLookup.get(pid);
-        if (w && loggedAtMs >= w.startInstant && loggedAtMs < w.endInstant) {
-          return pid;
-        }
-      }
+        return Boolean(
+          w && loggedAtMs >= w.startInstant && loggedAtMs < w.endInstant,
+        );
+      });
+      const bestLoggedWindow = pickBestOpenBoundId(matchingWindows);
+      if (bestLoggedWindow) return bestLoggedWindow;
       // Logged outside all bound windows: anchor to the latest bound period started by loggedAtMs
       // (never nowMs) so an already-logged item never teleports forward when later periods open.
       const lastStartedAtLog = pickLatestStartedBy(loggedAtMs);
@@ -286,10 +308,11 @@ export function resolveActionEffectiveBoundPeriodId(params: {
     }
     if (isToday) {
       if (liveOpenPeriodIds) {
-        const openMatch = orderedBoundIds.find((pid) =>
+        const openMatches = orderedBoundIds.filter((pid) =>
           liveOpenPeriodIds.has(pid),
         );
-        if (openMatch) return openMatch;
+        const bestOpen = pickBestOpenBoundId(openMatches);
+        if (bestOpen) return bestOpen;
       }
       return orderedBoundIds[0]!;
     }
@@ -298,17 +321,19 @@ export function resolveActionEffectiveBoundPeriodId(params: {
 
   if (isToday) {
     if (liveOpenPeriodIds) {
-      const openMatch = orderedBoundIds.find((pid) =>
+      const openMatches = orderedBoundIds.filter((pid) =>
         liveOpenPeriodIds.has(pid),
       );
-      if (openMatch) return openMatch;
+      const bestOpen = pickBestOpenBoundId(openMatches);
+      if (bestOpen) return bestOpen;
     }
     if (windowLookup) {
-      const openByTime = orderedBoundIds.find((pid) => {
+      const openByTime = orderedBoundIds.filter((pid) => {
         const w = windowLookup.get(pid);
         return Boolean(w && nowMs >= w.startInstant && nowMs < w.endInstant);
       });
-      if (openByTime) return openByTime;
+      const bestByTime = pickBestOpenBoundId(openByTime);
+      if (bestByTime) return bestByTime;
 
       const lastPassed = pickLatestStartedBy(nowMs);
       if (lastPassed) return lastPassed;
@@ -549,14 +574,48 @@ export function getGoverningWindowForAction(
   return latestWindow;
 }
 
+/**
+ * Day-1 Grace Cutoff (`NEW-02`):
+ * If `logDate === action.active_from` and the action has a valid `created_at`
+ * timestamp (or an explicit `graceCutoffMs` is passed), windows that already
+ * closed before the user created the action/account are NOT treated as expired.
+ */
+function resolveDay1GraceCutoffMs(
+  action: Pick<Action, 'active_from' | 'created_at'>,
+  logDate: string,
+  explicitGraceCutoffMs?: number | null,
+): number | null {
+  if (action.active_from && logDate !== action.active_from) {
+    return null;
+  }
+  if (
+    typeof explicitGraceCutoffMs === 'number' &&
+    Number.isFinite(explicitGraceCutoffMs)
+  ) {
+    return explicitGraceCutoffMs;
+  }
+  if (typeof action.created_at === 'string' && action.created_at.length > 0) {
+    const parsed = Date.parse(action.created_at);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
 export function isActionCellExpired(
-  action: Pick<Action, 'period_id' | 'bound_time_period_id' | 'bound_time_period_ids'>,
+  action: Pick<
+    Action,
+    'period_id' | 'bound_time_period_id' | 'bound_time_period_ids'
+  > &
+    Partial<Pick<Action, 'active_from' | 'created_at'>>,
   logDate: string,
   periodsById: ReadonlyMap<string, Period>,
   periods: readonly Period[],
   settings: PrayerSettingsInput,
   now: Date | number,
   cache?: WindowLookupCache,
+  graceCutoffMs?: number | null,
 ): boolean {
   const nowMs = typeof now === 'number' ? now : now.getTime();
   const window = getGoverningWindowForAction(
@@ -568,10 +627,27 @@ export function isActionCellExpired(
     nowMs,
     cache,
   );
-  if (window) {
-    return isWindowExpired(window, nowMs);
+  const windowEnd = window
+    ? window.endInstant
+    : resolveIslamicDayEndInstant(logDate, settings);
+
+  if (nowMs < windowEnd) {
+    return false;
   }
-  return nowMs >= resolveIslamicDayEndInstant(logDate, settings);
+
+  // Day-1 Grace: never shame a newly created deed/account for windows that closed before creation
+  if (action.active_from) {
+    const cutoff = resolveDay1GraceCutoffMs(
+      { active_from: action.active_from, created_at: action.created_at },
+      logDate,
+      graceCutoffMs,
+    );
+    if (cutoff !== null && windowEnd <= cutoff) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function isEmptyEnabledCell(
@@ -705,6 +781,7 @@ export function planPeriodDone(params: {
       if (action.period_id !== periodId) continue;
       if (action.supports_percentage) continue;
     } else {
+      if (action.supports_percentage) continue;
       const isDirect = action.period_id === periodId;
       let isEligibleBound = false;
 
@@ -856,4 +933,68 @@ export function planDeferToQadaa(params: {
   }
 
   return planned;
+}
+
+/**
+ * Bulk Planner 5: `إعذار اليوم` (Sick / Travel Day Recovery — `M-13`)
+ * Marks active cells on `logDate` as `availability_override = 'DISABLED'` (excused)
+ * with `status = null`. When `onlyUnlogged` is true (default), preserves already-logged
+ * `DONE` / `PERCENT` / `QADAA_DONE` cells while excusing empty or `MISSED` cells.
+ */
+export function planExcuseDay(params: {
+  logDate: string;
+  actions: readonly Action[];
+  periods: readonly Period[];
+  logsByKey: ReadonlyMap<string, DailyLog>;
+  onlyUnlogged?: boolean;
+}): PlannedCellMutation[] {
+  const {
+    logDate,
+    actions,
+    periods,
+    logsByKey,
+    onlyUnlogged = true,
+  } = params;
+  const periodsById = new Map(periods.map((p) => [p.id, p]));
+  const planned: PlannedCellMutation[] = [];
+  const sorted = [...actions].sort((a, b) => a.sort_order - b.sort_order);
+
+  for (const action of sorted) {
+    const period = periodsById.get(action.period_id);
+    if (!period || isPeriodArchivedOnDate(period, logDate)) continue;
+    const log = logsByKey.get(makeCellKey(action.id, logDate));
+    const availability = resolveCellAvailability(action, log, logDate);
+    if (!availability.isActive || !availability.isEnabled) continue;
+
+    if (onlyUnlogged && log?.status != null) {
+      continue;
+    }
+
+    planned.push({
+      action_id: action.id,
+      log_date: logDate,
+      availability_override: 'DISABLED',
+      status: null,
+      percent_value: null,
+      qadaa_resolved_at: null,
+    });
+  }
+
+  return planned;
+}
+
+/**
+ * Computes a history-safe `archived_at` date that preserves past logs while hiding
+ * the entity from `todayIso` onward whenever `activeFrom < todayIso`, and always
+ * honors SQL `CHECK (archived_at IS NULL OR archived_at >= active_from)`.
+ */
+export function computeHistorySafeArchiveDate(
+  activeFrom: string,
+  todayIso: string,
+): string {
+  if (activeFrom < todayIso) {
+    const prevDay = addDaysIso(todayIso, -1);
+    return prevDay >= activeFrom ? prevDay : activeFrom;
+  }
+  return activeFrom;
 }

@@ -21,6 +21,7 @@ import {
 import {
   CALC_METHODS,
   CITY_PRESETS,
+  detectNearestCityPresetId,
   generateSecureNtfyTopicUrl,
 } from '../../utils/presets';
 import { buildActionMetaBadges } from '../../utils/template-badges';
@@ -92,27 +93,33 @@ export function OnboardingWizard({
   onImportFile,
 }: OnboardingWizardProps) {
   const [step, setStep] = useState<1 | 2>(1);
-  const [selectedLevel, setSelectedLevel] = useState<TemplateLevelId>('level_1');
+  const [selectedLevel, setSelectedLevel] = useState<TemplateLevelId>('level_0');
   const [isBlankMode, setIsBlankMode] = useState(false);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
 
   // Per-level customization state so switching levels preserves user's tweaks cleanly
   const [excludedPeriodsByLevel, setExcludedPeriodsByLevel] = useState<
     Record<TemplateLevelId, string[]>
-  >({ level_1: [], level_2: [], level_3: [] });
+  >({ level_0: [], level_1: [], level_2: [], level_3: [] });
   const [excludedActionsByLevel, setExcludedActionsByLevel] = useState<
     Record<TemplateLevelId, string[]>
-  >({ level_1: [], level_2: [], level_3: [] });
+  >({ level_0: [], level_1: [], level_2: [], level_3: [] });
   const [customActionsByLevel, setCustomActionsByLevel] = useState<
     Record<TemplateLevelId, QuickCustomAction[]>
-  >({ level_1: [], level_2: [], level_3: [] });
+  >({ level_0: [], level_1: [], level_2: [], level_3: [] });
 
   const [expandedPeriodIds, setExpandedPeriodIds] = useState<Record<string, boolean>>({});
   const [quickAddDrafts, setQuickAddDrafts] = useState<Record<string, string>>({});
   const [previewSearch, setPreviewSearch] = useState('');
 
-  // Step 2: General Settings (Location, Rollover, Global ntfy)
-  const [cityPresetId, setCityPresetId] = useState<string>('cairo');
-  const [calcMethod, setCalcMethod] = useState<CalcMethod>('Egyptian');
+  // Step 2: General Settings (Location, Rollover, Notifications)
+  const initialCityId = useMemo(() => detectNearestCityPresetId(), []);
+  const initialCityPreset = useMemo(
+    () => CITY_PRESETS.find((c) => c.id === initialCityId) ?? CITY_PRESETS[0]!,
+    [initialCityId],
+  );
+  const [cityPresetId, setCityPresetId] = useState<string>(initialCityPreset.id);
+  const [calcMethod, setCalcMethod] = useState<CalcMethod>(initialCityPreset.calc_method);
   const [rolloverMode, setRolloverMode] = useState<RolloverMode>('FAJR');
   const [ntfyGlobalEnabled, setNtfyGlobalEnabled] = useState(false);
   const [ntfyTopicUrl, setNtfyTopicUrl] = useState('');
@@ -125,14 +132,20 @@ export function OnboardingWizard({
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const didMountStepRef = useRef(false);
 
-  // Move focus & scroll smoothly to heading whenever user moves between Step 1 and Step 2
+  // Move focus & scroll cleanly to heading whenever user moves between Step 1 and Step 2
   useEffect(() => {
     if (!didMountStepRef.current) {
       didMountStepRef.current = true;
       return;
     }
     headingRef.current?.focus({ preventScroll: true });
-    headingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    headingRef.current?.scrollIntoView({
+      behavior: reduced ? 'auto' : 'smooth',
+      block: 'start',
+    });
   }, [step]);
 
   const activeBundle = useMemo(
@@ -373,11 +386,18 @@ export function OnboardingWizard({
   };
 
   const buildSettingsPatch = (skipCustomSettings: boolean): Record<string, unknown> => {
-    if (skipCustomSettings) {
-      return { ntfy_master_enabled: false };
-    }
     const preset =
       CITY_PRESETS.find((c) => c.id === cityPresetId) ?? CITY_PRESETS[0]!;
+    if (skipCustomSettings) {
+      return {
+        city_name: preset.city_name,
+        iana_timezone: preset.iana_timezone,
+        latitude: preset.latitude,
+        longitude: preset.longitude,
+        calc_method: preset.calc_method,
+        ntfy_master_enabled: false,
+      };
+    }
     const patch: Record<string, unknown> = {
       city_name: preset.city_name,
       iana_timezone: preset.iana_timezone,
@@ -440,8 +460,8 @@ export function OnboardingWizard({
       }
     }
 
-    const effectiveNtfyPeriods = skipSettings ? false : ntfyGlobalEnabled;
-
+    // Keep time-bound period reminders enabled by default (NEW-P2-01):
+    // periods remain silent until the user subscribes to Web Push or adds an ntfy URL.
     await onComplete({
       mode: 'template',
       level: selectedLevel,
@@ -450,7 +470,7 @@ export function OnboardingWizard({
       custom_actions: customActions
         .filter((c) => !effectiveExcludedPeriods.has(c.periodId))
         .map((c) => ({ id: c.localId, period_id: c.periodId, title: c.title })),
-      ntfy_all_periods_enabled: effectiveNtfyPeriods,
+      ntfy_all_periods_enabled: true,
       settings_patch: buildSettingsPatch(skipSettings),
     });
   };
@@ -828,17 +848,21 @@ export function OnboardingWizard({
                   </div>
 
                   <div className="onboarding-preview-tools">
-                    <input
-                      type="search"
-                      className="field-input onboarding-search-input"
-                      aria-label="بحث داخل أعمال المستوى"
-                      placeholder="ابحث عن عمل أو فترة..."
-                      value={previewSearch}
-                      data-testid="onboarding-preview-search"
+                    <button
+                      type="button"
+                      className="btn"
+                      data-testid="onboarding-toggle-preview-panel"
+                      aria-expanded={previewExpanded}
                       disabled={busy}
-                      onChange={(e) => setPreviewSearch(e.target.value)}
-                    />
-                    {hasCustomizations && (
+                      onClick={() => setPreviewExpanded((prev) => !prev)}
+                    >
+                      <span>
+                        {previewExpanded
+                          ? 'إخفاء المعاينة'
+                          : 'معاينة وتخصيص الأعمال (اختياري)'}
+                      </span>
+                    </button>
+                    {previewExpanded && hasCustomizations && (
                       <button
                         type="button"
                         className="btn"
@@ -850,37 +874,53 @@ export function OnboardingWizard({
                         <span>استعادة الكل</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="btn"
-                      data-testid="onboarding-toggle-expand-all"
-                      aria-expanded={allExpanded}
-                      disabled={busy}
-                      onClick={toggleAllExpanded}
-                    >
-                      <span>{allExpanded ? 'طي الكل' : 'توسيع الكل'}</span>
-                    </button>
+                    {previewExpanded && (
+                      <button
+                        type="button"
+                        className="btn"
+                        data-testid="onboarding-toggle-expand-all"
+                        aria-expanded={allExpanded}
+                        disabled={busy}
+                        onClick={toggleAllExpanded}
+                      >
+                        <span>{allExpanded ? 'طي الكل' : 'توسيع الكل'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {hasSearchMatches ? (
-                  <div className="onboarding-preview-columns">
-                    {timeGroupEl}
-                    {dailyGroupEl}
-                  </div>
-                ) : (
-                  <div className="empty-state">
-                    <span>لا توجد نتائج مطابقة للبحث «{previewSearch.trim()}».</span>
-                  </div>
+                {previewExpanded && (
+                  <>
+                    <input
+                      type="search"
+                      className="field-input onboarding-search-input"
+                      aria-label="بحث داخل أعمال المستوى"
+                      placeholder="ابحث عن عمل أو فترة..."
+                      value={previewSearch}
+                      data-testid="onboarding-preview-search"
+                      disabled={busy}
+                      onChange={(e) => setPreviewSearch(e.target.value)}
+                    />
+                    {hasSearchMatches ? (
+                      <div className="onboarding-preview-columns">
+                        {timeGroupEl}
+                        {dailyGroupEl}
+                      </div>
+                    ) : (
+                      <div className="empty-state">
+                        <span>لا توجد نتائج مطابقة للبحث «{previewSearch.trim()}».</span>
+                      </div>
+                    )}
+                  </>
                 )}
 
                 <p className="panel-meta onboarding-preview-footnote m-0">
-                  تم ضبط الإعدادات الافتراضية الذكية لكل عمل تلقائياً (أعمال المسجد، القضاء، النسبة المئوية، والأيام المحددة). للتخصيص الكامل لأي عمل جديد يمكنك تعديله بسهولة من الإعدادات بعد الدخول.
+                  يمكنك البدء مباشرة الآن وتعديل أو إضافة أي عمل بسهولة لاحقاً من الإعدادات.
                 </p>
               </div>
             )}
 
-            <div className="onboarding-footer">
+            <div className="onboarding-footer onboarding-footer-sticky">
               <button
                 type="button"
                 className="btn btn-live"
@@ -891,7 +931,7 @@ export function OnboardingWizard({
                   setStep(2);
                 }}
               >
-                <span>التالي: الإعدادات العامة</span>
+                <span>التالي: الموقع وبداية اليوم</span>
                 <IconChevronLeft size="sm" />
               </button>
 
@@ -901,11 +941,15 @@ export function OnboardingWizard({
                 data-testid="onboarding-quick-start"
                 disabled={busy || (!isBlankMode && selectionSummary.keptActions === 0)}
                 onClick={() => {
-                  void submitOnboarding({ blank: false, skipSettings: true });
+                  void submitOnboarding({ blank: isBlankMode, skipSettings: true });
                 }}
               >
                 <span>
-                  {busy ? 'جاري التهيئة...' : 'بدء مباشر بالإعدادات الافتراضية'}
+                  {busy
+                    ? 'جاري التهيئة...'
+                    : isBlankMode
+                      ? 'بدء مباشر بجدول فارغ'
+                      : 'بدء مباشر بالإعدادات الافتراضية'}
                 </span>
               </button>
             </div>
@@ -935,7 +979,7 @@ export function OnboardingWizard({
                       >
                         {CITY_PRESETS.map((preset) => (
                           <option key={preset.id} value={preset.id}>
-                            {preset.city_name} ({preset.iana_timezone})
+                            {preset.city_name}
                           </option>
                         ))}
                       </select>
@@ -987,9 +1031,13 @@ export function OnboardingWizard({
                         disabled={busy}
                         onClick={() => setRolloverMode('MIDNIGHT')}
                       >
-                        منتصف الليل (<bdi>12:00 AM</bdi>)
+                        منتصف الليل
                       </button>
                     </div>
+                    <span className="panel-meta">
+                      يبدأ اليوم المحاسبي عند أذان الفجر بحيث تُحسب أعمال الليل
+                      والعشاء ضمن نفس اليوم، ويمكنك تغييره لاحقاً من الإعدادات.
+                    </span>
                   </div>
                 </div>
               </div>
@@ -998,16 +1046,26 @@ export function OnboardingWizard({
                 <div className="settings-subpanel-head">
                   <span className="flex items-center gap-1.5">
                     <IconBell size="sm" />
-                    <strong>
-                      تنبيهات <bdi>ntfy</bdi> العامة
-                    </strong>
+                    <strong>التنبيهات المباشرة</strong>
                   </span>
                   <span className="panel-meta">
-                    تحكم موحّد بدلاً من ضبط كل فترة منفردة
+                    جاهزة للتفعيل بضغطة واحدة بعد الدخول
                   </span>
                 </div>
 
                 <div className="onboarding-subpanel-body">
+                  <p className="panel-meta m-0 leading-relaxed">
+                    تم تفعيل تذكيرات الفترات تلقائياً في جدولك — وبعد الدخول
+                    يمكنك تفعيل <strong>إشعارات الجهاز المباشرة</strong>{' '}
+                    (<bdi dir="ltr">Web Push</bdi>) بضغطة واحدة من{' '}
+                    <strong>الإعدادات ← التنبيهات</strong> دون الحاجة لأي تطبيق خارجي.
+                  </p>
+
+                  <details className="pt-1">
+                    <summary className="panel-meta cursor-pointer select-none">
+                      خيار متقدم: إعداد قناة <bdi dir="ltr">ntfy</bdi> خارجية الآن (اختياري)
+                    </summary>
+                    <div className="flex flex-col gap-3 pt-2">
                   <label className="onboarding-global-switch">
                     <input
                       type="checkbox"
@@ -1021,12 +1079,10 @@ export function OnboardingWizard({
                     />
                     <span className="flex flex-col gap-0.5">
                       <strong>
-                        تفعيل تنبيهات <bdi>ntfy</bdi> لجميع الفترات الموقوتة
+                        تفعيل قناة <bdi dir="ltr">ntfy</bdi> الإضافية
                       </strong>
                       <span className="panel-meta">
-                        {ntfyGlobalEnabled
-                          ? 'سيتم تفعيل التذكير الذكي قبل انتهاء كل فترة موقوتة دفعة واحدة.'
-                          : 'متوقفة بشكل عام — يمكنك تفعيلها أو تخصيصها في أي وقت من الإعدادات.'}
+                        للمستخدمين المتقدمين الذين يفضلون تطبيق ntfy بجانب إشعارات المتصفح.
                       </span>
                     </span>
                   </label>
@@ -1121,11 +1177,13 @@ export function OnboardingWizard({
                       </label>
                     </div>
                   )}
+                    </div>
+                  </details>
                 </div>
               </div>
             </div>
 
-            <div className="onboarding-footer">
+            <div className="onboarding-footer onboarding-footer-sticky">
               <button
                 type="button"
                 className="btn"

@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,6 +19,7 @@ import {
   isSafeInternalHref,
   isShortcutCustomized,
   isValidCalendarIsoDate,
+  MATRIX_GRID_SHORTCUTS,
   matchesShortcutEvent,
   resolveEffectiveShortcuts,
   shouldShowWhatsNewModal,
@@ -222,7 +224,7 @@ function formatLastSynced(iso: string | null): string {
   if (!iso) return 'لم تتم المزامنة بعد';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return 'لم تتم المزامنة بعد';
-  const timeText = date.toLocaleTimeString('en-US', {
+  const timeText = date.toLocaleTimeString('ar-EG-u-nu-latn', {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
@@ -235,7 +237,7 @@ function formatLastSynced(iso: string | null): string {
   if (isSameDay) {
     return `اليوم ${timeText}`;
   }
-  const dateText = date.toLocaleDateString('ar-EG', {
+  const dateText = date.toLocaleDateString('ar-EG-u-nu-latn', {
     month: 'short',
     day: 'numeric',
   });
@@ -304,6 +306,8 @@ export function MohasbaAppShell() {
     activeUndoToast,
     todayIslamicDate,
     openQadaaQueue,
+    pendingRecoveryCodes,
+    dismissPendingRecoveryCodes,
     undoMutation,
     undoBatch,
     undoLastAction,
@@ -415,11 +419,11 @@ export function MohasbaAppShell() {
     applyFontScaleToDocument(fontScalePrefs);
   }, [fontScalePrefs]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = topBarRef.current;
     if (!el || typeof document === 'undefined') return;
     const syncTopBarHeight = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height);
+      const h = Math.floor(el.getBoundingClientRect().height);
       if (h > 0) {
         document.documentElement.style.setProperty('--top-bar-h', `${h}px`);
       }
@@ -590,7 +594,11 @@ export function MohasbaAppShell() {
   ]);
 
   const handleNavigate = useCallback(
-    (view: AppView, tab: string | null = null) => {
+    (
+      view: AppView,
+      tab: string | null = null,
+      section: string | null = null,
+    ) => {
       setShellMessage(null);
       setSignedOutNotice(false);
       updateUrlState(
@@ -599,7 +607,7 @@ export function MohasbaAppShell() {
           period: null,
           date: null,
           tab: view === 'qadaa' ? tab : null,
-          section: null,
+          section: view === 'settings' ? section : null,
         },
         'push',
       );
@@ -712,9 +720,7 @@ export function MohasbaAppShell() {
       setUndoLabel(msg);
       const isErr =
         options?.isError ||
-        /تعذر|متاحة عند الاتصال|فشل|تجاوز|تخطي|غير متوافق|غير صالح|خطأ/.test(
-          msg,
-        );
+        /تعذر|متاحة عند الاتصال|فشل|غير متوافق|غير صالح|خطأ/.test(msg);
       if (isErr) {
         recordDebugEvent({
           level: 'warn',
@@ -722,11 +728,11 @@ export function MohasbaAppShell() {
           name: 'ui.error_feedback',
           detail: msg,
         });
-        setSignedOutNotice(false);
-        setShellMessageAutoClear(true);
-        setShellMessage(msg);
-        setShellMessageSeq((seq) => seq + 1);
       }
+      setSignedOutNotice(false);
+      setShellMessageAutoClear(true);
+      setShellMessage(msg);
+      setShellMessageSeq((seq) => seq + 1);
     },
     [],
   );
@@ -795,6 +801,7 @@ export function MohasbaAppShell() {
     if (!showWorkspaceViews) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.isComposing) return;
       if (isEditableElement(e.target)) return;
       if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !== null) return;
@@ -1147,9 +1154,9 @@ export function MohasbaAppShell() {
         return `${AR_STRINGS.sync.attentionNeeded} (${syncBadge.attentionCount})`;
       case 'synced':
       default:
-        return AR_STRINGS.sync.synced;
+        return isOnline ? AR_STRINGS.sync.synced : 'محفوظ محلياً (أوفلاين)';
     }
-  }, [syncBadge]);
+  }, [isOnline, syncBadge]);
 
   const activeNavMeta =
     NAV_ITEMS.find((n) => n.id === effectiveUrlState.view) ?? NAV_ITEMS[0]!;
@@ -1203,16 +1210,40 @@ export function MohasbaAppShell() {
 
   const activeModalAnnouncement = useMemo(() => {
     if (!showWorkspaceViews) return null;
-    const modals = bellAnnouncements.filter(
-      (item) => item.display_mode === 'modal' && !item.dismissed_at,
-    );
+    let accountCreatedMs: number | null =
+      settings?.created_at && Number.isFinite(Date.parse(settings.created_at))
+        ? Date.parse(settings.created_at)
+        : null;
+    if (accountCreatedMs === null) {
+      for (const act of actions) {
+        if (!act.created_at) continue;
+        const parsed = Date.parse(act.created_at);
+        if (
+          Number.isFinite(parsed) &&
+          (accountCreatedMs === null || parsed < accountCreatedMs)
+        ) {
+          accountCreatedMs = parsed;
+        }
+      }
+    }
+    const modals = bellAnnouncements.filter((item) => {
+      if (item.display_mode !== 'modal' || item.dismissed_at) return false;
+      // Suppress Day-1 modal announcements published before the user created their account (NEW-03)
+      if (accountCreatedMs !== null) {
+        const annCreatedMs = Date.parse(item.created_at);
+        if (Number.isFinite(annCreatedMs) && annCreatedMs < accountCreatedMs) {
+          return false;
+        }
+      }
+      return true;
+    });
     if (modals.length === 0) return null;
     return (
       [...modals].sort((a, b) =>
         b.created_at.localeCompare(a.created_at),
       )[0] ?? null
     );
-  }, [bellAnnouncements, showWorkspaceViews]);
+  }, [actions, bellAnnouncements, settings, showWorkspaceViews]);
 
   const showAnnouncementModal =
     !isEpochModalActive &&
@@ -1395,9 +1426,10 @@ export function MohasbaAppShell() {
             </div>
 
             <div className="top-bar-end" ref={syncWrapRef}>
+              {(authStatus === 'unlocked' || outbox.length > 0) && (
               <Tooltip
                 content={syncLabel}
-                description={`آخر مزامنة: ${lastSyncedLabel} · ${isOnline ? 'متصل — اضغط للتفاصيل أو المزامنة' : 'غير متصل بالإنترنت'}`}
+                description={`آخر مزامنة: ${lastSyncedLabel} — ${isOnline ? 'متصل — اضغط للتفاصيل أو المزامنة' : 'غير متصل بالإنترنت'}`}
                 shortcutId="sync_now"
               >
                 <button
@@ -1434,6 +1466,7 @@ export function MohasbaAppShell() {
                   )}
                 </button>
               </Tooltip>
+              )}
 
               {showWorkspaceViews && (
                 <BellInbox
@@ -1865,6 +1898,9 @@ export function MohasbaAppShell() {
                     )
                   }
                   onNavigateToCatchUp={() => handleNavigate('qadaa', 'catchup')}
+                  onNavigateToSettings={(section) =>
+                    handleNavigate('settings', null, section)
+                  }
                   onOpenCellEditor={(target) => setCellEditorTarget(target)}
                   onActionFeedback={handleActionFeedback}
                 />
@@ -1874,6 +1910,9 @@ export function MohasbaAppShell() {
                 <WeekView
                   oneGlanceMode={oneGlanceMode}
                   onSetOneGlanceMode={handleSetOneGlance}
+                  onNavigateToSettings={(section) =>
+                    handleNavigate('settings', null, section)
+                  }
                   onOpenCellEditor={(target) => setCellEditorTarget(target)}
                   onActionFeedback={handleActionFeedback}
                 />
@@ -1893,7 +1932,9 @@ export function MohasbaAppShell() {
                 />
               )}
 
-              {effectiveUrlState.view === 'analytics' && <AnalyticsView />}
+              {effectiveUrlState.view === 'analytics' && (
+                <AnalyticsView onNavigate={handleNavigate} />
+              )}
 
               {effectiveUrlState.view === 'settings' && (
                 <SettingsView
@@ -1943,7 +1984,87 @@ export function MohasbaAppShell() {
       )}
 
       {/* Subtle Architectural Completion Milestones Layer */}
-      <CelebrationLayer />
+      <CelebrationLayer activeView={effectiveUrlState.view} />
+
+      {/* One-Time Registration Recovery Codes Dialog (M-08 Q1) */}
+      <AppDialog
+        open={Boolean(pendingRecoveryCodes && pendingRecoveryCodes.length > 0)}
+        onRequestClose={() => {}}
+        canDismiss={false}
+        className="app-dialog"
+        aria-labelledby="signup-recovery-codes-title"
+        data-testid="signup-recovery-codes-dialog"
+      >
+        <div className="dialog-head">
+          <h2 className="dialog-title" id="signup-recovery-codes-title">
+            احفظ أكواد استرداد حسابك الآن
+          </h2>
+        </div>
+        <div className="dialog-body dialog-body-scroll">
+          <p className="m-0">
+            هذه الأكواد الثمانية تُعرض <strong>مرة واحدة فقط</strong> وتُستخدم
+            لاسترداد حسابك إذا نسيت كلمة المرور (بدون الحاجة لبريد إلكتروني).
+          </p>
+          <div
+            dir="ltr"
+            className="grid grid-cols-2 gap-2 p-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] font-mono text-sm text-center nums"
+            data-testid="signup-recovery-codes-list"
+          >
+            {(pendingRecoveryCodes ?? []).map((code) => (
+              <span key={code}>{code}</span>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                if (!pendingRecoveryCodes) return;
+                void navigator.clipboard
+                  ?.writeText(pendingRecoveryCodes.join('\n'))
+                  .then(() => handleActionFeedback('تم نسخ أكواد الاسترداد'))
+                  .catch(() => {});
+              }}
+            >
+              نسخ جميع الأكواد
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                if (!pendingRecoveryCodes) return;
+                const blob = new Blob(
+                  [
+                    `Mohasba Tracker Recovery Codes (@${currentUser?.username ?? ''})\n` +
+                      `Keep these single-use codes in a safe place:\n\n` +
+                      pendingRecoveryCodes.join('\n') +
+                      '\n',
+                  ],
+                  { type: 'text/plain;charset=utf-8' },
+                );
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `mohasba-recovery-codes-${currentUser?.username ?? 'account'}.txt`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+            >
+              تنزيل ملف نصي (.txt)
+            </button>
+          </div>
+        </div>
+        <div className="dialog-foot">
+          <button
+            type="button"
+            className="btn btn-live"
+            data-testid="signup-recovery-codes-done-btn"
+            onClick={dismissPendingRecoveryCodes}
+          >
+            حفظت الأكواد — المتابعة للتطبيق
+          </button>
+        </div>
+      </AppDialog>
 
       {/* Live Spotlight Onboarding Tutorial (Suppressed while EpochMismatchDialog is active) */}
       {!isEpochModalActive && (
@@ -2025,6 +2146,7 @@ export function MohasbaAppShell() {
             content="إغلاق"
             description="إغلاق نافذة خريطة الاختصارات"
             shortcut="Esc"
+            placement="top"
           >
             <button
               type="button"
@@ -2093,11 +2215,37 @@ export function MohasbaAppShell() {
               </span>
             </div>
             <div className="shortcut-help-row">
-              <span>مسح حالة الخانة المحددة (وضغطة ثانية لإلغاء التحديد)</span>
+              <span>إلغاء التحديد وإغلاق القوائم (دون مسح أي خانة)</span>
               <span className="kbd-group" dir="ltr">
                 <kbd className="kbd-cap nums">Esc</kbd>
               </span>
             </div>
+            <div
+              className="shortcut-help-section-heading"
+              style={{
+                marginTop: 12,
+                fontWeight: 600,
+                fontSize: '0.82rem',
+                color: 'var(--ink-secondary)',
+              }}
+            >
+              اختصارات خلايا الجدول الأسبوعي
+            </div>
+            {MATRIX_GRID_SHORTCUTS.map((item) => (
+              <div key={item.id} className="shortcut-help-row">
+                <div className="flex flex-col gap-0.5">
+                  <span>{item.labelAr}</span>
+                  <span className="panel-meta">{item.descriptionAr}</span>
+                </div>
+                <span className="kbd-group" dir="ltr">
+                  {item.keycaps.map((cap, idx) => (
+                    <kbd key={`${item.id}-${idx}`} className="kbd-cap nums">
+                      {cap}
+                    </kbd>
+                  ))}
+                </span>
+              </div>
+            ))}
             <div className="shortcut-help-row">
               <span>إعادة ترتيب صف العمل لأعلى أو لأسفل (الجدول الأسبوعي)</span>
               <span className="kbd-group" dir="ltr">

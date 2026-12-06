@@ -10,7 +10,12 @@ import type {
   TargetVersion,
 } from './types';
 
-export const TemplateLevelIdSchema = z.enum(['level_1', 'level_2', 'level_3']);
+export const TemplateLevelIdSchema = z.enum([
+  'level_0',
+  'level_1',
+  'level_2',
+  'level_3',
+]);
 export type TemplateLevelId = z.infer<typeof TemplateLevelIdSchema>;
 
 export interface TemplateMetadata {
@@ -52,7 +57,7 @@ interface ActionSeed {
 }
 
 interface LevelBlueprint {
-  prefix: '1' | '2' | '3';
+  prefix: '4' | '1' | '2' | '3';
   periods: readonly PeriodSeed[];
   actions: readonly ActionSeed[];
 }
@@ -64,7 +69,7 @@ const DISABLED_ON_FRIDAY: number[] = [5];
 
 function makeTemplateUuid(
   kind: '1' | '2' | '3',
-  levelPrefix: '1' | '2' | '3',
+  levelPrefix: '4' | '1' | '2' | '3',
   index: number,
 ): string {
   const suffix = String(index).padStart(12, '0');
@@ -152,6 +157,43 @@ function buildFromBlueprint(
 
   return { periods, actions, targetVersions };
 }
+
+/**
+ * Level 0 — البداية الهادئة (فرائض وأوراد أساسية، 11 عملاً فقط)
+ * Designed for calm Day-1 onboarding without cognitive overwhelm (`BENCH-01`, `NEW-01`).
+ */
+const LEVEL_0_BLUEPRINT: LevelBlueprint = {
+  prefix: '4',
+  periods: [
+    { key: 'fajr', title: 'الفجر', side: 'TIME_BOUND', start_anchor: 'FAJR', end_anchor: 'SUNRISE' },
+    { key: 'dhuhr', title: 'الظهر', side: 'TIME_BOUND', start_anchor: 'DHUHR', end_anchor: 'ASR' },
+    { key: 'asr', title: 'العصر', side: 'TIME_BOUND', start_anchor: 'ASR', end_anchor: 'MAGHRIB' },
+    { key: 'maghrib', title: 'المغرب', side: 'TIME_BOUND', start_anchor: 'MAGHRIB', end_anchor: 'ISHA' },
+    { key: 'isha', title: 'العشاء', side: 'TIME_BOUND', start_anchor: 'ISHA', end_anchor: 'FAJR' },
+    { key: 'daily_core', title: 'أوراد اليوم', side: 'DAILY_GROUP' },
+  ],
+  actions: [
+    { periodKey: 'fajr', title: 'صلاة الفجر', mosque: true, qadaa: true, normalDay: true, role: 'core_jamaah' },
+    { periodKey: 'fajr', title: 'أذكار الصباح', normalDay: true },
+    { periodKey: 'dhuhr', title: 'صلاة الظهر', mosque: true, qadaa: true, normalDay: true, role: 'core_jamaah' },
+    { periodKey: 'asr', title: 'صلاة العصر', mosque: true, qadaa: true, normalDay: true, role: 'core_jamaah' },
+    { periodKey: 'asr', title: 'أذكار المساء', normalDay: true },
+    { periodKey: 'maghrib', title: 'صلاة المغرب', mosque: true, qadaa: true, normalDay: true, role: 'core_jamaah' },
+    { periodKey: 'isha', title: 'صلاة العشاء', mosque: true, qadaa: true, normalDay: true, role: 'core_jamaah' },
+    { periodKey: 'isha', title: 'أذكار النوم والوتر', normalDay: true },
+    {
+      periodKey: 'daily_core',
+      title: 'ورد القرآن اليومي',
+      percent: true,
+      qadaa: true,
+      normalDay: true,
+      role: 'core_habit',
+      target: { label: 'وجهان يومياً', value: 2, unit: 'وجه' },
+    },
+    { periodKey: 'daily_core', title: 'الاستغفار والذكر', normalDay: true },
+    { periodKey: 'daily_core', title: 'بر الوالدين وصلة الرحم', normalDay: true, role: 'core_habit' },
+  ],
+};
 
 /**
  * Level 1 — جدول سنة أولى (التأسيس)
@@ -615,6 +657,7 @@ const LEVEL_3_BLUEPRINT: LevelBlueprint = {
 };
 
 const BLUEPRINTS: Record<TemplateLevelId, LevelBlueprint> = {
+  level_0: LEVEL_0_BLUEPRINT,
   level_1: LEVEL_1_BLUEPRINT,
   level_2: LEVEL_2_BLUEPRINT,
   level_3: LEVEL_3_BLUEPRINT,
@@ -622,12 +665,22 @@ const BLUEPRINTS: Record<TemplateLevelId, LevelBlueprint> = {
 
 export const TEMPLATE_CATALOG: readonly TemplateMetadata[] = [
   {
+    id: 'level_0',
+    title: 'البداية الهادئة — فرائض وأوراد أساسية',
+    subtitle: 'جدول خفيف للبداية',
+    description:
+      'الصلوات الخمس، أذكار الصباح والمساء والنوم، ورد قرآن يومي، والاستغفار وبر الوالدين — سهل الاستمرار ويمكن التوسع منه لاحقاً.',
+    badge: 'موصى به للبداية',
+    periodCount: LEVEL_0_BLUEPRINT.periods.length,
+    actionCount: LEVEL_0_BLUEPRINT.actions.length,
+  },
+  {
     id: 'level_1',
     title: 'المستوى الأول — التأسيس',
     subtitle: 'جدول سنة أولى',
     description:
       'الأساس المتين: الجماعة الأولى والسنن الرواتب، أذكار الصباح والمساء والأذكار المقيدة، ورد القرآن، العلم والبر، ووظائف الجمعة.',
-    badge: 'موصى به للبداية',
+    badge: 'تأسيس متكامل',
     periodCount: LEVEL_1_BLUEPRINT.periods.length,
     actionCount: LEVEL_1_BLUEPRINT.actions.length,
   },

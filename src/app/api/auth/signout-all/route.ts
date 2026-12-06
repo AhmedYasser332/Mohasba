@@ -8,6 +8,7 @@ import {
 } from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { signOutAllOtherSessions } from '@/server/services/auth-service';
+import { buildClearGoogleReauthCookieHeader } from '@/server/services/google-oauth';
 
 export const dynamic = 'force-dynamic';
 
@@ -78,17 +79,21 @@ export async function POST(req: Request): Promise<Response> {
         });
       }
 
-      const setCookie = buildSessionSetCookieHeader(
-        request,
-        config,
-        result.token,
+      const headers = new Headers();
+      headers.append(
+        'Set-Cookie',
+        buildSessionSetCookieHeader(request, config, result.token),
+      );
+      headers.append(
+        'Set-Cookie',
+        buildClearGoogleReauthCookieHeader(request, config),
       );
 
       return jsonOk(
         { ok: true, user: result.user },
         {
           requestId,
-          headers: { 'Set-Cookie': setCookie },
+          headers,
         },
       );
     },

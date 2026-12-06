@@ -61,7 +61,7 @@ function formatArabicDateTime(iso: string | null | undefined): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '—';
   try {
-    return new Intl.DateTimeFormat('ar-EG', {
+    return new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
       dateStyle: 'medium',
       timeStyle: 'short',
     }).format(new Date(ts));

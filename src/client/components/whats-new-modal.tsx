@@ -4,6 +4,7 @@ import React, { useRef } from 'react';
 import { APP_VERSION, CHANGELOG_RELEASES } from '@/domain';
 import { useMohasba } from '../store/mohasba-provider';
 import { AppDialog } from './app-dialog';
+import { renderBidiText } from './bell-inbox';
 import { IconCheck, IconCross, IconSparkles } from './icons';
 import { Tooltip } from './tooltip';
 
@@ -75,7 +76,9 @@ export function WhatsNewModal({
 
       <div className="dialog-body dialog-body-scroll">
         <div className="whats-new-intro">
-          <h3 className="whats-new-release-title">{release.title}</h3>
+          <h3 className="whats-new-release-title">
+            {renderBidiText(release.title)}
+          </h3>
           <bdi dir="ltr" className="panel-meta nums">
             {release.date}
           </bdi>
@@ -87,7 +90,7 @@ export function WhatsNewModal({
               <span className="whats-new-highlight-icon" aria-hidden="true">
                 <IconCheck size="sm" />
               </span>
-              <span>{highlight}</span>
+              <span>{renderBidiText(highlight)}</span>
             </li>
           ))}
         </ul>

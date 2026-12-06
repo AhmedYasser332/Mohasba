@@ -29,7 +29,15 @@ function RateBadge({ rate }: { rate: number | null }) {
   );
 }
 
-export function AnalyticsView() {
+interface AnalyticsViewProps {
+  onNavigate?: (
+    view: 'now' | 'qadaa' | 'settings',
+    tab?: string | null,
+    section?: string | null,
+  ) => void;
+}
+
+export function AnalyticsView({ onNavigate }: AnalyticsViewProps = {}) {
   const {
     periods,
     actions,
@@ -69,6 +77,34 @@ export function AnalyticsView() {
     windowDays,
   ]);
 
+  if (periods.length === 0) {
+    return (
+      <section className="panel" aria-label={AR_STRINGS.analytics.title}>
+        <div className="empty-state" data-testid="analytics-blank-slate">
+          <span>جدولك فارغ حالياً — أضف أول فترة أو استورد قالباً لتبدأ إحصائياتك بالظهور.</span>
+          {onNavigate && (
+            <div className="flex flex-wrap justify-center gap-2 mt-3">
+              <button
+                type="button"
+                className="btn btn-live"
+                onClick={() => onNavigate('settings', null, 'periods')}
+              >
+                إضافة أول فترة
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onNavigate('settings', null, 'backup')}
+              >
+                استيراد قالب جاهز
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  }
+
   if (!analytics) {
     return (
       <section className="panel" aria-label={AR_STRINGS.analytics.title}>
@@ -81,6 +117,14 @@ export function AnalyticsView() {
 
   const { weakSpots, adaptingTargets, progressionTrails, breakdown, pulse } =
     analytics;
+
+  const totalLoggedInWindow =
+    breakdown.timeBoundSummary.overall.loggedCount +
+    breakdown.dailyGroupSummary.overall.loggedCount;
+  const isWarmDayOneLowData =
+    totalLoggedInWindow < 5 &&
+    pulse.backlog.logged7d < 5 &&
+    pulse.qadaa.openQadaaCount === 0;
 
   const renderSummaryMetrics = (label: string, summary: MetricsSummary) => (
     <tr className="summary-row">
@@ -103,7 +147,7 @@ export function AnalyticsView() {
           <div>
             <h2 className="panel-title">{AR_STRINGS.analytics.title}</h2>
             <span className="panel-meta">
-              البيانات الفارغة أو المعذورة لا تُحتسب في المقام ولا تتحول تلقائياً إلى فوات
+              الأيام الفارغة أو المعذورة لا تُنقص نسبتك ولا تتحول تلقائياً إلى فوات
             </span>
           </div>
 
@@ -131,9 +175,38 @@ export function AnalyticsView() {
           </div>
         </div>
 
+        {isWarmDayOneLowData && (
+          <div className="empty-state" data-testid="analytics-day1-warmup">
+            <span>
+              بداية موفّقة! سجّل أعمالك ليومين أو ثلاثة وستبدأ هنا رؤية أنماط التزامك ونقاط التحسّن بهدوء.
+            </span>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn btn-live mt-3"
+                onClick={() => onNavigate('now')}
+              >
+                ابدأ تسجيل اليوم
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Insight 3: Qadaa & Backlog Pulse */}
         <div className="analytics-pulse-grid" data-testid="analytics-pulse">
-          <div className="pulse-col">
+          <div
+            className="pulse-col"
+            role={onNavigate ? 'button' : undefined}
+            tabIndex={onNavigate ? 0 : undefined}
+            style={onNavigate ? { cursor: 'pointer' } : undefined}
+            onClick={() => onNavigate?.('qadaa', 'pending')}
+            onKeyDown={(e) => {
+              if (onNavigate && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                onNavigate('qadaa', 'pending');
+              }
+            }}
+          >
             <Tooltip
               content="مؤشر القضاء وسرعة السداد (7 أيام)"
               description="صافي السرعة = القضاء المضاف − القضاء المنجز خلال آخر 7 أيام؛ الرقم السالب يعني تقليص الرصيد"
@@ -153,31 +226,47 @@ export function AnalyticsView() {
                   : '-'}
               </span>
               <span>
-                {AR_STRINGS.analytics.addedLabel}: +{pulse.qadaa.added7d}
+                {AR_STRINGS.analytics.addedLabel}:{' '}
+                <bdi dir="ltr">+{pulse.qadaa.added7d}</bdi>
               </span>
               <span>
-                {AR_STRINGS.analytics.clearedLabel}: -{pulse.qadaa.cleared7d}
+                {AR_STRINGS.analytics.clearedLabel}:{' '}
+                <bdi dir="ltr">-{pulse.qadaa.cleared7d}</bdi>
               </span>
               <span>
                 {AR_STRINGS.analytics.velocity7dLabel}:{' '}
-                <strong
-                  className={
-                    pulse.qadaa.netVelocity7d > 0
-                      ? 'velocity-bad'
-                      : pulse.qadaa.netVelocity7d < 0
-                        ? 'velocity-good'
-                        : 'velocity-neutral'
-                  }
-                >
-                  {pulse.qadaa.netVelocity7d > 0
-                    ? `+${pulse.qadaa.netVelocity7d}`
-                    : pulse.qadaa.netVelocity7d}
-                </strong>
+                <bdi dir="ltr">
+                  <strong
+                    className={
+                      pulse.qadaa.netVelocity7d > 0
+                        ? 'velocity-bad'
+                        : pulse.qadaa.netVelocity7d < 0
+                          ? 'velocity-good'
+                          : 'velocity-neutral'
+                    }
+                  >
+                    {pulse.qadaa.netVelocity7d > 0
+                      ? `+${pulse.qadaa.netVelocity7d}`
+                      : pulse.qadaa.netVelocity7d}
+                  </strong>
+                </bdi>
               </span>
             </div>
           </div>
 
-          <div className="pulse-col">
+          <div
+            className="pulse-col"
+            role={onNavigate ? 'button' : undefined}
+            tabIndex={onNavigate ? 0 : undefined}
+            style={onNavigate ? { cursor: 'pointer' } : undefined}
+            onClick={() => onNavigate?.('qadaa', 'catchup')}
+            onKeyDown={(e) => {
+              if (onNavigate && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                onNavigate('qadaa', 'catchup');
+              }
+            }}
+          >
             <Tooltip
               content="نسبة تغطية التسجيل (آخر 7 أيام)"
               description="نسبة الخانات المسجّلة فعلياً من إجمالي الخانات المنتهية والمطلوبة خلال 7 أيام"
@@ -199,7 +288,19 @@ export function AnalyticsView() {
             </div>
           </div>
 
-          <div className="pulse-col">
+          <div
+            className="pulse-col"
+            role={onNavigate ? 'button' : undefined}
+            tabIndex={onNavigate ? 0 : undefined}
+            style={onNavigate ? { cursor: 'pointer' } : undefined}
+            onClick={() => onNavigate?.('qadaa', 'nonrecoverable')}
+            onKeyDown={(e) => {
+              if (onNavigate && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                onNavigate('qadaa', 'nonrecoverable');
+              }
+            }}
+          >
             <Tooltip
               content="الفوات غير المقضي (آخر 7 أيام)"
               description="عدد مرات فوات الأعمال الأساسية أو غير القابلة للقضاء خلال آخر 7 أيام"
@@ -225,7 +326,7 @@ export function AnalyticsView() {
       <section className="panel" data-testid="analytics-weak-spots">
         <div className="panel-header">
           <h2 className="panel-title">
-            أضعف النقاط (&lt; 85%) خلال 30 يوماً
+            أضعف النقاط (<bdi dir="ltr">&lt; 85%</bdi>) خلال 30 يوماً
           </h2>
           <span className="panel-meta">
             يشترط 5 أيام مسجّلة على الأقل (أو يومين للأعمال الأسبوعية)
@@ -338,7 +439,8 @@ export function AnalyticsView() {
                       <div className="qadaa-meta-row nums">
                         {trail.versions.map((ver) => (
                           <span key={ver.versionId} className="target-tag">
-                            {ver.targetLabel} ({ver.effectiveFrom}
+                            {ver.targetLabel} (
+                            <bdi dir="ltr">{ver.effectiveFrom}</bdi>
                             {ver.consistencyRate !== null
                               ? ` / ${formatRate(ver.consistencyRate)}`
                               : ''}
@@ -382,7 +484,7 @@ export function AnalyticsView() {
                   <th>
                     <Tooltip
                       content="الالتزام المرجّح الإجمالي"
-                      description="نسبة موزونة: «تم» 100%، «القضاء» بنصف الوزن، «النسبة» بقيمتها، مع استبعاد الفارغ والمعذور"
+                      description="نسبة موزونة: «تم» 100%، «القضاء» بوزن 85%، «النسبة» بقيمتها، مع استبعاد الفارغ والمعذور"
                     >
                       <span tabIndex={0}>الإجمالي</span>
                     </Tooltip>

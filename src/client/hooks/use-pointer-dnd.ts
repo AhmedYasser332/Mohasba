@@ -103,15 +103,20 @@ const INITIAL_DRAG_STATE: PointerDragState = {
 const EDGE_SCROLL_ZONE_PX = 48;
 const EDGE_SCROLL_MAX_STEP_PX = 14;
 const GAP_SNAP_TOLERANCE_PX = 36;
+const TOUCH_HOLD_DELAY_MS = 180;
+const TOUCH_SCROLL_SLOP_PX = 10;
 
 interface PendingSession {
   activeId: string;
   activeLabel: string;
   fromGroupId: string;
   pointerId: number;
+  pointerType: string;
   startX: number;
   startY: number;
   isDragging: boolean;
+  touchReady: boolean;
+  touchHoldTimer: ReturnType<typeof setTimeout> | null;
   captureEl: HTMLElement | null;
 }
 
@@ -534,6 +539,10 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
       detach();
     }
     const sess = sessionRef.current;
+    if (sess?.touchHoldTimer !== null && sess?.touchHoldTimer !== undefined) {
+      clearTimeout(sess.touchHoldTimer);
+      sess.touchHoldTimer = null;
+    }
     if (sess?.captureEl) {
       try {
         if (sess.captureEl.hasPointerCapture(sess.pointerId)) {
@@ -593,6 +602,13 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
           event.clientX - sess.startX,
           event.clientY - sess.startY,
         );
+        if (!sess.touchReady) {
+          // On touch pointers, moving before hold delay cancels drag so page scrolling is never hijacked
+          if (dist > TOUCH_SCROLL_SLOP_PX) {
+            cleanupSession();
+          }
+          return;
+        }
         if (dist <= latestRef.current.activationDistancePx) {
           return;
         }
@@ -631,10 +647,12 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
       const finalDrag = dragStateRef.current;
       cleanupSession();
 
-      if (!wasDragging) return;
+      if (!wasDragging || !finalDrag.overGroupId || !finalDrag.dropPosition) {
+        return;
+      }
 
       const cfg = latestRef.current;
-      const toGroupId = finalDrag.overGroupId ?? sess.fromGroupId;
+      const toGroupId = finalDrag.overGroupId;
       if (!cfg.allowCrossGroup && toGroupId !== sess.fromGroupId) {
         return;
       }
@@ -714,6 +732,11 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
 
   useEffect(() => {
     return () => {
+      const sess = sessionRef.current;
+      if (sess?.touchHoldTimer !== null && sess?.touchHoldTimer !== undefined) {
+        clearTimeout(sess.touchHoldTimer);
+        sess.touchHoldTimer = null;
+      }
       const detach = detachWindowListenersRef.current;
       if (detach) {
         detachWindowListenersRef.current = null;
@@ -805,6 +828,8 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
       onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
         if (latestRef.current.disabled) return;
         if (event.pointerType === 'mouse' && event.button !== 0) return;
+        if (sessionRef.current?.isDragging) return;
+        if (sessionRef.current) cleanupSession();
 
         const item = itemById.get(id);
         if (!item) return;
@@ -824,16 +849,29 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
         }
 
         lastPointerYRef.current = event.clientY;
-        sessionRef.current = {
+        const isTouch = event.pointerType === 'touch';
+        const session: PendingSession = {
           activeId: id,
           activeLabel,
           fromGroupId,
           pointerId: event.pointerId,
+          pointerType: event.pointerType,
           startX: event.clientX,
           startY: event.clientY,
           isDragging: false,
+          touchReady: !isTouch,
+          touchHoldTimer: null,
           captureEl: targetEl,
         };
+        if (isTouch) {
+          session.touchHoldTimer = setTimeout(() => {
+            if (sessionRef.current === session) {
+              session.touchHoldTimer = null;
+              session.touchReady = true;
+            }
+          }, TOUCH_HOLD_DELAY_MS);
+        }
+        sessionRef.current = session;
         attachWindowListeners();
       },
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
@@ -851,7 +889,7 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
         }
       },
     }),
-    [attachWindowListeners, disabled, handleKeyboardMove, itemById],
+    [attachWindowListeners, cleanupSession, disabled, handleKeyboardMove, itemById],
   );
 
   const getItemProps = useCallback(
@@ -943,6 +981,11 @@ export function PointerDragGhost({
     return null;
   }
 
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+  const clampedX = Math.max(96, Math.min(vw - 96, Math.round(dragState.pointerX)));
+  const clampedY = Math.max(12, Math.min(vh - 48, Math.round(dragState.pointerY + 12)));
+
   return createPortal(
     React.createElement(
       'div',
@@ -954,7 +997,8 @@ export function PointerDragGhost({
           position: 'fixed',
           top: 0,
           left: 0,
-          transform: `translate3d(${Math.round(dragState.pointerX)}px, ${Math.round(dragState.pointerY + 12)}px, 0) translateX(-50%)`,
+          maxWidth: 'calc(100vw - 24px)',
+          transform: `translate3d(${clampedX}px, ${clampedY}px, 0) translateX(-50%)`,
           willChange: 'transform',
           pointerEvents: 'none',
           zIndex: 80,

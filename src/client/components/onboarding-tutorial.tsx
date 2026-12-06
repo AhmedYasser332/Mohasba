@@ -43,6 +43,7 @@ interface SpotlightState {
   step: number;
   rect: SpotlightRect | null;
   cardPos: FloatingPosition | null;
+  cardH: number;
   isMobile: boolean;
 }
 
@@ -53,6 +54,37 @@ const MOBILE_BREAKPOINT_PX = 768;
 const SPOTLIGHT_PADDING_PX = 6;
 const VIEWPORT_MARGIN_PX = 16;
 const CARD_GAP_PX = 14;
+
+const QUICK_TUTORIAL_STEPS: readonly TutorialStep[] = [
+  {
+    id: 'welcome',
+    view: 'now',
+    targets: ['[data-tour="now-period-strip"]'],
+    title: 'أهلاً بك في جدول المحاسبة',
+    description:
+      'يعرض هذا الشريط فترات اليوم الموقوتة بالصلوات مع الوقت المتبقي، بالإضافة لأورادك اليومية المرنة — ويعمل بسلاسة حتى دون إنترنت.',
+  },
+  {
+    id: 'now-logging',
+    view: 'now',
+    targets: ['[data-tour="now-bulk-actions"]', 'main.workspace .panel'],
+    title: 'سجّل أعمالك بضغطة واحدة',
+    description:
+      'اضغط (✓) عند إتمام العمل أو (✕) عند فواته، واضغط زر النقاط (⋯) لتحديد نسبة مئوية أو إضافة ملاحظة أو إعذار اليوم.',
+  },
+  {
+    id: 'navigation',
+    view: 'now',
+    targets: [
+      '[data-tour="nav-main"]',
+      '.desktop-sidebar-trigger',
+      '[data-tour="mobile-nav"]',
+    ],
+    title: 'استكشف بقية الأقسام وقتما تشاء',
+    description:
+      'من هنا تنتقل للجدول الأسبوعي والقضاء والإحصائيات والإعدادات — يمكنك إعادة الجولة الكاملة في أي وقت من الإعدادات.',
+  },
+];
 
 const TUTORIAL_STEPS: readonly TutorialStep[] = [
   {
@@ -89,7 +121,7 @@ const TUTORIAL_STEPS: readonly TutorialStep[] = [
     targets: ['[data-tour="now-bulk-actions"]', 'main.workspace .panel'],
     title: 'التسجيل السريع و«تم الكل»',
     description:
-      'سجّل العمل بضغطة واحدة، واضغط طويلاً أو بزر الفأرة الأيمن لفتح المحرر التفصيلي وإضافة ملاحظة أو نسبة أو صلاة في المسجد. كما يمكنك إنهاء كل أعمال الفترة أو المجموعة بضغطة على «تم الكل».',
+      'سجّل العمل بضغطة على (✓) أو (✕)، واضغط زر النقاط (⋯) لفتح المحرر التفصيلي وإضافة ملاحظة أو نسبة مئوية أو إعذار اليوم. كما يمكنك إنهاء أعمال الفترة دفعة واحدة بضغطة على «تم الكل».',
   },
   {
     id: 'now-wrapup',
@@ -262,7 +294,7 @@ export function OnboardingTutorial({
   activeView,
   onNavigateView,
 }: OnboardingTutorialProps) {
-  const { hydrated, authStatus, currentUser, settings, updateSettings } =
+  const { hydrated, authStatus, currentUser, settings, periods, updateSettings } =
     useMohasba();
   const rawMaskId = useId();
   const maskId = `tutorial-mask-${rawMaskId.replace(/:/g, '')}`;
@@ -270,12 +302,15 @@ export function OnboardingTutorial({
   const descId = `${maskId}-desc`;
 
   const [isOpen, setIsOpen] = useState(false);
+  const [tourMode, setTourMode] = useState<'quick' | 'full'>('quick');
   const [openedForUserId, setOpenedForUserId] = useState<string | null>(null);
   const [stepIndex, setStepIndex] = useState(0);
+  const activeSteps = tourMode === 'quick' ? QUICK_TUTORIAL_STEPS : TUTORIAL_STEPS;
   const [spotlightState, setSpotlightState] = useState<SpotlightState>({
     step: 0,
     rect: null,
     cardPos: null,
+    cardH: 240,
     isMobile: false,
   });
 
@@ -323,26 +358,31 @@ export function OnboardingTutorial({
     };
   }, [effectiveOpen]);
 
-  const openTour = useCallback(() => {
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    returnViewRef.current = activeViewRef.current;
-    lastScrolledElRef.current = null;
-    targetElRef.current = null;
-    setSpotlightState({
-      step: 0,
-      rect: null,
-      cardPos: null,
-      isMobile:
-        typeof window !== 'undefined' &&
-        window.innerWidth <= MOBILE_BREAKPOINT_PX,
-    });
-    setStepIndex(0);
-    setOpenedForUserId(currentUserId);
-    setIsOpen(true);
-  }, [currentUserId]);
+  const openTour = useCallback(
+    (mode: 'quick' | 'full' = 'quick') => {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      returnViewRef.current = activeViewRef.current;
+      lastScrolledElRef.current = null;
+      targetElRef.current = null;
+      setTourMode(mode);
+      setSpotlightState({
+        step: 0,
+        rect: null,
+        cardPos: null,
+        cardH: 240,
+        isMobile:
+          typeof window !== 'undefined' &&
+          window.innerWidth <= MOBILE_BREAKPOINT_PX,
+      });
+      setStepIndex(0);
+      setOpenedForUserId(currentUserId);
+      setIsOpen(true);
+    },
+    [currentUserId],
+  );
 
   const closeAndPersist = useCallback(() => {
     markTutorialDismissed();
@@ -367,11 +407,11 @@ export function OnboardingTutorial({
   }, [onNavigateView, updateSettings]);
 
   const goNext = useCallback(() => {
-    if (stepIndex >= TUTORIAL_STEPS.length - 1) {
+    if (stepIndex >= activeSteps.length - 1) {
       closeAndPersist();
       return;
     }
-    const nextStep = Math.min(stepIndex + 1, TUTORIAL_STEPS.length - 1);
+    const nextStep = Math.min(stepIndex + 1, activeSteps.length - 1);
     setStepIndex(nextStep);
     setSpotlightState((prev) => ({
       ...prev,
@@ -379,7 +419,7 @@ export function OnboardingTutorial({
       rect: null,
       cardPos: null,
     }));
-  }, [closeAndPersist, stepIndex]);
+  }, [activeSteps.length, closeAndPersist, stepIndex]);
 
   const goPrev = useCallback(() => {
     const prevStep = Math.max(stepIndex - 1, 0);
@@ -392,10 +432,11 @@ export function OnboardingTutorial({
     }));
   }, [stepIndex]);
 
-  // Auto-open ONCE after 450ms settle delay when tutorial_completed_at === null
+  // Auto-open ONCE (calm 3-step NowView quick tour) after 450ms settle delay when periods exist (NEW-03, NEW-P2-02)
   useEffect(() => {
     if (!isWorkspaceReady || effectiveOpen || autoTriggeredRef.current) return;
     if (!settings || settings.tutorial_completed_at !== null) return;
+    if (periods.length === 0) return;
     if (readTutorialDismissed()) return;
 
     const timer = window.setTimeout(() => {
@@ -404,18 +445,18 @@ export function OnboardingTutorial({
         return;
       }
       autoTriggeredRef.current = true;
-      openTour();
+      openTour('quick');
     }, AUTO_OPEN_DELAY_MS);
 
     return () => window.clearTimeout(timer);
-  }, [effectiveOpen, isWorkspaceReady, openTour, settings]);
+  }, [effectiveOpen, isWorkspaceReady, openTour, periods.length, settings]);
 
-  // Listen for manual replay requests from Settings or Shortcuts Help
+  // Listen for manual replay requests from Settings or Shortcuts Help (full 9-step tour)
   useEffect(() => {
     const onStartTutorial = () => {
       if (!isWorkspaceReady) return;
       autoTriggeredRef.current = true;
-      openTour();
+      openTour('full');
     };
     window.addEventListener(START_TUTORIAL_EVENT, onStartTutorial);
     return () => {
@@ -501,7 +542,7 @@ export function OnboardingTutorial({
   }, [closeAndPersist, effectiveOpen, goNext, goPrev]);
 
   // Switch active view when the current step targets another view
-  const currentStep = TUTORIAL_STEPS[stepIndex] ?? TUTORIAL_STEPS[0]!;
+  const currentStep = activeSteps[stepIndex] ?? activeSteps[0]!;
   useEffect(() => {
     if (!effectiveOpen) return;
     if (currentStep.view && activeView !== currentStep.view) {
@@ -540,6 +581,7 @@ export function OnboardingTutorial({
         step: stepIndex,
         rect,
         cardPos,
+        cardH,
         isMobile: nextIsMobile,
       });
     };
@@ -572,8 +614,11 @@ export function OnboardingTutorial({
             const comfortBottom =
               vw <= MOBILE_BREAKPOINT_PX ? vh - 240 : vh - 80;
             if (rawRect.top < comfortTop || rawRect.bottom > comfortBottom) {
+              const reduceMotion = window.matchMedia?.(
+                '(prefers-reduced-motion: reduce)',
+              ).matches;
               resolved.scrollIntoView({
-                behavior: 'smooth',
+                behavior: reduceMotion ? 'auto' : 'smooth',
                 block: 'center',
                 inline: 'nearest',
               });
@@ -648,16 +693,17 @@ export function OnboardingTutorial({
     spotlightState.step === stepIndex ? spotlightState.cardPos : null;
   const isMobile = spotlightState.isMobile;
 
-  const totalSteps = TUTORIAL_STEPS.length;
+  const totalSteps = activeSteps.length;
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === totalSteps - 1;
   const progressPct = Math.round(((stepIndex + 1) / totalSteps) * 100);
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const mobileSheetClearance = Math.max(220, spotlightState.cardH + 28);
   const isTopSheetOnMobile =
     isMobile &&
     spotlightRect !== null &&
-    spotlightRect.bottom > vh - 230 &&
-    spotlightRect.top > vh * 0.45;
+    spotlightRect.bottom > vh - mobileSheetClearance &&
+    spotlightRect.top > vh * 0.42;
 
   const isCenteredDesktop = !isMobile && (!spotlightRect || !cardPos);
   const cardStyle: React.CSSProperties | undefined =

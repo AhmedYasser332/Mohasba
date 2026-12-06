@@ -14,13 +14,16 @@ import {
   AR_STRINGS,
   SHORTCUT_ACTION_IDS,
   addDaysIso,
+  computeHistorySafeArchiveDate,
   diffDaysIso,
+  formatHijriDateAr,
   getIsoDayOfWeek,
   getWeekDates,
   makeCellKey,
   matchesShortcutEvent,
   parseIsoDateParts,
   planDeferToQadaa,
+  planExcuseDay,
   planNormalDay,
   resolveActiveTargetVersion,
   resolveDisabledDaysForDate,
@@ -42,7 +45,10 @@ import {
 } from '../../hooks/use-pointer-dnd';
 import { useMohasba } from '../../store/mohasba-provider';
 import { usePersistedBooleanRecord } from '../../utils/disclosure-storage';
-import { type CellMutationInput } from '../../sync/outbox-engine';
+import {
+  DEFAULT_UNDO_HOLD_MS,
+  type CellMutationInput,
+} from '../../sync/outbox-engine';
 import {
   computeCellScore,
   formatArabicDateFull,
@@ -71,6 +77,7 @@ import {
 } from '../icons';
 import {
   EntityContextMenu,
+  QuickActionCreateDialog,
   QuickActionEditDialog,
   QuickPeriodEditDialog,
   type EntityContextMenuItem,
@@ -120,7 +127,7 @@ function formatCellTooltipDescription(display: CellDisplayInfo): string {
   }
   const shortNote =
     trimmedNote.length > 72 ? `${trimmedNote.slice(0, 72)}…` : trimmedNote;
-  return `الحالة: ${stateText} · ملاحظة: ${shortNote}`;
+  return `الحالة: ${stateText} — ملاحظة: ${shortNote}`;
 }
 
 function InlineRenameInput({
@@ -212,6 +219,7 @@ function useCellButtonRefs() {
 interface WeekViewProps {
   oneGlanceMode: boolean;
   onSetOneGlanceMode: (enabled: boolean) => void;
+  onNavigateToSettings?: (section: 'periods' | 'backup') => void;
   onOpenCellEditor: (target: CellEditorTarget) => void;
   onActionFeedback: (message: string, options?: { isError?: boolean }) => void;
 }
@@ -590,6 +598,7 @@ function getDesktopViewportServerSnapshot(): boolean {
 export function WeekView({
   oneGlanceMode,
   onSetOneGlanceMode,
+  onNavigateToSettings,
   onOpenCellEditor,
   onActionFeedback,
 }: WeekViewProps) {
@@ -615,6 +624,8 @@ export function WeekView({
     logCellBatch,
     logBulkNormalDay,
     logBulkDeferToQadaa,
+    logBulkExcuseDay,
+    undoLastAction,
     undoMutation,
     undoBatch,
     dismissUndoToast,
@@ -632,6 +643,7 @@ export function WeekView({
   );
   const [loadingWeekRange, setLoadingWeekRange] = useState(false);
   const [normalDialogOpen, setNormalDialogOpen] = useState(false);
+  const [excuseDialogOpen, setExcuseDialogOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [dndSaving, setDndSaving] = useState(false);
   const pendingReorderFocusRef = useRef<{ actionId: string; col: number } | null>(
@@ -648,6 +660,9 @@ export function WeekView({
   const inlineRenameCommitGuardRef = useRef(false);
   const [quickEditActionId, setQuickEditActionId] = useState<string | null>(null);
   const [quickEditPeriodId, setQuickEditPeriodId] = useState<string | null>(null);
+  const [createActionPeriodId, setCreateActionPeriodId] = useState<string | null>(
+    null,
+  );
   const [entityContextMenu, setEntityContextMenu] = useState<{
     position: { x: number; y: number };
     title: string;
@@ -667,6 +682,13 @@ export function WeekView({
         ? (periods.find((p) => p.id === quickEditPeriodId) ?? null)
         : null,
     [periods, quickEditPeriodId],
+  );
+  const createActionPeriod = useMemo(
+    () =>
+      createActionPeriodId
+        ? (periods.find((p) => p.id === createActionPeriodId) ?? null)
+        : null,
+    [createActionPeriodId, periods],
   );
 
   // Desktop spreadsheet grid focus, selection, copy marquee, fill drag, crosshair & clipboard
@@ -1570,6 +1592,16 @@ export function WeekView({
     }).length;
   }, [actions, effectiveBulkDate, logsByKey, nowMs, periods, settings]);
 
+  const excuseDayEligibleCount = useMemo(() => {
+    if (!effectiveBulkDate) return 0;
+    return planExcuseDay({
+      logDate: effectiveBulkDate,
+      actions,
+      periods,
+      logsByKey,
+    }).length;
+  }, [actions, effectiveBulkDate, logsByKey, periods]);
+
   const pushUndoEntry = useCallback(
     (entry: Omit<SessionUndoEntry, 'createdAt'> & { createdAt?: number }) => {
       undoStackRef.current = [
@@ -1964,8 +1996,18 @@ export function WeekView({
       display,
       nextTarget,
     );
-    const res = await logCellBatch([mutation], SINGLE_CLICK_COALESCE_HOLD_MS, false);
+    const wasPercentOverwrite = display.state === 'PERCENT';
+    const res = await logCellBatch(
+      [mutation],
+      wasPercentOverwrite ? DEFAULT_UNDO_HOLD_MS : SINGLE_CLICK_COALESCE_HOLD_MS,
+      wasPercentOverwrite,
+    );
     if (res.items.length > 0) {
+      if (wasPercentOverwrite) {
+        onActionFeedback(
+          `تم تغيير «${action.title}» من ${display.percentValue ?? 0}% إلى فات`,
+        );
+      }
       pushUndoEntry({
         batchId: res.batchId,
         mutationId: res.batchId ? null : (res.items[0]?.mutation_id ?? null),
@@ -3060,35 +3102,23 @@ export function WeekView({
         cancelActiveDragAndCopy();
         return;
       }
-      // 6. Selected cell(s) (or focused cell button in grid): clear logged status first, then deselect on 2nd Escape
+      // 6. Selected cell(s) (or focused cell button in grid): strictly non-destructive deselect/blur (UX-02).
+      // Use Delete, Backspace, or 0 to explicitly clear logged cells.
       const hasActiveSingleFocus =
         focusedCell !== null &&
         document.activeElement instanceof Element &&
         document.activeElement.matches('[data-grid-row][data-grid-col]') &&
         (desktopGridAreaRef.current?.contains(document.activeElement) ?? false);
       if (selectedCellCount > 0 || hasActiveSingleFocus) {
-        const coords = getTargetCoords();
-        const loggedCoords = coords.filter((coord) => {
-          const rowMeta = visibleGridRows[coord.row];
-          const logDate = weekDates[coord.col];
-          if (!rowMeta || !logDate) return false;
-          if (isCellPostArchived(rowMeta.action, logDate)) return false;
-          const log = logsByKey.get(makeCellKey(rowMeta.action.id, logDate));
-          return log?.status != null || log?.availability_override != null;
-        });
-
         e.preventDefault();
         e.stopPropagation();
-        if (loggedCoords.length > 0) {
-          void applyTargetStateToCoords(
-            loggedCoords,
-            { kind: 'EMPTY', percentValue: null },
-            { clearSelection: false, restoreFocus: true },
-          );
-        } else if (selectedCellCount > 0) {
+        if (selectedCellCount > 0) {
           clearAllInteractionState({ restoreFocus: true });
         } else {
           setFocusedCell(null);
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
         }
       }
       return;
@@ -3706,8 +3736,11 @@ export function WeekView({
     }
     const isArchived = action.archived_at !== null;
     const fallbackDate = new Date().toISOString().slice(0, 10);
+    const refToday = todayIslamicDate ?? fallbackDate;
     const res = await updateAction(action.id, {
-      archived_at: isArchived ? null : (todayIslamicDate ?? fallbackDate),
+      archived_at: isArchived
+        ? null
+        : computeHistorySafeArchiveDate(action.active_from, refToday),
     });
     if (res.ok) {
       onActionFeedback(
@@ -3768,6 +3801,12 @@ export function WeekView({
     const isCollapsed = Boolean(collapsedGroups[group.id]);
     const items: EntityContextMenuItem[] = [
       {
+        id: 'add-action',
+        label: '+ إضافة عمل لهذه الفترة',
+        disabled: !isOnline,
+        onSelect: () => setCreateActionPeriodId(group.id),
+      },
+      {
         id: 'edit-period',
         label: 'تعديل الفترة...',
         onSelect: () => setQuickEditPeriodId(group.id),
@@ -3798,8 +3837,55 @@ export function WeekView({
     if (bulkBusy || !effectiveBulkDate || deferQadaaEligibleCount === 0) return;
     setBulkBusy(true);
     try {
-      const res = await logBulkDeferToQadaa(effectiveBulkDate);
+      const deferNowMs = Date.now();
+      const planned = settings
+        ? planDeferToQadaa({
+            logDate: effectiveBulkDate,
+            actions,
+            periods,
+            settings,
+            logsByKey,
+            now: deferNowMs,
+          })
+        : [];
+      const actionsById = new Map(actions.map((a) => [a.id, a]));
+      const plannedPairs = planned
+        .map((m) => {
+          const act = actionsById.get(m.action_id);
+          return act ? { mutation: m, action: act } : null;
+        })
+        .filter(
+          (
+            pair,
+          ): pair is {
+            mutation: (typeof planned)[number];
+            action: Action;
+          } => Boolean(pair),
+        );
+      const priorInputs = plannedPairs.map(({ action: act }) =>
+        capturePriorSnapshot(act, effectiveBulkDate),
+      );
+      const res = await logBulkDeferToQadaa(effectiveBulkDate, {
+        nowMs: deferNowMs,
+      });
       if (res.items.length > 0) {
+        const appliedInputs: CellMutationInput[] = plannedPairs.map(
+          ({ action: act, mutation: m }) => ({
+            action: act,
+            logDate: effectiveBulkDate,
+            availability_override: m.availability_override,
+            status: 'MISSED',
+            percent_value: null,
+            qadaa_resolved_at: null,
+            qadaa_dismissed_at: null,
+          }),
+        );
+        pushUndoEntry({
+          batchId: res.batchId,
+          mutationId: res.batchId ? null : (res.items[0]?.mutation_id ?? null),
+          priorInputs,
+          appliedInputs,
+        });
         onActionFeedback(
           `تم ترحيل ${formatArabicCells(res.items.length)} منتهية للقضاء`,
         );
@@ -3813,11 +3899,95 @@ export function WeekView({
     if (bulkBusy || !effectiveBulkDate) return;
     setBulkBusy(true);
     try {
+      const planned = planNormalDay({
+        logDate: effectiveBulkDate,
+        actions,
+        periods,
+        logsByKey,
+      });
+      const actionsById = new Map(actions.map((a) => [a.id, a]));
+      const plannedPairs = planned
+        .map((m) => {
+          const act = actionsById.get(m.action_id);
+          return act ? { mutation: m, action: act } : null;
+        })
+        .filter(
+          (
+            pair,
+          ): pair is {
+            mutation: (typeof planned)[number];
+            action: Action;
+          } => Boolean(pair),
+        );
+      const priorInputs = plannedPairs.map(({ action: act }) =>
+        capturePriorSnapshot(act, effectiveBulkDate),
+      );
       const res = await logBulkNormalDay(effectiveBulkDate);
       setNormalDialogOpen(false);
       if (res.items.length > 0) {
+        const appliedInputs: CellMutationInput[] = plannedPairs.map(
+          ({ action: act, mutation: m }) => ({
+            action: act,
+            logDate: effectiveBulkDate,
+            availability_override: m.availability_override,
+            status: 'DONE',
+            percent_value: null,
+            qadaa_resolved_at: null,
+            qadaa_dismissed_at: null,
+          }),
+        );
+        pushUndoEntry({
+          batchId: res.batchId,
+          mutationId: res.batchId ? null : (res.items[0]?.mutation_id ?? null),
+          priorInputs,
+          appliedInputs,
+        });
         onActionFeedback(
           `تم تطبيق يوم اعتيادي (${formatArabicCells(res.items.length)})`,
+        );
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleExcuseDay = async () => {
+    if (bulkBusy || !effectiveBulkDate || excuseDayEligibleCount === 0) return;
+    setBulkBusy(true);
+    try {
+      const planned = planExcuseDay({
+        logDate: effectiveBulkDate,
+        actions,
+        periods,
+        logsByKey,
+      });
+      const actionsById = new Map(actions.map((a) => [a.id, a]));
+      const plannedActions = planned
+        .map((m) => actionsById.get(m.action_id))
+        .filter((a): a is Action => Boolean(a));
+      const priorInputs = plannedActions.map((act) =>
+        capturePriorSnapshot(act, effectiveBulkDate),
+      );
+      const res = await logBulkExcuseDay(effectiveBulkDate);
+      setExcuseDialogOpen(false);
+      if (res.items.length > 0) {
+        const appliedInputs: CellMutationInput[] = plannedActions.map((act) => ({
+          action: act,
+          logDate: effectiveBulkDate,
+          availability_override: 'DISABLED',
+          status: null,
+          percent_value: null,
+          qadaa_resolved_at: null,
+          qadaa_dismissed_at: null,
+        }));
+        pushUndoEntry({
+          batchId: res.batchId,
+          mutationId: res.batchId ? null : (res.items[0]?.mutation_id ?? null),
+          priorInputs,
+          appliedInputs,
+        });
+        onActionFeedback(
+          `تم إعذار يوم ${formatArabicDateFull(effectiveBulkDate)} (${formatArabicCells(res.items.length)})`,
         );
       }
     } finally {
@@ -3926,7 +4096,7 @@ export function WeekView({
           } ${isCopyEnd ? 'is-copy-end' : ''}`}
         >
           <Tooltip
-            content={`${action.title} · ${formatArabicDateFull(logDate)}`}
+            content={`${action.title} — ${formatArabicDateFull(logDate)}`}
             description={formatCellTooltipDescription(display)}
             disabled={isGridDragging || nonInteractive || !hasNote}
           >
@@ -4438,7 +4608,7 @@ export function WeekView({
                     ) : (
                       <Tooltip
                         content={action.title}
-                        description="نقرة لتحديد الصف · نقرتان لإعادة التسمية · كليك يمين للخيارات"
+                        description="نقرة لتحديد الصف — نقرتان لإعادة التسمية — كليك يمين للخيارات"
                       >
                         <button
                           type="button"
@@ -4670,20 +4840,31 @@ export function WeekView({
                       onCancel={cancelInlineRename}
                     />
                   ) : (
-                    <span
-                      className="cell-title-text"
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        startInlineRename(
-                          'action',
-                          action.id,
-                          action.title,
-                          'mobile-compact',
-                        );
-                      }}
-                    >
-                      {action.title}
-                    </span>
+                    <>
+                      {showNormalDayBadge &&
+                        action.include_in_normal_day_preset && (
+                          <span
+                            className="normal-day-badge"
+                            data-testid={`normal-day-badge-compact-${action.id}`}
+                            title="مشمول في زر يوم اعتيادي"
+                            aria-hidden="true"
+                          />
+                        )}
+                      <span
+                        className="cell-title-text"
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          startInlineRename(
+                            'action',
+                            action.id,
+                            action.title,
+                            'mobile-compact',
+                          );
+                        }}
+                      >
+                        {action.title}
+                      </span>
+                    </>
                   )}
                   <button
                     type="button"
@@ -4707,7 +4888,7 @@ export function WeekView({
                 const nonInteractive = isCellPostArchived(action, d);
                 const hasNote = display.note.trim().length > 0;
                 const abbr =
-                  AR_STRINGS.week.weekdaysShortEn[getIsoDayOfWeek(d)] ?? d;
+                  AR_STRINGS.week.weekdaysShortAr[getIsoDayOfWeek(d)] ?? d;
                 const cellKey = `mc:${action.id}:${d}`;
                 const isTodayCell = d === todayIslamicDate;
 
@@ -4717,7 +4898,7 @@ export function WeekView({
                     className={`cell-status ${isTodayCell ? 'is-today' : ''}`}
                   >
                     <Tooltip
-                      content={`${action.title} · ${formatArabicDateFull(d)}`}
+                      content={`${action.title} — ${formatArabicDateFull(d)}`}
                       description={formatCellTooltipDescription(display)}
                       disabled={nonInteractive || !hasNote}
                     >
@@ -4819,7 +5000,7 @@ export function WeekView({
               {weekDates.map((d, colIdx) => {
                 const { day } = parseIsoDateParts(d);
                 const abbr =
-                  AR_STRINGS.week.weekdaysShortEn[getIsoDayOfWeek(d)] ?? '';
+                  AR_STRINGS.week.weekdaysShortAr[getIsoDayOfWeek(d)] ?? '';
                 const isToday = d === todayIslamicDate;
                 const isColSelected = isColFullySelected(
                   colIdx,
@@ -4978,7 +5159,7 @@ export function WeekView({
                               ) : (
                                 <Tooltip
                                   content={group.title}
-                                  description="نقرة لتحديد جميع أيام الفترة · نقرتان لإعادة التسمية"
+                                  description="نقرة لتحديد جميع أيام الفترة — نقرتان لإعادة التسمية"
                                 >
                                   <button
                                     type="button"
@@ -5080,7 +5261,7 @@ export function WeekView({
                           ) : (
                             <Tooltip
                               content={action.title}
-                              description="نقرة لتحديد الصف · نقرتان لإعادة التسمية · كليك يمين للخيارات"
+                              description="نقرة لتحديد الصف — نقرتان لإعادة التسمية — كليك يمين للخيارات"
                               shortcut={['Alt', '↑ / ↓']}
                             >
                               <button
@@ -5154,7 +5335,7 @@ export function WeekView({
                         </td>
                         {weekDates.map((d, colIdx) => {
                           const abbr =
-                            AR_STRINGS.week.weekdaysShortEn[
+                            AR_STRINGS.week.weekdaysShortAr[
                               getIsoDayOfWeek(d)
                             ] ?? d;
                           return renderDesktopMatrixCell({
@@ -5238,9 +5419,68 @@ export function WeekView({
             <IconChevronLeft size="sm" />
           </button>
 
-          <strong className="text-sm nums">
-            أسبوع {formatArabicDateRange(weekDates[0]!, weekDates[6]!)}
-          </strong>
+          <div className="week-range-stack">
+            <strong className="text-sm nums">
+              أسبوع{' '}
+              {formatArabicDateRange(
+                weekDates[0]!,
+                weekDates[6]!,
+                parseIsoDateParts(todayIslamicDate).year,
+              )}
+            </strong>
+            {settings.show_hijri_date !== false && (() => {
+              const hijriStart = formatHijriDateAr(weekDates[0]!);
+              if (!hijriStart) return null;
+              return (
+                <span className="week-hijri-sub nums" data-testid="week-hijri-date">
+                  {hijriStart}
+                </span>
+              );
+            })()}
+          </div>
+
+          <input
+            type="date"
+            className="field-input week-date-jump-input nums"
+            data-testid="week-date-jump"
+            aria-label="الانتقال إلى تاريخ محدد"
+            value={effectiveAnchor ?? ''}
+            onChange={(e) => {
+              if (e.target.value) {
+                navigateWeek(e.target.value);
+              }
+            }}
+          />
+
+          {!oneGlanceMode &&
+            activeGroups.right.length + activeGroups.left.length > 0 && (() => {
+              const allIds = [...activeGroups.right, ...activeGroups.left].map(
+                (g) => g.id,
+              );
+              const allCollapsed = allIds.every((id) =>
+                Boolean(collapsedGroups[id]),
+              );
+              return (
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="week-toggle-collapse-all"
+                  onClick={() => {
+                    const nextCollapsed = !allCollapsed;
+                    setCollapsedGroups((prev) => {
+                      const next = { ...prev };
+                      for (const id of allIds) {
+                        next[id] = nextCollapsed;
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  {allCollapsed ? 'توسيع الكل' : 'طي الكل'}
+                </button>
+              );
+            })()}
+
           {loadingWeekRange && (
             <span className="panel-meta">جاري تحميل السجلات...</span>
           )}
@@ -5312,7 +5552,7 @@ export function WeekView({
 
             <Tooltip
               content={AR_STRINGS.week.normalDayButton}
-              description="تعبئة الخانات الفارغة غير الجوهرية في اليوم المحدد بحالة «تم»"
+              description="تعبئة الأعمال الفارغة المُحدّدة ضمن «يوم اعتيادي» بحالة «تم» (لا يمسّ الأعمال الجوهرية)"
             >
               <button
                 type="button"
@@ -5349,13 +5589,58 @@ export function WeekView({
                 </span>
               </button>
             </Tooltip>
+
+            <Tooltip
+              content="إعذار اليوم (سفر / مرض)"
+              description="تحديد الخانات الفارغة في اليوم المحدد كمعذورة دون التأثير على الإحصائيات"
+            >
+              <button
+                type="button"
+                className="btn"
+                data-testid="btn-excuse-day"
+                aria-busy={bulkBusy}
+                disabled={bulkBusy || excuseDayEligibleCount === 0}
+                onClick={() => setExcuseDialogOpen(true)}
+              >
+                <span>
+                  إعذار اليوم
+                  {excuseDayEligibleCount > 0 ? ` (${excuseDayEligibleCount})` : ''}
+                </span>
+              </button>
+            </Tooltip>
           </div>
         </div>
       </div>
 
+      {periods.length === 0 && (
+        <section className="panel">
+          <div className="empty-state" data-testid="week-blank-slate">
+            <span>جدولك فارغ حالياً — أضف أول فترة أو استورد قالباً جاهزاً ليظهر جدول الأسبوع.</span>
+            {onNavigateToSettings && (
+              <div className="flex flex-wrap justify-center gap-2 mt-3">
+                <button
+                  type="button"
+                  className="btn btn-live"
+                  onClick={() => onNavigateToSettings('periods')}
+                >
+                  إضافة أول فترة
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onNavigateToSettings('backup')}
+                >
+                  استيراد قالب جاهز
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Desktop Matrix: Standard Mode OR One-Glance Side-by-Side */}
       {/* Desktop Matrix Table (mounted ONLY at >=1024px to halve WeekView DOM nodes, PERF-05) */}
-      {isDesktopViewport && (
+      {periods.length > 0 && isDesktopViewport && (
       <div className="matrix-desktop-wrap">
         <div
           className="matrix-hint-strip mb-2"
@@ -5373,18 +5658,42 @@ export function WeekView({
             description="يتراجع عن آخر تعديل سُجّل في الخلايا (حتى 30 خطوة)"
             shortcutId="undo"
           >
-            <span className="matrix-hint-item" tabIndex={0}>
+            <button
+              type="button"
+              className="matrix-hint-item matrix-hint-btn"
+              data-testid="week-hint-undo-btn"
+              onClick={() => {
+                if (undoStackRef.current.length > 0) {
+                  enqueueSessionHistoryOp(handleSessionUndo);
+                } else {
+                  void undoLastAction().then((res) => {
+                    if (res.undoneCount > 0) {
+                      onActionFeedback('تم التراجع عن آخر تعديل');
+                    }
+                  });
+                }
+              }}
+            >
               تراجع
-            </span>
+            </button>
           </Tooltip>
           <Tooltip
             content="إعادة آخر تعديل"
             description="يعيد تنفيذ آخر تعديل تم التراجع عنه في الجدول"
             shortcutId="redo"
           >
-            <span className="matrix-hint-item" tabIndex={0}>
+            <button
+              type="button"
+              className="matrix-hint-item matrix-hint-btn"
+              data-testid="week-hint-redo-btn"
+              onClick={() => {
+                if (redoStackRef.current.length > 0) {
+                  enqueueSessionHistoryOp(handleSessionRedo);
+                }
+              }}
+            >
               إعادة
-            </span>
+            </button>
           </Tooltip>
           {isOnline && (
             <span className="matrix-hint-item">
@@ -6007,7 +6316,7 @@ export function WeekView({
       )}
 
       {/* Mobile View: WHOOP 7-Day Boxes (Sat..Fri) + Compact Grid Toggle (mounted ONLY at <1024px) */}
-      {!isDesktopViewport && (
+      {periods.length > 0 && !isDesktopViewport && (
       <div className="matrix-mobile-wrap">
         <div className="seg-tabs" role="tablist" aria-label="عرض الموبايل">
           <button
@@ -6247,7 +6556,7 @@ export function WeekView({
                             );
                             const hasNote = display.note.trim().length > 0;
                             const abbr =
-                              AR_STRINGS.week.weekdaysShortEn[
+                              AR_STRINGS.week.weekdaysShortAr[
                                 getIsoDayOfWeek(d)
                               ] ?? '';
                             const cellKey = `wh:${action.id}:${d}`;
@@ -6256,7 +6565,7 @@ export function WeekView({
                             return (
                               <Tooltip
                                 key={d}
-                                content={`${action.title} · ${formatArabicDateFull(d)}`}
+                                content={`${action.title} — ${formatArabicDateFull(d)}`}
                                 description={formatCellTooltipDescription(display)}
                                 disabled={nonInteractive}
                               >
@@ -6311,7 +6620,7 @@ export function WeekView({
                                     onOpenCellEditor({ action, logDate: d });
                                   }}
                                 >
-                                  <span className="m-whoop-day-lbl" dir="ltr">
+                                  <span className="m-whoop-day-lbl">
                                     {abbr}
                                   </span>
                                   <span
@@ -6348,14 +6657,14 @@ export function WeekView({
                   {weekDates.map((d) => {
                     const { day } = parseIsoDateParts(d);
                     const abbr =
-                      AR_STRINGS.week.weekdaysShortEn[getIsoDayOfWeek(d)] ?? '';
+                      AR_STRINGS.week.weekdaysShortAr[getIsoDayOfWeek(d)] ?? '';
                     const isToday = d === todayIslamicDate;
                     return (
                       <th
                         key={d}
                         className={`col-day ${isToday ? 'is-today' : ''}`}
                       >
-                        <span dir="ltr">{abbr}</span>
+                        <span>{abbr}</span>
                         <div className="nums">{day}</div>
                       </th>
                     );
@@ -6447,6 +6756,65 @@ export function WeekView({
         </div>
       </AppDialog>
 
+      {/* Excuse Day Confirmation Dialog (M-13) */}
+      <AppDialog
+        open={excuseDialogOpen}
+        onRequestClose={() => {
+          if (!bulkBusy) setExcuseDialogOpen(false);
+        }}
+        className="app-dialog"
+        aria-labelledby="excuse-day-title"
+      >
+        <div className="dialog-head">
+          <h2 className="dialog-title" id="excuse-day-title">
+            إعذار اليوم (سفر أو مرض)
+          </h2>
+          <button
+            type="button"
+            className="btn btn-icon"
+            aria-label="إغلاق"
+            disabled={bulkBusy}
+            onClick={() => setExcuseDialogOpen(false)}
+          >
+            <IconCross size="sm" />
+          </button>
+        </div>
+        <div className="dialog-body">
+          <p className="m-0">
+            سيتم تعيين{' '}
+            <strong className="nums">
+              {formatArabicCells(excuseDayEligibleCount)}
+            </strong>{' '}
+            فارغة في يوم{' '}
+            <strong>{formatArabicDateFull(effectiveBulkDate)}</strong> كمعذورة.
+          </p>
+          <p className="m-0 panel-meta">
+            الخلايا المسجّلة مسبقاً لا تُمسّ، والأيام المعذورة لا تُنقص نسبة التزامك في التحليل، ويمكنك التراجع بضغطة واحدة.
+          </p>
+        </div>
+        <div className="dialog-foot">
+          <button
+            type="button"
+            className="btn"
+            disabled={bulkBusy}
+            onClick={() => setExcuseDialogOpen(false)}
+          >
+            إلغاء
+          </button>
+          <button
+            type="button"
+            className="btn btn-live"
+            data-testid="confirm-excuse-day-btn"
+            disabled={bulkBusy || excuseDayEligibleCount === 0}
+            onClick={() => {
+              void handleExcuseDay();
+            }}
+          >
+            تأكيد إعذار اليوم
+          </button>
+        </div>
+      </AppDialog>
+
       <EntityContextMenu
         position={entityContextMenu?.position ?? null}
         title={entityContextMenu?.title}
@@ -6462,6 +6830,12 @@ export function WeekView({
       <QuickPeriodEditDialog
         period={quickEditPeriod}
         onClose={() => setQuickEditPeriodId(null)}
+      />
+
+      <QuickActionCreateDialog
+        period={createActionPeriod}
+        onClose={() => setCreateActionPeriodId(null)}
+        onCreated={(title) => onActionFeedback(`تمت إضافة العمل: ${title}`)}
       />
     </>
   );

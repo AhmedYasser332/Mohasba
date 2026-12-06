@@ -25,6 +25,7 @@ import {
   isPeriodActiveOnDate,
   normalizeDisabledDaysList,
   planDeferToQadaa,
+  planExcuseDay,
   planMosqueDone,
   planNormalDay,
   planPeriodDone,
@@ -220,6 +221,11 @@ export interface MohasbaContextValue {
   logBulkNormalDay: (logDate: string) => Promise<EnqueueResult>;
   logBulkDeferToQadaa: (
     logDate: string | readonly string[],
+    options?: { nowMs?: number },
+  ) => Promise<EnqueueResult>;
+  logBulkExcuseDay: (
+    logDate: string | readonly string[],
+    options?: { onlyUnlogged?: boolean },
   ) => Promise<EnqueueResult>;
   undoMutation: (mutationId: string) => Promise<UndoResult>;
   undoBatch: (batchId: string) => Promise<UndoResult>;
@@ -247,7 +253,9 @@ export interface MohasbaContextValue {
     password: string,
     inviteCode: string,
     displayName?: string | null,
-  ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  ) => Promise<
+    CrudResponse<{ ok: true; user: AuthUser; recovery_codes?: string[] }>
+  >;
   completeGoogleSignup: (payload: {
     username: string;
     display_name?: string | null;
@@ -255,9 +263,18 @@ export interface MohasbaContextValue {
   }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   resetPasswordWithToken: (payload: {
     username: string;
-    token: string;
+    token?: string;
+    recovery_code?: string;
     new_password: string;
-  }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  }) => Promise<
+    CrudResponse<{ ok: true; user: AuthUser; remaining_codes?: number }>
+  >;
+  pendingRecoveryCodes: string[] | null;
+  dismissPendingRecoveryCodes: () => void;
+  deleteOwnAccount: (payload: {
+    current_password?: string;
+    confirm_username?: string;
+  }) => Promise<CrudResponse<{ ok: true }>>;
   updateProfile: (
     displayName: string | null,
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
@@ -572,6 +589,13 @@ export function MohasbaProvider({
     text: string;
     isError: boolean;
   } | null>(null);
+  const [pendingRecoveryCodes, setPendingRecoveryCodes] = useState<
+    string[] | null
+  >(null);
+
+  const dismissPendingRecoveryCodes = useCallback(() => {
+    setPendingRecoveryCodes(null);
+  }, []);
 
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bootstrapRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -1676,7 +1700,7 @@ export function MohasbaProvider({
         periods,
         logsByKey,
       });
-      return enqueuePlannedMutations(planned, DEFAULT_PROVIDER_HOLD_MS, false);
+      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, true);
     },
     [actions, enqueuePlannedMutations, logsByKey, periods],
   );
@@ -1703,7 +1727,7 @@ export function MohasbaProvider({
           settings?.exclude_multi_bound_from_bulk_done ?? false,
         windowLookup: options?.windowLookup,
       });
-      return enqueuePlannedMutations(planned, DEFAULT_PROVIDER_HOLD_MS, false);
+      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, true);
     },
     [
       actions,
@@ -1722,18 +1746,21 @@ export function MohasbaProvider({
         periods,
         logsByKey,
       });
-      return enqueuePlannedMutations(planned, DEFAULT_PROVIDER_HOLD_MS, false);
+      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, true);
     },
     [actions, enqueuePlannedMutations, logsByKey, periods],
   );
 
   const logBulkDeferToQadaa = useCallback(
-    async (logDate: string | readonly string[]): Promise<EnqueueResult> => {
+    async (
+      logDate: string | readonly string[],
+      options?: { nowMs?: number },
+    ): Promise<EnqueueResult> => {
       if (!settings) {
         return { batchId: null, items: [], logs: [], durationMs: 0 };
       }
       const dates = Array.isArray(logDate) ? logDate : [logDate];
-      const now = Date.now();
+      const now = options?.nowMs ?? Date.now();
       const planned = dates.flatMap((d) =>
         planDeferToQadaa({
           logDate: d,
@@ -1744,9 +1771,29 @@ export function MohasbaProvider({
           now,
         }),
       );
-      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, false);
+      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, true);
     },
     [actions, enqueuePlannedMutations, logsByKey, periods, settings],
+  );
+
+  const logBulkExcuseDay = useCallback(
+    async (
+      logDate: string | readonly string[],
+      options?: { onlyUnlogged?: boolean },
+    ): Promise<EnqueueResult> => {
+      const dates = Array.isArray(logDate) ? logDate : [logDate];
+      const planned = dates.flatMap((d) =>
+        planExcuseDay({
+          logDate: d,
+          actions,
+          periods,
+          logsByKey,
+          onlyUnlogged: options?.onlyUnlogged ?? true,
+        }),
+      );
+      return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, true);
+    },
+    [actions, enqueuePlannedMutations, logsByKey, periods],
   );
 
   const undoMutation = useCallback(
@@ -2045,7 +2092,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -2118,7 +2165,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -2137,7 +2184,9 @@ export function MohasbaProvider({
       password: string,
       inviteCode: string,
       displayName?: string | null,
-    ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+    ): Promise<
+      CrudResponse<{ ok: true; user: AuthUser; recovery_codes?: string[] }>
+    > => {
       try {
         const trimmedDisplayName =
           typeof displayName === 'string' && displayName.trim().length > 0
@@ -2166,7 +2215,11 @@ export function MohasbaProvider({
             retryAfterSec: parseRetryAfterHeader(res),
           };
         }
-        const data = (await res.json()) as { ok: true; user: AuthUser };
+        const data = (await res.json()) as {
+          ok: true;
+          user: AuthUser;
+          recovery_codes?: string[];
+        };
         sessionEpochRef.current += 1;
         resetOptimisticSchemaQueueState();
         bootstrapAbortRef.current?.abort();
@@ -2189,6 +2242,12 @@ export function MohasbaProvider({
           setCurrentUser(data.user);
           setEpochMismatch(null);
           setAuthStatus('unlocked');
+          if (
+            Array.isArray(data.recovery_codes) &&
+            data.recovery_codes.length > 0
+          ) {
+            setPendingRecoveryCodes(data.recovery_codes);
+          }
         }
         await refreshBootstrap({ full: true });
         return { ok: true, data };
@@ -2196,7 +2255,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -2272,7 +2331,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -2287,9 +2346,12 @@ export function MohasbaProvider({
   const resetPasswordWithToken = useCallback(
     async (payload: {
       username: string;
-      token: string;
+      token?: string;
+      recovery_code?: string;
       new_password: string;
-    }): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+    }): Promise<
+      CrudResponse<{ ok: true; user: AuthUser; remaining_codes?: number }>
+    > => {
       try {
         const res = await fetchWithTimeout('/api/auth/reset-password', {
           method: 'POST',
@@ -2309,7 +2371,11 @@ export function MohasbaProvider({
             retryAfterSec: parseRetryAfterHeader(res),
           };
         }
-        const data = (await res.json()) as { ok: true; user: AuthUser };
+        const data = (await res.json()) as {
+          ok: true;
+          user: AuthUser;
+          remaining_codes?: number;
+        };
         sessionEpochRef.current += 1;
         resetOptimisticSchemaQueueState();
         bootstrapAbortRef.current?.abort();
@@ -2354,7 +2420,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -2407,7 +2473,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -2462,7 +2528,7 @@ export function MohasbaProvider({
       return {
         ok: false,
         errorCode: 'NETWORK_ERROR',
-        errorMessage: 'Network request failed.',
+        errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
       };
     }
   }, [engine]);
@@ -2498,7 +2564,7 @@ export function MohasbaProvider({
       return {
         ok: false,
         errorCode: 'NETWORK_ERROR',
-        errorMessage: 'Network request failed.',
+        errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
       };
     }
   }, [engine]);
@@ -2548,7 +2614,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -2557,6 +2623,7 @@ export function MohasbaProvider({
 
   const clearLocalOfflineData = useCallback(async (): Promise<void> => {
     clearBrowserAppBadge();
+    setPendingRecoveryCodes(null);
     await engine.wipeForAccountSwitch({
       nextUser: null,
       pendingLogout: false,
@@ -2566,6 +2633,79 @@ export function MohasbaProvider({
     clearUiLocalStorageKeys();
     resetClientSessionState();
   }, [engine, resetClientSessionState]);
+
+  const deleteOwnAccount = useCallback(
+    async (payload: {
+      current_password?: string;
+      confirm_username?: string;
+    }): Promise<CrudResponse<{ ok: true }>> => {
+      try {
+        const res = await fetchWithTimeout('/api/auth/account', {
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          if (
+            res.status === 401 &&
+            (err.code === 'AUTH_REQUIRED' ||
+              err.code === 'SESSION_REVOKED' ||
+              err.code === 'ACCOUNT_SUSPENDED')
+          ) {
+            await engine.markAuthRequired(err.code);
+            if (mountedRef.current) {
+              setEpochMismatch(null);
+              setAuthStatus('locked');
+            }
+          }
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            retryAfterSec: parseRetryAfterHeader(res),
+          };
+        }
+        sessionEpochRef.current += 1;
+        resetOptimisticSchemaQueueState();
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        bootstrapAbortRef.current?.abort();
+        if (inFlightBootstrapRef.current) {
+          await inFlightBootstrapRef.current.catch(() => {});
+        }
+        clearBrowserAppBadge();
+        await engine.wipeForAccountSwitch({
+          nextUser: null,
+          pendingLogout: false,
+          reason: 'logout',
+        });
+        clearDebugEvents();
+        clearUiLocalStorageKeys();
+        resetClientSessionState();
+        if (mountedRef.current) {
+          setPendingRecoveryCodes(null);
+          setCurrentUser(null);
+          setEpochMismatch(null);
+          setAuthStatus('locked');
+        }
+        return { ok: true, data: { ok: true } };
+      } catch {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
+        };
+      }
+    },
+    [engine, resetClientSessionState, resetOptimisticSchemaQueueState],
+  );
 
   const changePassword = useCallback(
     async (
@@ -2619,7 +2759,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -2737,7 +2877,7 @@ export function MohasbaProvider({
       return {
         ok: false,
         errorCode: 'NETWORK_ERROR',
-        errorMessage: 'Network request failed.',
+        errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
       };
     } finally {
       flushPausedRef.current = Math.max(0, flushPausedRef.current - 1);
@@ -3089,7 +3229,7 @@ export function MohasbaProvider({
         return {
           ok: false,
           errorCode: 'NETWORK_ERROR',
-          errorMessage: 'Network request failed.',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
     },
@@ -3973,6 +4113,7 @@ export function MohasbaProvider({
       logBulkPeriodDone,
       logBulkNormalDay,
       logBulkDeferToQadaa,
+      logBulkExcuseDay,
       undoMutation,
       undoBatch,
       undoLastAction,
@@ -3990,6 +4131,9 @@ export function MohasbaProvider({
       register,
       completeGoogleSignup,
       resetPasswordWithToken,
+      pendingRecoveryCodes,
+      dismissPendingRecoveryCodes,
+      deleteOwnAccount,
       updateProfile,
       signOutAllDevices,
       startGoogleLink,
@@ -4064,6 +4208,7 @@ export function MohasbaProvider({
       isSyncing,
       lastSyncedAt,
       logBulkDeferToQadaa,
+      logBulkExcuseDay,
       logBulkMosqueDone,
       logBulkNormalDay,
       logBulkPeriodDone,
@@ -4081,7 +4226,10 @@ export function MohasbaProvider({
       ntfySource,
       ntfyTopicHint,
       openQadaaQueue,
+      deleteOwnAccount,
+      dismissPendingRecoveryCodes,
       outbox,
+      pendingRecoveryCodes,
       periods,
       refreshBell,
       refreshBootstrap,

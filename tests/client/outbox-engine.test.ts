@@ -57,6 +57,7 @@ function makeSettings(): AppSettings {
     web_push_enabled: true,
     app_badge_mode: 'current_period',
     last_seen_changelog_version: null,
+    show_hijri_date: true,
   };
 }
 

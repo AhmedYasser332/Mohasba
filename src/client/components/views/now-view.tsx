@@ -5,6 +5,9 @@ import {
   AR_STRINGS,
   DAILY_WRAPUP_TAB_ID,
   addDaysIso,
+  computeHistorySafeArchiveDate,
+  formatHijriDateAr,
+  getActionBoundPeriodIds,
   getDailyGroupWrapUpSummary,
   getIsoDayOfWeek,
   getWeekDates,
@@ -38,6 +41,7 @@ import {
 import type { CellEditorTarget } from '../cell-editor-dialog';
 import {
   EntityContextMenu,
+  QuickActionCreateDialog,
   QuickActionEditDialog,
   QuickPeriodEditDialog,
   type EntityContextMenuItem,
@@ -65,6 +69,7 @@ interface NowViewProps {
   onSelectDateAndPeriod: (date: string, periodId: string | null) => void;
   onResetToToday: () => void;
   onNavigateToCatchUp: () => void;
+  onNavigateToSettings?: (section: 'periods' | 'backup') => void;
   onOpenCellEditor: (target: CellEditorTarget) => void;
   onActionFeedback: (message: string, options?: { isError?: boolean }) => void;
 }
@@ -87,6 +92,7 @@ export function NowView({
   onSelectDateAndPeriod,
   onResetToToday,
   onNavigateToCatchUp,
+  onNavigateToSettings,
   onOpenCellEditor,
   onActionFeedback,
 }: NowViewProps) {
@@ -138,9 +144,50 @@ export function NowView({
   const [bulkBusyKey, setBulkBusyKey] = useState<string | null>(null);
   const [editingActionId, setEditingActionId] = useState<string | null>(null);
   const [editingPeriodId, setEditingPeriodId] = useState<string | null>(null);
+  const [createActionPeriodId, setCreateActionPeriodId] = useState<string | null>(
+    null,
+  );
   const [entityMenu, setEntityMenu] = useState<EntityMenuState | null>(null);
   const [wrapUpRemainingOnly, setWrapUpRemainingOnly] = useState(true);
+  const [nowRemainingOnly, setNowRemainingOnly] = useState(false);
+  const [recentlyLoggedActionIds, setRecentlyLoggedActionIds] = useState<
+    Record<string, boolean>
+  >({});
+  const recentHoldTimersRef = useRef<
+    Map<string, ReturnType<typeof setTimeout>>
+  >(new Map());
   const prevSelectedPeriodIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const timers = recentHoldTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const markRecentlyLoggedHold = useCallback((actionId: string) => {
+    const timers = recentHoldTimersRef.current;
+    const prevTimer = timers.get(actionId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    setRecentlyLoggedActionIds((prev) =>
+      prev[actionId] ? prev : { ...prev, [actionId]: true },
+    );
+    const timer = setTimeout(() => {
+      timers.delete(actionId);
+      setRecentlyLoggedActionIds((prev) => {
+        if (!prev[actionId]) return prev;
+        const next = { ...prev };
+        delete next[actionId];
+        return next;
+      });
+    }, 1200);
+    timers.set(actionId, timer);
+  }, []);
 
   const periodsById = useMemo(
     () => new Map(periods.map((p) => [p.id, p])),
@@ -418,6 +465,31 @@ export function NowView({
     input.select();
   }, [renamingTarget, activePeriod?.id, isMultiLiveView]);
 
+  const handleQuickArchiveAction = useCallback(
+    async (action: Action) => {
+      if (!isOnline) {
+        onActionFeedback('الأرشفة متاحة عند الاتصال بالإنترنت فقط', {
+          isError: true,
+        });
+        return;
+      }
+      const refToday = todayIslamicDate ?? selectedDate;
+      const archivedAt = computeHistorySafeArchiveDate(
+        action.active_from,
+        refToday,
+      );
+      const res = await updateAction(action.id, { archived_at: archivedAt });
+      if (res.ok) {
+        onActionFeedback(`تمت أرشفة العمل: ${action.title}`);
+      } else {
+        onActionFeedback(res.errorMessage ?? 'تعذر أرشفة العمل', {
+          isError: true,
+        });
+      }
+    },
+    [isOnline, onActionFeedback, selectedDate, todayIslamicDate, updateAction],
+  );
+
   const openActionContextMenuAt = useCallback(
     (position: { x: number; y: number }, action: Action) => {
       setEntityMenu({
@@ -440,10 +512,25 @@ export function NowView({
             label: 'تفاصيل وملاحظة اليوم',
             onSelect: () => onOpenCellEditor({ action, logDate: selectedDate }),
           },
+          {
+            id: 'archive-action',
+            label: 'أرشفة العمل',
+            danger: true,
+            disabled: !isOnline,
+            onSelect: () => {
+              void handleQuickArchiveAction(action);
+            },
+          },
         ],
       });
     },
-    [isOnline, onOpenCellEditor, selectedDate, startRename],
+    [
+      handleQuickArchiveAction,
+      isOnline,
+      onOpenCellEditor,
+      selectedDate,
+      startRename,
+    ],
   );
 
   const openActionContextMenu = useCallback(
@@ -461,6 +548,12 @@ export function NowView({
         position,
         title: period.title,
         items: [
+          {
+            id: 'add-action',
+            label: '+ إضافة عمل لهذه الفترة',
+            disabled: !isOnline,
+            onSelect: () => setCreateActionPeriodId(period.id),
+          },
           {
             id: 'edit-period',
             label: 'تعديل الفترة...',
@@ -528,14 +621,18 @@ export function NowView({
           : isDailyWrapUpView
             ? DAILY_WRAPUP_TAB_ID
             : (activePeriod?.id ?? null);
-        const foundIndex = orderedTabIds.indexOf(currentTabId);
-        const currentIndex = foundIndex >= 0 ? foundIndex : 0;
-        const delta = e.key === 'ArrowLeft' ? 1 : -1;
-        const nextIndex = Math.max(
-          0,
-          Math.min(orderedTabIds.length - 1, currentIndex + delta),
-        );
-        onSelectPeriodId(orderedTabIds[nextIndex] ?? null);
+        const nextTarget = resolveNowSwipeNavigation({
+          selectedDate,
+          currentTabId,
+          orderedTabIds,
+          periods,
+          direction: e.key === 'ArrowLeft' ? 'next' : 'prev',
+          fullDayMode: false,
+          livePeriodIds: liveOpenEntries.map((entry) => entry.period.id),
+        });
+        if (nextTarget && !nextTarget.crossedDay) {
+          onSelectPeriodId(nextTarget.periodId);
+        }
       }
     };
 
@@ -547,9 +644,11 @@ export function NowView({
     fullDayMode,
     isDailyWrapUpView,
     isMultiLiveView,
+    liveOpenEntries,
     onSelectDate,
     onSelectPeriodId,
     orderedTabIds,
+    periods,
     renamingTarget,
     selectedDate,
   ]);
@@ -699,6 +798,7 @@ export function NowView({
         periods,
         direction,
         fullDayMode,
+        livePeriodIds: liveOpenEntries.map((entry) => entry.period.id),
       });
       if (!next) return;
 
@@ -717,6 +817,7 @@ export function NowView({
       fullDayMode,
       isDailyWrapUpView,
       isMultiLiveView,
+      liveOpenEntries,
       onSelectDateAndPeriod,
       orderedTabIds,
       periods,
@@ -796,6 +897,13 @@ export function NowView({
         : null,
     [editingPeriodId, periods],
   );
+  const createActionPeriod = useMemo(
+    () =>
+      createActionPeriodId
+        ? (periods.find((p) => p.id === createActionPeriodId) ?? null)
+        : null,
+    [createActionPeriodId, periods],
+  );
 
   if (!settings) {
     return null;
@@ -823,6 +931,9 @@ export function NowView({
     }
 
     const isClearing = info.state === 'DONE';
+    if (!isClearing && (wrapUpRemainingOnly || nowRemainingOnly)) {
+      markRecentlyLoggedHold(action.id);
+    }
     const isDefaultOff = resolveDisabledDaysForDate(action, selectedDate).includes(
       getIsoDayOfWeek(selectedDate),
     );
@@ -861,6 +972,9 @@ export function NowView({
     }
 
     const isClearing = info.state === 'MISSED';
+    if (!isClearing && (wrapUpRemainingOnly || nowRemainingOnly)) {
+      markRecentlyLoggedHold(action.id);
+    }
     const isDefaultOff = resolveDisabledDaysForDate(action, selectedDate).includes(
       getIsoDayOfWeek(selectedDate),
     );
@@ -1011,11 +1125,12 @@ export function NowView({
         ? `ملخص الأسبوع: ${summaryParts.join('، ')}`
         : 'ملخص الأسبوع: لا توجد سجلات بعد';
 
+    const isRecentlyHeld = Boolean(recentlyLoggedActionIds[action.id]);
     return (
       <div
         key={action.id}
         data-testid={`now-action-${action.id}`}
-        className={`action-row ${isDisabled ? 'is-disabled' : ''} ${isExpired ? 'is-expired' : ''} ${isDoneRow ? 'is-done-row' : ''}`}
+        className={`action-row ${isDisabled ? 'is-disabled' : ''} ${isExpired ? 'is-expired' : ''} ${isDoneRow ? 'is-done-row' : ''} ${isRecentlyHeld ? 'is-recent-hold' : ''}`}
       >
         <div className="action-row-main">
           <div className="action-info">
@@ -1096,6 +1211,11 @@ export function NowView({
                   {info.targetVersion.target_label}
                 </span>
               )}
+              {getActionBoundPeriodIds(action).length > 1 && (
+                <span className="target-tag nums">
+                  مرتبط بـ {getActionBoundPeriodIds(action).length} فترات
+                </span>
+              )}
               {showGrace && (
                 <span className="target-tag new-target-tag">
                   {AR_STRINGS.analytics.newTargetBadge}
@@ -1132,7 +1252,7 @@ export function NowView({
           </div>
 
           <div className="action-controls">
-            {info.state === 'PERCENT' && (
+            {info.state === 'PERCENT' ? (
               <Tooltip
                 content={`نسبة الإنجاز: ${info.percentValue ?? 0}%`}
                 description="اضغط لتعديل النسبة المئوية أو الملاحظة"
@@ -1146,7 +1266,22 @@ export function NowView({
                   {info.percentValue ?? 0}%
                 </button>
               </Tooltip>
-            )}
+            ) : action.supports_percentage &&
+              (info.state === 'PENDING' || info.state === 'UNLOGGED_EXPIRED') ? (
+              <Tooltip
+                content="تسجيل نسبة مئوية"
+                description="اضغط لتسجيل إنجاز جزئي بنسبة مئوية لهذا العمل"
+              >
+                <button
+                  type="button"
+                  className="tap-pct-badge nums"
+                  aria-label={`تسجيل نسبة مئوية للعمل ${action.title}`}
+                  onClick={() => onOpenCellEditor({ action, logDate: selectedDate })}
+                >
+                  %
+                </button>
+              </Tooltip>
+            ) : null}
 
             <Tooltip
               content={
@@ -1388,6 +1523,30 @@ export function NowView({
     const isPeriodBusy = bulkBusyKey === `period:${period.id}`;
     const showFullDayHighlight = Boolean(options?.isFullDayItem);
 
+    const isActionUnloggedForFilter = (act: Action): boolean => {
+      if (!nowRemainingOnly || recentlyLoggedActionIds[act.id]) return true;
+      const display = resolveCellDisplay({
+        action: act,
+        logDate: selectedDate,
+        logsByKey,
+        periodsById,
+        periods,
+        targetVersions,
+        targetVersionsById,
+        settings,
+        nowMs,
+        windowCache,
+      });
+      return display.state === 'PENDING' || display.state === 'UNLOGGED_EXPIRED';
+    };
+
+    const visiblePeriodActions = nowRemainingOnly
+      ? periodActions.filter(isActionUnloggedForFilter)
+      : periodActions;
+    const visibleBoundLeftActions = nowRemainingOnly
+      ? boundLeftActions.filter(isActionUnloggedForFilter)
+      : boundLeftActions;
+
     return (
       <section
         key={period.id}
@@ -1549,7 +1708,8 @@ export function NowView({
           )}
         </div>
 
-        {period.side === 'TIME_BOUND' && (
+        {period.side === 'TIME_BOUND' &&
+          (hasMosqueActions || periodActions.length + boundLeftActions.length > 1) && (
           <div
             className={`quick-split ${hasMosqueActions ? '' : 'quick-split-single'}`}
             data-tour="now-bulk-actions"
@@ -1622,20 +1782,24 @@ export function NowView({
           <div className="empty-state">
             <span>لا توجد أعمال مفعّلة في هذه الفترة لهذا اليوم</span>
           </div>
+        ) : visiblePeriodActions.length === 0 ? (
+          <div className="empty-state" data-testid="now-period-remaining-empty">
+            <span>أتممت جميع أعمال هذه الفترة — لا يوجد متبقٍ</span>
+          </div>
         ) : (
           <div className="action-list">
-            {periodActions.map(renderActionRow)}
+            {visiblePeriodActions.map(renderActionRow)}
           </div>
         )}
 
-        {boundLeftActions.length > 0 && (
+        {visibleBoundLeftActions.length > 0 && (
           <>
             <div className="sub-band">
               <span>{AR_STRINGS.street.boundHabitsHeading}</span>
               <span>خارج زر المسجد وإحصاء الفترة</span>
             </div>
             <div className="action-list">
-              {boundLeftActions.map(renderActionRow)}
+              {visibleBoundLeftActions.map(renderActionRow)}
             </div>
           </>
         )}
@@ -1752,6 +1916,20 @@ export function NowView({
           </Tooltip>
         </div>
       )}
+
+      {settings.show_hijri_date !== false && (() => {
+        const hijriText = formatHijriDateAr(selectedDate);
+        if (!hijriText) return null;
+        return (
+          <div className="now-date-companion" data-testid="now-hijri-date">
+            <span className="now-date-gregorian">
+              {formatArabicDateFull(selectedDate)}
+            </span>
+            <span className="now-date-sep" aria-hidden="true">—</span>
+            <span className="now-date-hijri nums">{hijriText}</span>
+          </div>
+        );
+      })()}
 
       <div className="day-strip-bar">
         <Tooltip
@@ -1895,7 +2073,7 @@ export function NowView({
                   <>
                     <span className="live-indicator" aria-hidden="true" />
                     <span className="nums">
-                      أعمال اليوم · {dailyWrapUp.remainingCount} متبقي
+                      أعمال اليوم ({dailyWrapUp.remainingCount} متبقي)
                     </span>
                   </>
                 ) : (
@@ -1904,6 +2082,23 @@ export function NowView({
                     {dailyWrapUp.totalCount})
                   </span>
                 )}
+              </button>
+            </Tooltip>
+          )}
+
+          {!isDailyWrapUpView && (
+            <Tooltip
+              content="عرض المتبقي فقط"
+              description="إخفاء الأعمال المسجّلة والتركيز على المتبقي فقط"
+            >
+              <button
+                type="button"
+                className={`now-wrapup-pill ${nowRemainingOnly ? 'is-active' : ''}`}
+                data-testid="now-remaining-only-toggle"
+                aria-pressed={nowRemainingOnly}
+                onClick={() => setNowRemainingOnly((prev) => !prev)}
+              >
+                <span>المتبقي فقط</span>
               </button>
             </Tooltip>
           )}
@@ -1997,7 +2192,7 @@ export function NowView({
               <span className="period-divider" aria-hidden="true" />
             )}
 
-            {activeDailyGroups.length > 0 && (
+            {activeDailyGroups.length > 0 && dailyWrapUp.totalCount === 0 && (
               <Tooltip
                 content="أعمال اليوم (ختام اليوم)"
                 description="قائمة موحدة لجميع المجموعات اليومية المرنة غير المقيدة بوقت"
@@ -2006,23 +2201,12 @@ export function NowView({
                   type="button"
                   role="tab"
                   data-testid="period-pill-daily-wrapup"
-                  data-tour={dailyWrapUp.totalCount === 0 ? 'now-wrapup-pill' : undefined}
+                  data-tour="now-wrapup-pill"
                   className="period-pill now-wrapup-pill"
                   aria-selected={isDailyWrapUpView}
                   onClick={() => handleOpenDailyWrapUp()}
                 >
                   <span>أعمال اليوم</span>
-                  {dailyWrapUp.totalCount > 0 && (
-                    <span
-                      className={`now-wrapup-pill-count nums ${
-                        dailyWrapUp.remainingCount === 0 ? 'is-done' : ''
-                      }`}
-                    >
-                      {dailyWrapUp.remainingCount > 0
-                        ? dailyWrapUp.remainingCount
-                        : '✓'}
-                    </span>
-                  )}
                 </button>
               </Tooltip>
             )}
@@ -2070,8 +2254,26 @@ export function NowView({
           <div className="now-fullday-stack" data-testid="now-fullday-stack">
             {activeTimePeriods.length === 0 && activeDailyGroups.length === 0 ? (
               <section className="panel">
-                <div className="empty-state">
-                  <span>{AR_STRINGS.street.activeWindowEmpty}</span>
+                <div className="empty-state" data-testid="now-blank-slate">
+                  <span>جدولك فارغ حالياً — ابدأ بإضافة أول فترة أو استيراد قالب جاهز.</span>
+                  {onNavigateToSettings && (
+                    <div className="flex flex-wrap justify-center gap-2 mt-3">
+                      <button
+                        type="button"
+                        className="btn btn-live"
+                        onClick={() => onNavigateToSettings('periods')}
+                      >
+                        إضافة أول فترة
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => onNavigateToSettings('backup')}
+                      >
+                        استيراد قالب جاهز
+                      </button>
+                    </div>
+                  )}
                 </div>
               </section>
             ) : (
@@ -2172,7 +2374,11 @@ export function NowView({
               <div className="flex flex-col gap-3 p-3">
                 {dailyWrapUp.groups.map((group) => {
                   const visibleItems = wrapUpRemainingOnly
-                    ? group.items.filter((item) => !item.isLogged)
+                    ? group.items.filter(
+                        (item) =>
+                          !item.isLogged ||
+                          Boolean(recentlyLoggedActionIds[item.action.id]),
+                      )
                     : group.items;
                   if (visibleItems.length === 0) return null;
                   const eligibleGroupCount = planPeriodDone({
@@ -2222,7 +2428,7 @@ export function NowView({
                     <span className="now-concurrent-divider-rule" aria-hidden="true" />
                     <span className="now-concurrent-divider-label">
                       <span className="live-indicator" aria-hidden="true" />
-                      <span>فترة مفتوحة بالتوازي · {entry.period.title}</span>
+                      <span>فترة مفتوحة بالتوازي — {entry.period.title}</span>
                     </span>
                     <span className="now-concurrent-divider-rule" aria-hidden="true" />
                   </div>
@@ -2230,6 +2436,26 @@ export function NowView({
                 {renderPeriodPanel(entry.period, entry.window)}
               </React.Fragment>
             ))}
+            {lastTimePeriod &&
+              openLivePeriodIds.has(lastTimePeriod.id) &&
+              dailyWrapUp.remainingCount > 0 && (
+                <div
+                  className="now-wrapup-banner"
+                  data-testid="now-eod-wrapup-banner"
+                >
+                  <span className="text-sm font-medium nums">
+                    لا تنسَ ختام اليوم — متبقي {dailyWrapUp.remainingCount} من أعمال اليوم المرنة
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-live min-h-[44px]"
+                    data-testid="now-eod-wrapup-cta"
+                    onClick={() => handleOpenDailyWrapUp(true)}
+                  >
+                    إتمام أعمال اليوم الآن
+                  </button>
+                </div>
+              )}
           </div>
         ) : activePeriod ? (
           <div className="flex flex-col gap-3">
@@ -2241,8 +2467,8 @@ export function NowView({
               >
                 <span className="text-sm font-medium nums">
                   {isLastTimePeriodAllLogged
-                    ? `أتممت «${activePeriod.title}» · متبقي ${dailyWrapUp.remainingCount} من أعمال اليوم المرنة`
-                    : `لا تنسَ ختام اليوم · متبقي ${dailyWrapUp.remainingCount} من أعمال اليوم المرنة`}
+                    ? `أتممت «${activePeriod.title}» — متبقي ${dailyWrapUp.remainingCount} من أعمال اليوم المرنة`
+                    : `لا تنسَ ختام اليوم — متبقي ${dailyWrapUp.remainingCount} من أعمال اليوم المرنة`}
                 </span>
                 <button
                   type="button"
@@ -2257,8 +2483,30 @@ export function NowView({
           </div>
         ) : (
           <section className="panel">
-            <div className="empty-state">
-              <span>{AR_STRINGS.street.activeWindowEmpty}</span>
+            <div className="empty-state" data-testid="now-blank-slate">
+              <span>
+                {periods.length === 0
+                  ? 'جدولك فارغ حالياً — ابدأ بإضافة أول فترة أو استيراد قالب جاهز.'
+                  : AR_STRINGS.street.activeWindowEmpty}
+              </span>
+              {periods.length === 0 && onNavigateToSettings && (
+                <div className="flex flex-wrap justify-center gap-2 mt-3">
+                  <button
+                    type="button"
+                    className="btn btn-live"
+                    onClick={() => onNavigateToSettings('periods')}
+                  >
+                    إضافة أول فترة
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onNavigateToSettings('backup')}
+                  >
+                    استيراد قالب جاهز
+                  </button>
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -2279,6 +2527,12 @@ export function NowView({
       <QuickPeriodEditDialog
         period={editingPeriod}
         onClose={() => setEditingPeriodId(null)}
+      />
+
+      <QuickActionCreateDialog
+        period={createActionPeriod}
+        onClose={() => setCreateActionPeriodId(null)}
+        onCreated={(title) => onActionFeedback(`تمت إضافة العمل: ${title}`)}
       />
     </>
   );

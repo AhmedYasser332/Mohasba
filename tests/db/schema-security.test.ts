@@ -54,6 +54,7 @@ describe('Slice 0 + Multi-User 0006: mohasba-test schema, tenant composite FKs &
         'announcements',
         'user_notifications',
         'user_announcement_reads',
+        'user_recovery_codes',
       ];
       for (const table of tables) {
         const res = await fetch(`${supabaseUrl}/rest/v1/${table}?select=*`, {
@@ -189,6 +190,21 @@ describe('Slice 0 + Multi-User 0006: mohasba-test schema, tenant composite FKs &
             p_user_id: dummyUserId,
             p_id: '00000000-0000-4000-8000-000000000001',
             p_patch: {},
+          },
+        },
+        {
+          fn: 'consume_recovery_code_and_reset_password_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_code_hash: '0'.repeat(64),
+            p_new_password_hash: 'pbkdf2_sha256$600000$00$00',
+          },
+        },
+        {
+          fn: 'replace_user_recovery_codes_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_code_hashes: [],
           },
         },
       ];

@@ -18,7 +18,9 @@ import {
 
 export const GOOGLE_STATE_COOKIE_NAME = 'mohasba_google_state';
 export const GOOGLE_PENDING_COOKIE_NAME = 'mohasba_google_pending';
+export const GOOGLE_REAUTH_COOKIE_NAME = 'mohasba_google_reauth';
 export const GOOGLE_COOKIE_PATH = '/api/auth/google';
+export const GOOGLE_REAUTH_COOKIE_PATH = '/api/auth';
 export const GOOGLE_OAUTH_COOKIE_MAX_AGE_SECONDS = 600;
 
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -41,6 +43,12 @@ export interface GooglePendingSignupPayload {
   email: string;
   suggestedDisplayName: string | null;
   inviteCode: string | null;
+  exp: number;
+}
+
+export interface GoogleReauthPayload {
+  userId: string;
+  sessionVersion: number;
   exp: number;
 }
 
@@ -83,7 +91,10 @@ function fromBase64Url(input: string): Uint8Array | null {
 
 async function deriveGoogleCookieHmacKey(
   config: RuntimeConfig,
-  purpose: 'mohasba-google-state-v1' | 'mohasba-google-pending-v1',
+  purpose:
+    | 'mohasba-google-state-v1'
+    | 'mohasba-google-pending-v1'
+    | 'mohasba-google-reauth-v1',
 ): Promise<CryptoKey> {
   const ikm = getEffectiveSessionSecret(config);
   const keyMaterial = await crypto.subtle.importKey(
@@ -110,7 +121,10 @@ async function deriveGoogleCookieHmacKey(
 
 async function signSignedCookiePayload(
   config: RuntimeConfig,
-  purpose: 'mohasba-google-state-v1' | 'mohasba-google-pending-v1',
+  purpose:
+    | 'mohasba-google-state-v1'
+    | 'mohasba-google-pending-v1'
+    | 'mohasba-google-reauth-v1',
   payload: object,
 ): Promise<string> {
   const encodedPayload = toBase64Url(encoder.encode(JSON.stringify(payload)));
@@ -127,7 +141,10 @@ async function signSignedCookiePayload(
 async function verifySignedCookiePayload(
   token: string,
   config: RuntimeConfig,
-  purpose: 'mohasba-google-state-v1' | 'mohasba-google-pending-v1',
+  purpose:
+    | 'mohasba-google-state-v1'
+    | 'mohasba-google-pending-v1'
+    | 'mohasba-google-reauth-v1',
 ): Promise<Record<string, unknown> | null> {
   const parts = token.split('.');
   if (parts.length !== 2) {
@@ -385,6 +402,74 @@ export function buildClearGooglePendingCookieHeader(
 ): string {
   const secure = isHttpsContext(req, config) ? '; Secure' : '';
   return `${GOOGLE_PENDING_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=${GOOGLE_COOKIE_PATH}; Max-Age=0${secure}`;
+}
+
+export async function signGoogleReauthCookie(
+  config: RuntimeConfig,
+  payload: GoogleReauthPayload,
+): Promise<string> {
+  return signSignedCookiePayload(config, 'mohasba-google-reauth-v1', payload);
+}
+
+export async function verifyGoogleReauthCookie(
+  token: string,
+  config: RuntimeConfig,
+  nowMs: number = Date.now(),
+): Promise<GoogleReauthPayload | null> {
+  const raw = await verifySignedCookiePayload(
+    token,
+    config,
+    'mohasba-google-reauth-v1',
+  );
+  if (!raw) return null;
+  const userId = typeof raw.userId === 'string' ? raw.userId.trim() : '';
+  const sessionVersion = Number(raw.sessionVersion);
+  const exp = Number(raw.exp);
+  if (
+    !userId ||
+    !Number.isInteger(sessionVersion) ||
+    sessionVersion < 1 ||
+    !Number.isInteger(exp) ||
+    exp <= Math.floor(nowMs / 1000)
+  ) {
+    return null;
+  }
+  return { userId, sessionVersion, exp };
+}
+
+export async function verifyGoogleReauthFromRequest(
+  req: Request,
+  config: RuntimeConfig,
+  user: { id: string; sessionVersion: number; googleLinked?: boolean },
+): Promise<boolean> {
+  if (!user.googleLinked) return false;
+  const rawToken = parseCookieHeader(
+    req.headers.get('cookie'),
+    GOOGLE_REAUTH_COOKIE_NAME,
+  );
+  if (!rawToken) return false;
+  const parsed = await verifyGoogleReauthCookie(rawToken, config);
+  if (!parsed) return false;
+  return (
+    parsed.userId === user.id && parsed.sessionVersion === user.sessionVersion
+  );
+}
+
+export function buildGoogleReauthSetCookieHeader(
+  req: Request,
+  config: RuntimeConfig,
+  value: string,
+): string {
+  const secure = isHttpsContext(req, config) ? '; Secure' : '';
+  return `${GOOGLE_REAUTH_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=${GOOGLE_REAUTH_COOKIE_PATH}; Max-Age=${GOOGLE_OAUTH_COOKIE_MAX_AGE_SECONDS}${secure}`;
+}
+
+export function buildClearGoogleReauthCookieHeader(
+  req: Request,
+  config: RuntimeConfig,
+): string {
+  const secure = isHttpsContext(req, config) ? '; Secure' : '';
+  return `${GOOGLE_REAUTH_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=${GOOGLE_REAUTH_COOKIE_PATH}; Max-Age=0${secure}`;
 }
 
 function sanitizeDisplayName(raw: unknown): string | null {
@@ -753,6 +838,12 @@ export async function handleGoogleCallback(params: {
       sessionVersion: Number(existingUser.session_version ?? 1),
     });
 
+    const reauthCookieValue = await signGoogleReauthCookie(config, {
+      userId: String(existingUser.id),
+      sessionVersion: Number(existingUser.session_version ?? 1),
+      exp: Math.floor(Date.now() / 1000) + GOOGLE_OAUTH_COOKIE_MAX_AGE_SECONDS,
+    });
+
     await writeAuditLog(supabase, {
       user_id: String(existingUser.id),
       level: 'INFO',
@@ -764,6 +855,7 @@ export async function handleGoogleCallback(params: {
 
     return buildRedirect(`${appBaseUrl}/`, [
       buildSessionSetCookieHeader(req, config, sessionToken),
+      buildGoogleReauthSetCookieHeader(req, config, reauthCookieValue),
     ]);
   }
 

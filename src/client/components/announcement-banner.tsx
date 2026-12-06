@@ -4,7 +4,8 @@ import React from 'react';
 import { isSafeInternalHref, type AnnouncementItem } from '@/domain';
 import { useMohasba } from '../store/mohasba-provider';
 import { AppDialog } from './app-dialog';
-import { IconArrowLeft, IconCross, IconMegaphone, IconX } from './icons';
+import { renderBidiText } from './bell-inbox';
+import { IconCross, IconMegaphone, IconX } from './icons';
 import { Tooltip } from './tooltip';
 
 export interface AnnouncementBannerProps {
@@ -43,9 +44,11 @@ export function AnnouncementBanner({
               </span>
               <div className="announcement-banner-copy">
                 <strong className="announcement-banner-title">
-                  {ann.title}
+                  {renderBidiText(ann.title)}
                 </strong>
-                <span className="announcement-banner-body">{ann.body}</span>
+                <span className="announcement-banner-body">
+                  {renderBidiText(ann.body)}
+                </span>
               </div>
             </div>
             <div className="announcement-banner-actions">
@@ -59,7 +62,6 @@ export function AnnouncementBanner({
                   }}
                 >
                   <span>{ann.cta_label ?? 'فتح'}</span>
-                  <IconArrowLeft size="sm" />
                 </button>
               )}
               <Tooltip content="إغلاق الإعلان" description="إخفاء هذا الإعلان">
@@ -121,7 +123,7 @@ export function AnnouncementModal({
           id="announcement-modal-title"
         >
           <IconMegaphone size="sm" />
-          <span>{announcement.title}</span>
+          <span>{renderBidiText(announcement.title)}</span>
         </h2>
         <Tooltip
           content="إغلاق"
@@ -140,7 +142,9 @@ export function AnnouncementModal({
       </div>
 
       <div className="dialog-body dialog-body-scroll">
-        <p className="announcement-modal-body">{announcement.body}</p>
+        <p className="announcement-modal-body">
+          {renderBidiText(announcement.body)}
+        </p>
       </div>
 
       <div className="dialog-foot">
@@ -155,7 +159,6 @@ export function AnnouncementModal({
             }}
           >
             <span>{announcement.cta_label ?? 'فتح القسم'}</span>
-            <IconArrowLeft size="sm" />
           </button>
         )}
         <button

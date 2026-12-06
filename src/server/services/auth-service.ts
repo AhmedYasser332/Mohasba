@@ -26,6 +26,11 @@ import { isGoogleOAuthConfigured, type RuntimeConfig } from '../config';
 import { writeAuditLog } from '../observability/logger';
 import { toHex } from '../security/encoding';
 import { writeUserNotification } from './notifications-service';
+import {
+  hashRecoveryCode,
+  isValidRecoveryCodeFormat,
+  replaceUserRecoveryCodes,
+} from './recovery-codes';
 import { buildPushEndpointCandidates } from './web-push-service';
 
 export const GOOGLE_ONLY_HASH = '!GOOGLE_ONLY!';
@@ -35,6 +40,8 @@ export type AuthServiceResult =
       ok: true;
       user: AuthUser;
       token: string;
+      recoveryCodes?: string[];
+      remainingCodes?: number;
     }
   | {
       ok: false;
@@ -68,6 +75,7 @@ export interface PublicAuthConfig {
   registration_mode: RegistrationMode;
   allowed_auth_methods: AllowedAuthMethods;
   app_version: string;
+  support_url: string | null;
 }
 
 const encoder = new TextEncoder();
@@ -195,6 +203,7 @@ export async function getAuthConfig(params: {
     registration_mode: policy.registration_mode,
     allowed_auth_methods: policy.allowed_auth_methods,
     app_version: APP_VERSION,
+    support_url: params.config.supportUrl ?? null,
   };
 }
 
@@ -722,7 +731,7 @@ export async function registerUser(params: {
   inviteCode?: string;
   requestId: string;
 }): Promise<AuthServiceResult> {
-  return createAccountWithPolicy({
+  const res = await createAccountWithPolicy({
     supabase: params.supabase,
     config: params.config,
     ipHash: params.ipHash,
@@ -735,6 +744,25 @@ export async function registerUser(params: {
     authMethod: 'password',
     requestId: params.requestId,
   });
+  if (!res.ok) return res;
+
+  // Generate 8 one-time recovery codes for password signups (best-effort if RPC absent in old mock DBs)
+  let recoveryCodes: string[] = [];
+  try {
+    recoveryCodes = await replaceUserRecoveryCodes(params.supabase, res.user.id);
+  } catch (err) {
+    recoveryCodes = [];
+    console.warn('[Mohasba] Failed generating initial recovery codes on signup:', {
+      requestId: params.requestId,
+      userId: res.user.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  return {
+    ...res,
+    recoveryCodes,
+  };
 }
 
 export async function completeGoogleSignup(params: {
@@ -955,6 +983,7 @@ export async function changeUserPassword(params: {
   currentPassword?: string;
   newPassword: string;
   currentPushEndpoint?: string | null;
+  allowGoogleReauthBypass?: boolean;
   requestId: string;
 }): Promise<AuthServiceResult> {
   const {
@@ -964,6 +993,7 @@ export async function changeUserPassword(params: {
     currentPassword,
     newPassword,
     currentPushEndpoint,
+    allowGoogleReauthBypass = false,
     requestId,
   } = params;
 
@@ -1000,10 +1030,12 @@ export async function changeUserPassword(params: {
     };
   }
 
-  // Skip current_password verification STRICTLY when userRow.password_hash === '!GOOGLE_ONLY!'
+  // Skip current_password verification ONLY when user is Google-only OR authenticated via fresh Google re-auth cookie
   const isGoogleOnly = String(userRow.password_hash) === GOOGLE_ONLY_HASH;
+  const skipCurrentPassword =
+    isGoogleOnly || (allowGoogleReauthBypass && user.googleLinked);
 
-  if (!isGoogleOnly) {
+  if (!skipCurrentPassword) {
     if (!currentPassword) {
       return {
         ok: false,
@@ -1615,4 +1647,435 @@ export async function unlinkGoogleAccount(params: {
     ok: true,
     user: buildAuthUserFromRow(updated, config),
   };
+}
+
+export async function resetPasswordWithRecoveryCode(params: {
+  supabase: SupabaseClient;
+  config: RuntimeConfig;
+  ipHash: string | null;
+  username: string;
+  recoveryCode: string;
+  newPassword: string;
+  requestId: string;
+}): Promise<AuthServiceResult> {
+  const {
+    supabase,
+    config,
+    ipHash,
+    username,
+    recoveryCode,
+    newPassword,
+    requestId,
+  } = params;
+
+  const rateSalt = config.sessionSecret ?? config.cronSecret;
+  const userHash = await hashRateLimitInput(username, rateSalt);
+  const ipBucket = ipHash ? `reset:ip:${ipHash}` : null;
+  const userBucket = `reset:user:${userHash}`;
+  const ipUserBucket = ipHash ? `reset:ip_user:${ipHash}:${userHash}` : null;
+
+  const [ipRate, userRate, ipUserRate] = await Promise.all([
+    checkRateLimitBucket(supabase, ipBucket),
+    checkRateLimitBucket(supabase, userBucket),
+    checkRateLimitBucket(supabase, ipUserBucket),
+  ]);
+
+  if (ipRate.locked || userRate.locked || ipUserRate.locked) {
+    const retryAfterSec = Math.max(
+      ipRate.retryAfterSec,
+      userRate.retryAfterSec,
+      ipUserRate.retryAfterSec,
+      1,
+    );
+    return {
+      ok: false,
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many password reset attempts. Try again shortly.',
+      headers: { 'Retry-After': String(retryAfterSec) },
+    };
+  }
+
+  const recordResetFailure = async (): Promise<AuthServiceResult> => {
+    const [ipFail, userFail, ipUserFail] = await Promise.all([
+      recordRateLimitFailure(supabase, ipBucket, RATE_LIMIT_POLICIES.resetIp),
+      recordRateLimitFailure(
+        supabase,
+        userBucket,
+        RATE_LIMIT_POLICIES.resetUser,
+      ),
+      recordRateLimitFailure(
+        supabase,
+        ipUserBucket,
+        RATE_LIMIT_POLICIES.resetIpUser,
+      ),
+    ]);
+    if (ipFail.nowLocked || userFail.nowLocked || ipUserFail.nowLocked) {
+      const retryAfterSec = Math.max(
+        ipFail.retryAfterSec,
+        userFail.retryAfterSec,
+        ipUserFail.retryAfterSec,
+        1,
+      );
+      return {
+        ok: false,
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: 'Too many password reset attempts. Try again shortly.',
+        headers: { 'Retry-After': String(retryAfterSec) },
+      };
+    }
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_RECOVERY_CODE',
+      message: 'Invalid username or recovery code.',
+    };
+  };
+
+  if (!isValidRecoveryCodeFormat(recoveryCode)) {
+    return recordResetFailure();
+  }
+
+  const { data: userRow, error: userErr } = await supabase
+    .from('users')
+    .select('id, username, is_active')
+    .eq('username', username)
+    .maybeSingle();
+
+  if (userErr) {
+    throw new Error(`Failed loading user for recovery reset: ${userErr.message}`);
+  }
+  if (!userRow || userRow.is_active !== true) {
+    return recordResetFailure();
+  }
+
+  const codeHash = await hashRecoveryCode(recoveryCode);
+
+  // Pre-check unused code existence BEFORE running 600k PBKDF2 to prevent CPU DoS
+  const { data: precheck, error: preErr } = await supabase
+    .from('user_recovery_codes')
+    .select('id')
+    .eq('user_id', userRow.id)
+    .eq('code_hash', codeHash)
+    .is('used_at', null)
+    .maybeSingle();
+
+  if (preErr) {
+    throw new Error(`Failed verifying recovery code: ${preErr.message}`);
+  }
+  if (!precheck) {
+    return recordResetFailure();
+  }
+
+  const newHash = await hashPassword(newPassword);
+  const { data: rpcData, error: rpcErr } = await supabase.rpc(
+    'consume_recovery_code_and_reset_password_atomic',
+    {
+      p_user_id: userRow.id,
+      p_code_hash: codeHash,
+      p_new_password_hash: newHash,
+    },
+  );
+
+  if (rpcErr) {
+    throw new Error(`Failed consuming recovery code: ${rpcErr.message}`);
+  }
+
+  const outcome = (rpcData as { outcome?: string } | null)?.outcome;
+  if (outcome !== 'ok') {
+    return recordResetFailure();
+  }
+
+  const rpcResult = rpcData as {
+    outcome: 'ok';
+    remaining_codes: number;
+    user: {
+      id: string;
+      username: string;
+      display_name?: string | null;
+      password_hash: string;
+      google_sub?: string | null;
+      google_email?: string | null;
+      session_version: number;
+    };
+  };
+
+  await Promise.all([
+    clearRateLimitBucket(supabase, userBucket),
+    clearRateLimitBucket(supabase, ipUserBucket),
+  ]);
+
+  const sessionToken = await createSessionToken(config, {
+    id: rpcResult.user.id,
+    sessionVersion: Number(rpcResult.user.session_version ?? 1),
+  });
+
+  await writeSecurityNotification(supabase, {
+    userId: rpcResult.user.id,
+    title: 'تم استرداد الحساب بكود استرداد',
+    body: `تم تعيين كلمة مرور جديدة باستخدام كود استرداد لمرة واحدة (المتبقي: ${rpcResult.remaining_codes} أكواد) وإنهاء جميع الجلسات السابقة.`,
+  });
+
+  await writeAuditLog(supabase, {
+    user_id: rpcResult.user.id,
+    level: 'INFO',
+    category: 'AUTH',
+    event_name: 'password_reset_via_recovery_code',
+    request_id: requestId,
+    summary: `Password reset via recovery code for @${rpcResult.user.username}.`,
+    context: {
+      session_version: rpcResult.user.session_version,
+      remaining_codes: rpcResult.remaining_codes,
+    },
+  });
+
+  return {
+    ok: true,
+    user: buildAuthUserFromRow(rpcResult.user, config),
+    token: sessionToken,
+    remainingCodes: rpcResult.remaining_codes,
+  };
+}
+
+export async function regenerateUserRecoveryCodes(params: {
+  supabase: SupabaseClient;
+  user: AuthenticatedUser;
+  currentPassword?: string;
+  allowGoogleReauthBypass?: boolean;
+  requestId: string;
+}): Promise<
+  | { ok: true; recoveryCodes: string[]; remainingCount: number }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      message: string;
+      headers?: Record<string, string>;
+    }
+> {
+  const {
+    supabase,
+    user,
+    currentPassword,
+    allowGoogleReauthBypass = false,
+    requestId,
+  } = params;
+
+  const pwBucket = `pwchange:user:${user.id}`;
+  const rateState = await checkRateLimitBucket(supabase, pwBucket);
+  if (rateState.locked) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many authentication attempts. Try again shortly.',
+      headers: { 'Retry-After': String(rateState.retryAfterSec) },
+    };
+  }
+
+  const { data: userRow, error: fetchErr } = await supabase
+    .from('users')
+    .select('password_hash, is_active')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (fetchErr) {
+    throw new Error(`Failed loading account for recovery codes: ${fetchErr.message}`);
+  }
+  if (!userRow || userRow.is_active !== true) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      message: 'Session is invalid or account is inactive.',
+    };
+  }
+
+  const storedHash = String(userRow.password_hash ?? '');
+  const isGoogleOnly = storedHash === GOOGLE_ONLY_HASH;
+  const skipPasswordCheck =
+    isGoogleOnly || (allowGoogleReauthBypass && user.googleLinked);
+
+  if (!skipPasswordCheck) {
+    if (!currentPassword) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'CURRENT_PASSWORD_REQUIRED',
+        message: 'Current password is required to regenerate recovery codes.',
+      };
+    }
+    const valid = await verifyPassword(currentPassword, storedHash);
+    if (!valid) {
+      const fail = await recordRateLimitFailure(
+        supabase,
+        pwBucket,
+        RATE_LIMIT_POLICIES.pwChangeUser,
+      );
+      if (fail.nowLocked) {
+        return {
+          ok: false,
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: 'Too many authentication attempts. Try again shortly.',
+          headers: { 'Retry-After': String(fail.retryAfterSec) },
+        };
+      }
+      return {
+        ok: false,
+        status: 401,
+        code: 'INVALID_CURRENT_PASSWORD',
+        message: 'Current password is incorrect.',
+      };
+    }
+    await clearRateLimitBucket(supabase, pwBucket);
+  }
+
+  const recoveryCodes = await replaceUserRecoveryCodes(supabase, user.id);
+
+  await writeSecurityNotification(supabase, {
+    userId: user.id,
+    title: 'تم تجديد أكواد استرداد الحساب',
+    body: 'تم إصدار 8 أكواد استرداد جديدة وإلغاء جميع الأكواد السابقة. احتفظ بها في مكان آمن.',
+  });
+
+  await writeAuditLog(supabase, {
+    user_id: user.id,
+    level: 'INFO',
+    category: 'AUTH',
+    event_name: 'recovery_codes_regenerated',
+    request_id: requestId,
+    summary: `Regenerated recovery codes for @${user.username}.`,
+  });
+
+  return {
+    ok: true,
+    recoveryCodes,
+    remainingCount: recoveryCodes.length,
+  };
+}
+
+export async function deleteOwnUserAccount(params: {
+  supabase: SupabaseClient;
+  user: AuthenticatedUser;
+  currentPassword?: string;
+  confirmUsername?: string;
+  allowGoogleReauthBypass?: boolean;
+}): Promise<
+  | { ok: true }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      message: string;
+      headers?: Record<string, string>;
+    }
+> {
+  const {
+    supabase,
+    user,
+    currentPassword,
+    confirmUsername,
+    allowGoogleReauthBypass = false,
+  } = params;
+
+  if (user.isOwner) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'OWNER_CANNOT_SELF_DELETE',
+      message: 'The server owner account cannot be self-deleted.',
+    };
+  }
+
+  const pwBucket = `pwchange:user:${user.id}`;
+  const rateState = await checkRateLimitBucket(supabase, pwBucket);
+  if (rateState.locked) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many authentication attempts. Try again shortly.',
+      headers: { 'Retry-After': String(rateState.retryAfterSec) },
+    };
+  }
+
+  const { data: userRow, error: fetchErr } = await supabase
+    .from('users')
+    .select('id, username, password_hash, is_active')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (fetchErr) {
+    throw new Error(`Failed loading account for self-delete: ${fetchErr.message}`);
+  }
+  if (!userRow || userRow.is_active !== true) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      message: 'Session is invalid or account is inactive.',
+    };
+  }
+
+  const storedHash = String(userRow.password_hash ?? '');
+  const isGoogleOnly = storedHash === GOOGLE_ONLY_HASH;
+
+  if (!isGoogleOnly && !(allowGoogleReauthBypass && user.googleLinked)) {
+    if (!currentPassword) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'CURRENT_PASSWORD_REQUIRED',
+        message: 'Current password is required to delete your account.',
+      };
+    }
+    const valid = await verifyPassword(currentPassword, storedHash);
+    if (!valid) {
+      const fail = await recordRateLimitFailure(
+        supabase,
+        pwBucket,
+        RATE_LIMIT_POLICIES.pwChangeUser,
+      );
+      if (fail.nowLocked) {
+        return {
+          ok: false,
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: 'Too many authentication attempts. Try again shortly.',
+          headers: { 'Retry-After': String(fail.retryAfterSec) },
+        };
+      }
+      return {
+        ok: false,
+        status: 401,
+        code: 'INVALID_CURRENT_PASSWORD',
+        message: 'Current password is incorrect.',
+      };
+    }
+  } else {
+    const expected = String(userRow.username).trim().toLowerCase();
+    const provided = (confirmUsername ?? '').trim().toLowerCase();
+    if (!provided || provided !== expected) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'CONFIRM_USERNAME_MISMATCH',
+        message: 'Please type your exact username to confirm account deletion.',
+      };
+    }
+  }
+
+  await clearRateLimitBucket(supabase, pwBucket);
+
+  const { error: delErr } = await supabase.rpc('delete_user_account_atomic', {
+    p_user_id: user.id,
+  });
+
+  if (delErr) {
+    throw new Error(`Failed deleting account: ${delErr.message}`);
+  }
+
+  return { ok: true };
 }

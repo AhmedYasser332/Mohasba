@@ -1,4 +1,4 @@
-const SW_BUILD_ID = '3Y_Y-uzZcZIBEb3tVuQRg';
+const SW_BUILD_ID = 'MDxtv1JkM4c86vCNdaz_Q';
 const IS_STAMPED = SW_BUILD_ID !== '__MOHASBA_' + 'BUILD_ID__';
 const CACHE_PREFIX = 'mohasba-shell-';
 const ACTIVE_CACHE_NAME = `${CACHE_PREFIX}${SW_BUILD_ID}`;

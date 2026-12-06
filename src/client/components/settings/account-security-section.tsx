@@ -1,7 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import React, { useEffect, useRef, useState } from 'react';
 import { AR_STRINGS, DisplayNameSchema, NewPasswordSchema } from '@/domain';
+import { apiFetchJson } from '../../api/http-client';
 import { useMohasba } from '../../store/mohasba-provider';
 import { downloadJsonBlob } from '../../utils/download';
 import {
@@ -108,6 +110,7 @@ export function AccountSecuritySection({
     changePassword,
     signOutAllDevices,
     signOut,
+    deleteOwnAccount,
   } = useMohasba();
 
   const [displayNameDraft, setDisplayNameDraft] = useState<string>(
@@ -149,12 +152,34 @@ export function AccountSecuritySection({
   } | null>(null);
 
   const [signOutAllBusy, setSignOutAllBusy] = useState(false);
+  const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
   const [sessionFeedback, setSessionFeedback] = useState<{
     text: string;
     isError: boolean;
   } | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+
+  const [recoveryRemainingCount, setRecoveryRemainingCount] = useState<
+    number | null
+  >(null);
+  const [googleReauthActive, setGoogleReauthActive] = useState(false);
+  const [regenPassword, setRegenPassword] = useState('');
+  const [regenBusy, setRegenBusy] = useState(false);
+  const [generatedCodes, setGeneratedCodes] = useState<string[] | null>(null);
+  const [recoveryFeedback, setRecoveryFeedback] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
+
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmUsername, setDeleteConfirmUsername] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteFeedback, setDeleteFeedback] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -210,9 +235,28 @@ export function AccountSecuritySection({
     return () => controller.abort();
   }, [isOnline]);
 
+  useEffect(() => {
+    if (!isOnline || !currentUser) return;
+    let cancelled = false;
+    void apiFetchJson<{
+      ok: true;
+      remaining_count: number;
+      google_reauth_active?: boolean;
+    }>('/api/auth/recovery-codes', { method: 'GET' }).then((res) => {
+      if (cancelled || !res.ok || !res.data) return;
+      setRecoveryRemainingCount(res.data.remaining_count);
+      setGoogleReauthActive(Boolean(res.data.google_reauth_active));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, isOnline]);
+
   const effectiveGoogleConfigLoaded = !isOnline || googleConfigLoaded;
   const hasPassword = currentUser?.has_password !== false;
   const googleLinked = Boolean(currentUser?.google_linked);
+  const canSkipCurrentPassword =
+    !hasPassword || (googleLinked && googleReauthActive);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -322,7 +366,7 @@ export function AccountSecuritySection({
     if (!isOnline || pwBusy) return;
     setPwFeedback(null);
 
-    if (hasPassword && !currentPassword) {
+    if (!canSkipCurrentPassword && !currentPassword) {
       setPwFeedback({ text: 'أدخل كلمة المرور الحالية.', isError: true });
       return;
     }
@@ -345,18 +389,25 @@ export function AccountSecuritySection({
     setPwBusy(true);
     try {
       const res = await changePassword(
-        hasPassword ? currentPassword : null,
+        canSkipCurrentPassword ? null : currentPassword,
         newPassword,
       );
       if (res.ok) {
         setCurrentPassword('');
         setNewPassword('');
         setConfirmNewPassword('');
+        setGoogleReauthActive(false);
         const msg = hasPassword
           ? 'تم تحديث كلمة المرور بنجاح وإنهاء جميع الجلسات على الأجهزة الأخرى.'
           : 'تم تعيين كلمة المرور لحسابك بنجاح؛ يمكنك الآن الدخول بها أو فك ربط Google عند الحاجة.';
         setPwFeedback({ text: msg, isError: false });
         onStatusMessage?.(msg);
+      } else if (res.errorCode === 'CURRENT_PASSWORD_REQUIRED') {
+        setGoogleReauthActive(false);
+        setPwFeedback({
+          text: 'انتهت صلاحية تحقق Google السريع — أدخل كلمة المرور الحالية للمتابعة.',
+          isError: true,
+        });
       } else if (res.errorCode === 'INVALID_CURRENT_PASSWORD') {
         setPwFeedback({
           text: 'كلمة المرور الحالية غير صحيحة.',
@@ -380,6 +431,106 @@ export function AccountSecuritySection({
     }
   };
 
+  const handleRegenerateRecoveryCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOnline || regenBusy) return;
+    setRecoveryFeedback(null);
+    if (!canSkipCurrentPassword && !regenPassword) {
+      setRecoveryFeedback({
+        text: 'أدخل كلمة المرور الحالية لتجديد أكواد الاسترداد.',
+        isError: true,
+      });
+      return;
+    }
+    setRegenBusy(true);
+    try {
+      const res = await apiFetchJson<{
+        ok: true;
+        recovery_codes: string[];
+        remaining_count: number;
+      }>('/api/auth/recovery-codes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          canSkipCurrentPassword ? {} : { current_password: regenPassword },
+        ),
+      });
+      if (!res.ok) {
+        if (res.errorCode === 'CURRENT_PASSWORD_REQUIRED') {
+          setGoogleReauthActive(false);
+        }
+        setRecoveryFeedback({
+          text:
+            res.errorCode === 'CURRENT_PASSWORD_REQUIRED'
+              ? 'انتهت صلاحية تحقق Google السريع — أدخل كلمة المرور الحالية للمتابعة.'
+              : res.errorCode === 'INVALID_CURRENT_PASSWORD'
+                ? 'كلمة المرور الحالية غير صحيحة.'
+                : (res.errorMessage ?? 'تعذر تجديد أكواد الاسترداد.'),
+          isError: true,
+        });
+      } else if (res.data) {
+        setGeneratedCodes(res.data.recovery_codes);
+        setRecoveryRemainingCount(res.data.remaining_count);
+        setRegenPassword('');
+        setRecoveryFeedback({
+          text: 'تم إصدار 8 أكواد استرداد جديدة وإلغاء الأكواد السابقة — احفظها الآن.',
+          isError: false,
+        });
+      }
+    } finally {
+      setRegenBusy(false);
+    }
+  };
+
+  const handleDeleteOwnAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOnline || deleteBusy || currentUser?.is_owner) return;
+    setDeleteFeedback(null);
+    const requiresPassword = hasPassword && !(googleLinked && googleReauthActive);
+    if (requiresPassword && !deletePassword) {
+      setDeleteFeedback({
+        text: 'أدخل كلمة المرور الحالية لتأكيد حذف الحساب نهائياً.',
+        isError: true,
+      });
+      return;
+    }
+    if (!requiresPassword && deleteConfirmUsername.trim().toLowerCase() !== (currentUser?.username ?? '').toLowerCase()) {
+      setDeleteFeedback({
+        text: `اكتب اسم المستخدم (${currentUser?.username ?? ''}) بالضبط للتأكيد.`,
+        isError: true,
+      });
+      return;
+    }
+    setDeleteBusy(true);
+    try {
+      const res = await deleteOwnAccount(
+        requiresPassword
+          ? { current_password: deletePassword }
+          : { confirm_username: deleteConfirmUsername.trim() },
+      );
+      if (res.ok) {
+        onStatusMessage?.('تم حذف حسابك وجميع بياناتك نهائياً.');
+      } else {
+        if (res.errorCode === 'CURRENT_PASSWORD_REQUIRED') {
+          setGoogleReauthActive(false);
+        }
+        setDeleteFeedback({
+          text:
+            res.errorCode === 'CURRENT_PASSWORD_REQUIRED'
+              ? 'انتهت صلاحية تحقق Google السريع — أدخل كلمة المرور الحالية لتأكيد الحذف.'
+              : res.errorCode === 'INVALID_CURRENT_PASSWORD'
+                ? 'كلمة المرور الحالية غير صحيحة.'
+                : res.errorCode === 'OWNER_CANNOT_SELF_DELETE'
+                  ? 'لا يمكن حذف حساب مدير السيرفر ذاتياً.'
+                  : (res.errorMessage ?? 'تعذر حذف الحساب.'),
+          isError: true,
+        });
+      }
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   const handleSignOutAllDevices = async () => {
     if (!isOnline || signOutAllBusy) return;
     setSignOutAllBusy(true);
@@ -387,6 +538,8 @@ export function AccountSecuritySection({
     try {
       const res = await signOutAllDevices();
       if (res.ok) {
+        setConfirmSignOutAll(false);
+        setGoogleReauthActive(false);
         const msg =
           'تم إنهاء جميع الجلسات على الأجهزة الأخرى بنجاح مع إبقاء هذا الجهاز مسجّلاً.';
         setSessionFeedback({ text: msg, isError: false });
@@ -754,7 +907,7 @@ export function AccountSecuritySection({
                 noValidate
               >
                 <div className="field-grid">
-                  {hasPassword && (
+                  {!canSkipCurrentPassword && (
                     <label className="field-label">
                       <span>كلمة المرور الحالية</span>
                       <input
@@ -766,6 +919,14 @@ export function AccountSecuritySection({
                         onChange={(e) => setCurrentPassword(e.target.value)}
                       />
                     </label>
+                  )}
+                  {hasPassword && canSkipCurrentPassword && (
+                    <div className="notice-bar col-span-full">
+                      <span>
+                        تم التحقق مؤخراً عبر Google — يمكنك تعيين كلمة مرور جديدة
+                        مباشرة بدون إدخال الكلمة القديمة.
+                      </span>
+                    </div>
                   )}
                   <label className="field-label">
                     <span>كلمة المرور الجديدة (6 أحرف على الأقل)</span>
@@ -856,34 +1017,60 @@ export function AccountSecuritySection({
             </div>
           )}
 
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-title">
-                تسجيل الخروج من كل الأجهزة الأخرى
-              </span>
-              <span className="settings-row-desc">
-                يبطل جميع جلساتك واشتراكات الإشعارات على الأجهزة الأخرى ويبقي هذا الجهاز فقط متصلاً.
-              </span>
-            </div>
-            <div className="settings-row-control">
-              <button
-                type="button"
-                className="btn"
-                data-testid="signout-all-devices-btn"
-                disabled={!isOnline || signOutAllBusy}
-                aria-busy={signOutAllBusy}
-                onClick={() => {
-                  void handleSignOutAllDevices();
-                }}
-              >
-                <IconLogOut size="sm" />
+          <div className="settings-row is-vertical">
+            {confirmSignOutAll ? (
+              <div className="confirm-banner" role="alert">
                 <span>
-                  {signOutAllBusy
-                    ? 'جاري الإنهاء...'
-                    : 'تسجيل الخروج من كل الأجهزة الأخرى'}
+                  سيتم إنهاء جميع الجلسات واشتراكات الإشعارات على الأجهزة الأخرى
+                  مع إبقاء هذا الجهاز فقط متصلاً. هل تريد المتابعة؟
                 </span>
-              </button>
-            </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-live"
+                    data-testid="signout-all-devices-confirm-btn"
+                    disabled={!isOnline || signOutAllBusy}
+                    onClick={() => {
+                      void handleSignOutAllDevices();
+                    }}
+                  >
+                    {signOutAllBusy ? 'جاري الإنهاء...' : 'تأكيد إنهاء الجلسات الأخرى'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={signOutAllBusy}
+                    onClick={() => setConfirmSignOutAll(false)}
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="settings-row-info">
+                  <span className="settings-row-title">
+                    تسجيل الخروج من كل الأجهزة الأخرى
+                  </span>
+                  <span className="settings-row-desc">
+                    يبطل جميع جلساتك واشتراكات الإشعارات على الأجهزة الأخرى ويبقي هذا الجهاز فقط متصلاً.
+                  </span>
+                </div>
+                <div className="settings-row-control">
+                  <button
+                    type="button"
+                    className="btn"
+                    data-testid="signout-all-devices-btn"
+                    disabled={!isOnline || signOutAllBusy}
+                    aria-busy={signOutAllBusy}
+                    onClick={() => setConfirmSignOutAll(true)}
+                  >
+                    <IconLogOut size="sm" />
+                    <span>تسجيل الخروج من كل الأجهزة الأخرى</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {isIosA2hsPromptVisible && (
@@ -982,6 +1169,304 @@ export function AccountSecuritySection({
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      </section>
+
+      {/* Group 5: One-Time Recovery Codes (M-08 Q1) */}
+      <section
+        className="settings-group"
+        aria-labelledby="account-recovery-codes-group"
+        data-testid="settings-recovery-codes-section"
+      >
+        <div className="settings-group-header">
+          <div className="settings-group-heading">
+            <h3 id="account-recovery-codes-group" className="settings-group-title">
+              أكواد استرداد الحساب (مرة واحدة)
+            </h3>
+            <p className="settings-group-desc">
+              احتفظ بـ 8 أكواد استرداد آمنة لاسترجاع حسابك إذا نسيت كلمة المرور
+              دون الحاجة لبريد إلكتروني.
+            </p>
+          </div>
+          {recoveryRemainingCount !== null && (
+            <div className="settings-group-actions">
+              <span
+                className={`rate-pill nums ${
+                  recoveryRemainingCount > 2
+                    ? 'good'
+                    : recoveryRemainingCount > 0
+                      ? 'warn'
+                      : 'bad'
+                }`}
+              >
+                المتبقي: {recoveryRemainingCount}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="settings-group-body">
+          <form
+            className="settings-row is-vertical"
+            onSubmit={(e) => {
+              void handleRegenerateRecoveryCodes(e);
+            }}
+          >
+            <div className="flex flex-wrap items-end gap-2">
+              {!canSkipCurrentPassword && (
+                <label className="field-label flex-1 min-w-[200px]">
+                  <span>كلمة المرور الحالية للتأكيد</span>
+                  <input
+                    type="password"
+                    className="field-input"
+                    autoComplete="current-password"
+                    placeholder="أدخل كلمة مرورك الحالية"
+                    disabled={!isOnline || regenBusy}
+                    value={regenPassword}
+                    onChange={(e) => setRegenPassword(e.target.value)}
+                  />
+                </label>
+              )}
+              <button
+                type="submit"
+                className="btn btn-live"
+                data-testid="regenerate-recovery-codes-btn"
+                disabled={!isOnline || regenBusy}
+                aria-busy={regenBusy}
+              >
+                {regenBusy
+                  ? 'جاري الإنشاء...'
+                  : recoveryRemainingCount && recoveryRemainingCount > 0
+                    ? 'تجديد أكواد الاسترداد (8 أكواد)'
+                    : 'إنشاء 8 أكواد استرداد'}
+              </button>
+            </div>
+
+            {recoveryFeedback && (
+              <div
+                className={`status-note ${recoveryFeedback.isError ? 'is-error' : ''}`}
+                role="status"
+              >
+                {recoveryFeedback.text}
+              </div>
+            )}
+
+            {generatedCodes && generatedCodes.length > 0 && (
+              <div className="flex flex-col gap-2 pt-1">
+                <div
+                  dir="ltr"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] font-mono text-sm text-center nums"
+                  data-testid="regenerated-recovery-codes-list"
+                >
+                  {generatedCodes.map((code) => (
+                    <span key={code}>{code}</span>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(generatedCodes.join('\n'))
+                        .then(() =>
+                          setRecoveryFeedback({
+                            text: 'تم نسخ أكواد الاسترداد للحافظة.',
+                            isError: false,
+                          }),
+                        )
+                        .catch(() => {});
+                    }}
+                  >
+                    نسخ الأكواد
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const blob = new Blob(
+                        [
+                          `Mohasba Tracker Recovery Codes (@${currentUser?.username ?? ''})\n\n` +
+                            generatedCodes.join('\n') +
+                            '\n',
+                        ],
+                        { type: 'text/plain;charset=utf-8' },
+                      );
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `mohasba-recovery-codes-${currentUser?.username ?? 'account'}.txt`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }}
+                  >
+                    تنزيل ملف نصي (.txt)
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+        </div>
+      </section>
+
+      {/* Group 6: Self-Service Account Deletion & Legal Links (M-08 Q2, Q3) */}
+      <section
+        className="settings-group"
+        aria-labelledby="account-delete-group"
+        data-testid="settings-delete-account-section"
+      >
+        <div className="settings-group-header">
+          <div className="settings-group-heading">
+            <h3 id="account-delete-group" className="settings-group-title">
+              حذف الحساب نهائياً
+            </h3>
+            <p className="settings-group-desc">
+              حذف حسابك يزيل جميع فتراتك وأعمالك وسجلاتك اليومية نهائياً ولا
+              يمكن التراجع عنه.
+            </p>
+          </div>
+        </div>
+
+        <div className="settings-group-body">
+          <div className="settings-row is-vertical is-danger">
+            {currentUser?.is_owner ? (
+              <span className="panel-meta">
+                حساب مدير السيرفر محمي من الحذف الذاتي للحفاظ على إدارة الخادم.
+              </span>
+            ) : !deleteOpen ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="settings-row-desc">
+                  ننصح بتنزيل نسخة احتياطية JSON قبل حذف الحساب.
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void handleEmergencyExport();
+                    }}
+                  >
+                    <IconDownload size="sm" />
+                    <span>تنزيل نسخة احتياطية JSON أولاً</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    data-testid="delete-account-open-btn"
+                    disabled={!isOnline}
+                    onClick={() => {
+                      setDeleteOpen(true);
+                      setDeleteFeedback(null);
+                    }}
+                  >
+                    حذف حسابي نهائياً
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                className="flex flex-col gap-3"
+                data-testid="delete-account-form"
+                onSubmit={(e) => {
+                  void handleDeleteOwnAccount(e);
+                }}
+              >
+                <p className="m-0 text-sm font-semibold">
+                  تأكيد الحذف النهائي لحساب{' '}
+                  <bdi dir="ltr">@{currentUser?.username}</bdi>
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void handleEmergencyExport();
+                    }}
+                  >
+                    <IconDownload size="sm" />
+                    <span>تنزيل نسخة احتياطية JSON أولاً</span>
+                  </button>
+                </div>
+                {hasPassword && !(googleLinked && googleReauthActive) ? (
+                  <label className="field-label max-w-sm">
+                    <span>أدخل كلمة المرور الحالية للتأكيد</span>
+                    <input
+                      type="password"
+                      className="field-input"
+                      autoComplete="current-password"
+                      data-testid="delete-account-password-input"
+                      disabled={deleteBusy}
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                    />
+                  </label>
+                ) : (
+                  <label className="field-label max-w-sm">
+                    <span>
+                      اكتب اسم المستخدم{' '}
+                      <bdi dir="ltr">({currentUser?.username})</bdi> للتأكيد
+                    </span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      className="field-input nums"
+                      data-testid="delete-account-username-input"
+                      disabled={deleteBusy}
+                      value={deleteConfirmUsername}
+                      onChange={(e) => setDeleteConfirmUsername(e.target.value)}
+                    />
+                  </label>
+                )}
+
+                {deleteFeedback && (
+                  <div className="status-note is-error" role="alert">
+                    {deleteFeedback.text}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    className="btn btn-danger"
+                    data-testid="delete-account-confirm-btn"
+                    disabled={!isOnline || deleteBusy}
+                  >
+                    {deleteBusy ? 'جاري الحذف النهائي...' : 'تأكيد حذف حسابي نهائياً'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={deleteBusy}
+                    onClick={() => {
+                      setDeleteOpen(false);
+                      setDeletePassword('');
+                      setDeleteConfirmUsername('');
+                      setDeleteFeedback(null);
+                    }}
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-title">الخصوصية وشروط الاستخدام</span>
+              <span className="settings-row-desc">
+                اطّلع على سياسة حفظ البيانات وشروط استخدام جدول المحاسبة.
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <Link href="/privacy" className="btn">
+                سياسة الخصوصية
+              </Link>
+              <Link href="/terms" className="btn">
+                شروط الاستخدام
+              </Link>
+            </div>
           </div>
         </div>
       </section>

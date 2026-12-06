@@ -411,6 +411,84 @@ export function matchesShortcutEvent(
   );
 }
 
+export interface MatrixGridShortcutItem {
+  id: string;
+  labelAr: string;
+  descriptionAr: string;
+  keycaps: readonly string[];
+}
+
+export const MATRIX_GRID_SHORTCUTS: readonly MatrixGridShortcutItem[] = [
+  {
+    id: 'grid_arrows',
+    labelAr: 'التنقل بين خلايا الجدول',
+    descriptionAr: 'التحرك خلية بخلية داخل الجدول الأسبوعي',
+    keycaps: ['↑', '↓', '←', '→'],
+  },
+  {
+    id: 'grid_shift_select',
+    labelAr: 'تحديد نطاق خلايا متعدد',
+    descriptionAr: 'توسيع التحديد لأكثر من يوم أو عمل للتعديل الجماعي',
+    keycaps: ['Shift', '↑ / ↓ / ← / →'],
+  },
+  {
+    id: 'grid_states',
+    labelAr: 'تسجيل الحالة مباشرة',
+    descriptionAr: '1: تم — 2: فات — 3: قضاء — 4: 50% — X: معذور — 0 / Delete: مسح',
+    keycaps: ['1', '2', '3', '4', 'X', '0'],
+  },
+  {
+    id: 'grid_quick_toggle',
+    labelAr: 'تبديل سريع وفتح المحرر',
+    descriptionAr: 'Space للتبديل السريع بين الحالات، وEnter أو F2 لفتح محرر الخانة',
+    keycaps: ['Space', 'Enter'],
+  },
+  {
+    id: 'grid_copy_paste',
+    labelAr: 'نسخ ولصق الخلايا',
+    descriptionAr: 'نسخ حالة خلية أو نطاق ولصقها في أيام أخرى',
+    keycaps: ['Ctrl', 'C / V'],
+  },
+  {
+    id: 'grid_reorder_row',
+    labelAr: 'تحريك صف للأعلى / الأسفل',
+    descriptionAr: 'تغيير ترتيب العمل داخل فترته في الجدول',
+    keycaps: ['Alt', '↑ / ↓'],
+  },
+  {
+    id: 'grid_escape',
+    labelAr: 'إلغاء التحديد وإغلاق القوائم',
+    descriptionAr: 'إلغاء التحديد أو النسخ دون مسح أي خلية مسجّلة',
+    keycaps: ['Esc'],
+  },
+] as const;
+
+export function isReservedGridShortcut(
+  binding: KeyboardShortcutBinding,
+): boolean {
+  const ctrl = Boolean(binding.ctrl);
+  const alt = Boolean(binding.alt);
+  const shift = Boolean(binding.shift);
+  const code = binding.code;
+
+  if (ctrl && !alt && !shift) {
+    if (
+      code === 'KeyC' ||
+      code === 'KeyV' ||
+      code === 'KeyX' ||
+      code === 'KeyA'
+    ) {
+      return true;
+    }
+  }
+  if (alt && !ctrl && !shift) {
+    if (code === 'ArrowUp' || code === 'ArrowDown') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Finds another action that already uses the same physical chord, if any.
  */
@@ -418,7 +496,13 @@ export function findShortcutConflict(
   targetActionId: KnownShortcutActionId,
   candidateBinding: KeyboardShortcutBinding,
   effectiveMap: Record<KnownShortcutActionId, KeyboardShortcutBinding>,
-): { conflictingActionId: KnownShortcutActionId; conflictingLabelAr: string } | null {
+): { conflictingActionId: KnownShortcutActionId | 'matrix_grid'; conflictingLabelAr: string } | null {
+  if (isReservedGridShortcut(candidateBinding)) {
+    return {
+      conflictingActionId: 'matrix_grid',
+      conflictingLabelAr: 'اختصارات الجدول الثابتة (النسخ/اللصق/الترتيب)',
+    };
+  }
   const candidateChord = normalizeShortcutChord(candidateBinding);
   for (const def of SHORTCUT_DEFINITIONS) {
     if (def.id === targetActionId) continue;

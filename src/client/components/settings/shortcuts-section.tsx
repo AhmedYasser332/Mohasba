@@ -221,6 +221,15 @@ export function ShortcutsSection() {
         effectiveMap,
       );
       if (conflict) {
+        if (conflict.conflictingActionId === 'matrix_grid') {
+          setFeedback({
+            text: `هذا الاختصار محجوز لـ ${conflict.conflictingLabelAr} ولا يمكن تخصيصه.`,
+            isError: true,
+          });
+          setConflictPrompt(null);
+          setRecordingId(null);
+          return;
+        }
         setConflictPrompt({
           targetActionId: recordingId,
           candidateBinding: parsed.data,
@@ -289,6 +298,13 @@ export function ShortcutsSection() {
     const defBinding = DEFAULT_KEYBOARD_SHORTCUTS[id];
     const conflict = findShortcutConflict(id, defBinding, effectiveMap);
     if (conflict) {
+      if (conflict.conflictingActionId === 'matrix_grid') {
+        setFeedback({
+          text: `هذا الاختصار محجوز لـ ${conflict.conflictingLabelAr}.`,
+          isError: true,
+        });
+        return;
+      }
       setConflictPrompt({
         targetActionId: id,
         candidateBinding: defBinding,

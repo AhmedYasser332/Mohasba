@@ -222,7 +222,7 @@ const NAV_SECTIONS: readonly NavSectionDefinition[] = [
     paneTitle: 'التفضيلات والعرض العام',
     subtitle: 'تخصيص الشاشة الافتراضية وسلوك الإدخال وتظليل الجدول الأسبوعي على هذا الجهاز.',
     tooltipDesc: 'الشاشة الرئيسية، وضع الجدول، سلوك مفتاح Enter، شريط الاستدراك، والمؤثرات وتظليل الصف والعمود.',
-    keywords: 'عام التفضيلات العرض الشاشة الافتراضية جدول enter استدراك مؤثرات احتفال تظليل crosshair الماوس حجم الخط الخط تكبير تصغير سكرين شوت',
+    keywords: 'عام التفضيلات العرض الشاشة الافتراضية جدول enter استدراك مؤثرات احتفال تظليل crosshair الماوس حجم الخط الخط تكبير تصغير سكرين شوت هجري تاريخ تثبيت pwa دعم مشكلة',
     icon: <IconSettings size="sm" />,
   },
   {
@@ -461,6 +461,10 @@ export function SettingsView({
     [activeSection, visibleNavSections],
   );
 
+  const notificationsConfigured = Boolean(
+    ntfyConfigured || settings?.web_push_enabled,
+  );
+
   const renderNavMeta = (key: SettingsSectionKey): React.ReactNode => {
     switch (key) {
       case 'periods':
@@ -482,8 +486,8 @@ export function SettingsView({
       case 'ntfy':
         return (
           <span
-            className={`settings-status-dot ${ntfyConfigured ? 'is-on' : 'is-off'}`}
-            aria-label={ntfyConfigured ? 'مُعدّ' : 'غير مُهيّأ'}
+            className={`settings-status-dot ${notificationsConfigured ? 'is-on' : 'is-off'}`}
+            aria-label={notificationsConfigured ? 'مُفعّل' : 'غير مُهيّأ'}
           />
         );
       case 'shortcuts':
@@ -538,8 +542,8 @@ export function SettingsView({
         );
       case 'ntfy':
         return (
-          <span className={`rate-pill ${ntfyConfigured ? 'good' : 'warn'}`}>
-            {ntfyConfigured ? 'مُعدّ' : 'غير مُهيّأ'}
+          <span className={`rate-pill ${notificationsConfigured ? 'good' : 'warn'}`}>
+            {notificationsConfigured ? 'مُفعّل' : 'غير مُهيّأ'}
           </span>
         );
       case 'shortcuts':
@@ -588,7 +592,11 @@ export function SettingsView({
       case 'periods':
         return <PeriodsSection />;
       case 'actions':
-        return <ActionsSection />;
+        return (
+          <ActionsSection
+            onNavigateToPeriods={() => setActiveSection('periods')}
+          />
+        );
       case 'rollover':
         return <RolloverLocationSection />;
       case 'ntfy':
@@ -684,7 +692,23 @@ export function SettingsView({
               aria-label="بحث في الإعدادات"
               placeholder="بحث في الإعدادات..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                const nextQuery = e.target.value;
+                setSearchQuery(nextQuery);
+                const q = nextQuery.trim().toLowerCase();
+                if (q) {
+                  const matches = visibleNavSections.filter(
+                    (sec) =>
+                      sec.navLabel.toLowerCase().includes(q) ||
+                      sec.paneTitle.toLowerCase().includes(q) ||
+                      sec.subtitle.toLowerCase().includes(q) ||
+                      sec.keywords.toLowerCase().includes(q),
+                  );
+                  if (matches.length === 1 && matches[0]!.key !== activeSection) {
+                    setActiveSection(matches[0]!.key);
+                  }
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape' && searchQuery) {
                   e.stopPropagation();

@@ -6,6 +6,7 @@ export * from './changelog';
 export * from './uuid-scope';
 export * from './shortcuts';
 export * from './daily-wrapup';
+export * from './hijri';
 export * from './prayer-engine';
 export * from './reminders';
 export * from './targets';

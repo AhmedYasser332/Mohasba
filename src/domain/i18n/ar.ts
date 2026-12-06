@@ -55,6 +55,7 @@ export const AR_STRINGS = {
     saveChanges: 'حفظ',
     cancel: 'إلغاء',
     weekdaysAr: ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'],
+    weekdaysShortAr: ['أحد', 'إثن', 'ثلا', 'أرب', 'خمي', 'جمع', 'سبت'],
     weekdaysShortEn: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
   },
   qadaa: {

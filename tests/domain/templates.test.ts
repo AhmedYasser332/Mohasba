@@ -22,7 +22,7 @@ describe('3-Level Islamic Accountability Templates (domain)', () => {
     ]);
     const allTemplateIds = new Set<string>();
 
-    expect(TEMPLATE_CATALOG).toHaveLength(3);
+    expect(TEMPLATE_CATALOG).toHaveLength(4);
 
     for (const meta of TEMPLATE_CATALOG) {
       const bundle = buildTemplateBundle(meta.id, '2026-11-01');

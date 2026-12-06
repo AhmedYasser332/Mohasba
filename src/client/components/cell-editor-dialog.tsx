@@ -92,6 +92,12 @@ function CellEditorContent({
 
   const [choice, setChoice] = useState<EditorChoice>(initialState.choice);
   const [percentVal, setPercentVal] = useState<number>(initialState.percentVal);
+  const [percentInputText, setPercentInputText] = useState<string>(() => {
+    if (initialState.choice === 'PERCENT') return String(initialState.percentVal);
+    if (initialState.choice === 'DONE') return '100';
+    if (initialState.choice === 'MISSED') return '0';
+    return '';
+  });
   const [dismissQadaa, setDismissQadaa] = useState<boolean>(
     initialState.dismissQadaa,
   );
@@ -120,7 +126,7 @@ function CellEditorContent({
   );
 
   const selectChoiceWithTab = (next: EditorChoice) => {
-    handleSelectChoice(next);
+    handleSelectChip(next);
     if (next !== 'PERCENT') {
       setActiveStateTabChoice(next);
     }
@@ -295,19 +301,34 @@ function CellEditorContent({
     }
   };
 
-  const handleQuickCommitChip = (
+  const handleSelectChip = (
     nextChoice: EditorChoice,
     nextPercentVal?: number,
   ) => {
     if (saving) return;
-    setChoice(nextChoice);
+    handleSelectChoice(nextChoice);
     if (nextPercentVal !== undefined) {
       setPercentVal(nextPercentVal);
+      setPercentInputText(String(nextPercentVal));
+    } else if (nextChoice === 'DONE') {
+      setPercentInputText('100');
+    } else if (nextChoice === 'MISSED') {
+      setPercentInputText('0');
+    } else if (nextChoice !== 'PERCENT') {
+      setPercentInputText('');
     }
     setConfirmDiscardOpen(false);
     if (nextChoice !== 'DISABLED') {
       setConfirmDisableOpen(false);
     }
+  };
+
+  const handleQuickCommitChip = (
+    nextChoice: EditorChoice,
+    nextPercentVal?: number,
+  ) => {
+    if (saving) return;
+    handleSelectChip(nextChoice, nextPercentVal);
     void commitSave({ choice: nextChoice, percentVal: nextPercentVal });
   };
 
@@ -368,11 +389,10 @@ function CellEditorContent({
       const focusedVal = pctChipValues[idx];
       if (focusedVal !== undefined) {
         if (focusedVal >= 100) {
-          handleSelectChoice('DONE');
+          handleSelectChip('DONE');
           void commitSave({ choice: 'DONE' });
         } else {
-          setPercentVal(focusedVal);
-          handleSelectChoice('PERCENT');
+          handleSelectChip('PERCENT', focusedVal);
           void commitSave({ choice: 'PERCENT', percentVal: focusedVal });
         }
       } else {
@@ -399,10 +419,9 @@ function CellEditorContent({
       const val = pctChipValues[nextIdx];
       if (val !== undefined) {
         if (val >= 100) {
-          handleSelectChoice('DONE');
+          handleSelectChip('DONE');
         } else {
-          setPercentVal(val);
-          handleSelectChoice('PERCENT');
+          handleSelectChip('PERCENT', val);
         }
         pctButtonsRef.current[nextIdx]?.focus();
       }
@@ -456,7 +475,8 @@ function CellEditorContent({
             className={`btn ${choice === 'DONE' ? 'btn-live' : ''}`}
             aria-pressed={choice === 'DONE'}
             disabled={saving}
-            onClick={() => handleQuickCommitChip('DONE')}
+            onClick={() => handleSelectChip('DONE')}
+            onDoubleClick={() => handleQuickCommitChip('DONE')}
             onKeyDown={(e) => handleStateButtonKeyDown(e, 0)}
           >
             <IconCheck size="sm" />
@@ -470,7 +490,8 @@ function CellEditorContent({
             className={`btn ${choice === 'MISSED' ? 'btn-danger' : ''}`}
             aria-pressed={choice === 'MISSED'}
             disabled={saving}
-            onClick={() => handleQuickCommitChip('MISSED')}
+            onClick={() => handleSelectChip('MISSED')}
+            onDoubleClick={() => handleQuickCommitChip('MISSED')}
             onKeyDown={(e) => handleStateButtonKeyDown(e, 1)}
           >
             <IconCross size="sm" />
@@ -485,7 +506,8 @@ function CellEditorContent({
               className={`btn ${choice === 'QADAA_DONE' ? 'btn-live' : ''}`}
               aria-pressed={choice === 'QADAA_DONE'}
               disabled={saving}
-              onClick={() => handleQuickCommitChip('QADAA_DONE')}
+              onClick={() => handleSelectChip('QADAA_DONE')}
+              onDoubleClick={() => handleQuickCommitChip('QADAA_DONE')}
               onKeyDown={(e) => handleStateButtonKeyDown(e, 2)}
             >
               <IconQadaa size="sm" />
@@ -503,7 +525,8 @@ function CellEditorContent({
             className={`btn ${choice === 'DISABLED' ? 'btn-primary' : ''}`}
             aria-pressed={choice === 'DISABLED'}
             disabled={saving}
-            onClick={() => handleQuickCommitChip('DISABLED')}
+            onClick={() => handleSelectChip('DISABLED')}
+            onDoubleClick={() => handleQuickCommitChip('DISABLED')}
             onKeyDown={(e) =>
               handleStateButtonKeyDown(
                 e,
@@ -525,7 +548,8 @@ function CellEditorContent({
             className={`btn ${choice === 'EMPTY' ? 'btn-primary' : ''}`}
             aria-pressed={choice === 'EMPTY'}
             disabled={saving}
-            onClick={() => handleQuickCommitChip('EMPTY')}
+            onClick={() => handleSelectChip('EMPTY')}
+            onDoubleClick={() => handleQuickCommitChip('EMPTY')}
             onKeyDown={(e) =>
               handleStateButtonKeyDown(
                 e,
@@ -538,6 +562,13 @@ function CellEditorContent({
             </span>
           </button>
         </div>
+
+        <p className="panel-meta m-0 text-xs">
+          «معذور» يستبعد اليوم من الإحصائيات دون فوات، و«مسح» يعيد الخلية فارغة
+          {target.action.is_qadaa_eligible
+            ? '، و«فات» يضيف العمل لقائمة القضاء.'
+            : '.'}
+        </p>
 
         {choice === 'MISSED' && target.action.is_qadaa_eligible && (
           <label
@@ -570,16 +601,53 @@ function CellEditorContent({
         {target.action.supports_percentage && (
           <div className="flex flex-col gap-2 pt-1">
             <div className="flex items-center justify-between gap-2">
-              <span>تحديد نسبة مئوية (خطوات 10%)</span>
-              <strong className="nums">
-                {choice === 'PERCENT'
-                  ? `${percentVal}%`
-                  : choice === 'DONE'
-                    ? '100%'
-                    : choice === 'MISSED'
-                      ? '0%'
-                      : 'غير محدد'}
-              </strong>
+              <span>تحديد نسبة مئوية (خطوات 5% أو قيمة مخصصة)</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  aria-label="إدخال نسبة مئوية مخصصة"
+                  className="field-input nums"
+                  dir="ltr"
+                  style={{ width: 68, textAlign: 'center', paddingBlock: 4 }}
+                  value={percentInputText}
+                  placeholder="%"
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setPercentInputText(raw);
+                    const trimmed = raw.trim();
+                    if (!trimmed) return;
+                    const parsed = Math.max(
+                      0,
+                      Math.min(100, Math.round(Number(trimmed))),
+                    );
+                    if (!Number.isFinite(parsed)) return;
+                    if (parsed >= 100) {
+                      handleSelectChoice('DONE');
+                    } else if (parsed <= 0) {
+                      handleSelectChoice('MISSED');
+                    } else {
+                      handleSelectChoice('PERCENT');
+                      setPercentVal(parsed);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (choice === 'PERCENT') {
+                      setPercentInputText(String(percentVal));
+                    } else if (choice === 'DONE') {
+                      setPercentInputText('100');
+                    } else if (choice === 'MISSED') {
+                      setPercentInputText('0');
+                    } else {
+                      setPercentInputText('');
+                    }
+                  }}
+                  onKeyDown={handleFieldEnter}
+                />
+                <strong className="nums">%</strong>
+              </div>
             </div>
 
             <input
@@ -598,7 +666,7 @@ function CellEditorContent({
               type="range"
               min={0}
               max={100}
-              step={10}
+              step={5}
               aria-label="نسبة الإنجاز"
               value={
                 choice === 'DONE'
@@ -611,6 +679,7 @@ function CellEditorContent({
               }
               onChange={(e) => {
                 const next = Number(e.target.value);
+                setPercentInputText(String(next));
                 if (next >= 100) {
                   handleSelectChoice('DONE');
                 } else if (next <= 0) {
@@ -646,7 +715,8 @@ function CellEditorContent({
                     className={`pct-chip nums ${isSelected ? 'selected-pct' : ''}`}
                     aria-pressed={isSelected}
                     disabled={saving}
-                    onClick={() => handleQuickCommitChip('PERCENT', step)}
+                    onClick={() => handleSelectChip('PERCENT', step)}
+                    onDoubleClick={() => handleQuickCommitChip('PERCENT', step)}
                     onKeyDown={(e) => handlePctChipKeyDown(e, stepIdx)}
                   >
                     {step}%
@@ -664,7 +734,8 @@ function CellEditorContent({
                 className={`pct-chip nums ${choice === 'DONE' ? 'selected-done' : ''}`}
                 aria-pressed={choice === 'DONE'}
                 disabled={saving}
-                onClick={() => handleQuickCommitChip('DONE')}
+                onClick={() => handleSelectChip('DONE')}
+                onDoubleClick={() => handleQuickCommitChip('DONE')}
                 onKeyDown={(e) =>
                   handlePctChipKeyDown(e, PERCENT_STEPS.length)
                 }

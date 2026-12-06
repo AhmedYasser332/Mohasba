@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  computeHistorySafeArchiveDate,
   type Period,
   type PeriodSide,
 } from '@/domain';
@@ -263,8 +264,12 @@ export function PeriodsSection() {
         : `تمت أرشفة الفترة: ${period.title}`,
       isError: false,
     });
+    const archiveDate = computeHistorySafeArchiveDate(
+      period.active_from,
+      todayIslamicDate ?? fallbackDate,
+    );
     void updatePeriod(period.id, {
-      archived_at: isArchived ? null : (todayIslamicDate ?? fallbackDate),
+      archived_at: isArchived ? null : archiveDate,
     }).then((res) => {
       if (!res.ok) {
         setFeedback({

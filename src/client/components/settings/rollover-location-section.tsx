@@ -102,6 +102,7 @@ export function RolloverLocationSection() {
     Partial<Record<keyof PrayerOffsets, string>>
   >({});
   const [busy, setBusy] = useState(false);
+  const [gpsBusy, setGpsBusy] = useState(false);
   const [feedback, setFeedback] = useState<{
     text: string;
     isError: boolean;
@@ -195,6 +196,82 @@ export function RolloverLocationSection() {
       longitude: String(preset.longitude),
       calcMethod: preset.calc_method,
     }));
+  };
+
+  const handleDetectGpsAndTimezone = () => {
+    if (gpsBusy) return;
+    let detectedTz: string | null = null;
+    try {
+      detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+    } catch {
+      detectedTz = null;
+    }
+    if (detectedTz) {
+      setDraft((prev) => ({ ...prev, ianaTimezone: detectedTz! }));
+    }
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.geolocation ||
+      typeof navigator.geolocation.getCurrentPosition !== 'function'
+    ) {
+      setFeedback({
+        text: detectedTz
+          ? `تم ضبط المنطقة الزمنية (${detectedTz})، ولكن المتصفح لا يدعم تحديد الموقع GPS.`
+          : 'المتصفح لا يدعم تحديد الموقع الجغرافي (GPS).',
+        isError: !detectedTz,
+      });
+      return;
+    }
+    setGpsBusy(true);
+    setFeedback(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(4));
+        const lon = Number(pos.coords.longitude.toFixed(4));
+        setDraft((prev) => ({
+          ...prev,
+          latitude: String(lat),
+          longitude: String(lon),
+          ...(detectedTz ? { ianaTimezone: detectedTz } : {}),
+        }));
+        setGpsBusy(false);
+        setFeedback({
+          text: 'تم التقاط إحداثيات موقعك والمنطقة الزمنية — اضغط «حفظ» لاعتماد التغيير.',
+          isError: false,
+        });
+      },
+      () => {
+        setGpsBusy(false);
+        setFeedback({
+          text: detectedTz
+            ? `تم ضبط المنطقة الزمنية (${detectedTz})، وتعذر الوصول للموقع الجغرافي (تأكد من إذن الموقع).`
+            : 'تعذر الوصول للموقع الجغرافي — تأكد من السماح للمتصفح بإذن الموقع.',
+          isError: true,
+        });
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
+    );
+  };
+
+  const hasNonZeroOffset = OFFSET_FIELDS.some((f) => offsets[f.key] !== 0);
+
+  const handleResetOffsets = () => {
+    setDraftOffsetText({});
+    setDraft((prev) => ({
+      ...prev,
+      offsets: {
+        fajr: 0,
+        sunrise: 0,
+        dhuhr: 0,
+        asr: 0,
+        maghrib: 0,
+        isha: 0,
+      },
+    }));
+    setFeedback({
+      text: 'تم تصفير جميع إزاحات الدقائق — اضغط «حفظ» لاعتماد التغيير.',
+      isError: false,
+    });
   };
 
   const updateSingleOffset = (key: keyof PrayerOffsets, nextValue: number) => {
@@ -373,6 +450,17 @@ export function RolloverLocationSection() {
               حساب محلي لمواقيت الصلاة دون اتصال بالإنترنت حسب إحداثيات مدينتك وطريقة الحساب المعتمدة.
             </p>
           </div>
+          <div className="settings-group-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="settings-use-gps-btn"
+              disabled={gpsBusy || busy}
+              onClick={handleDetectGpsAndTimezone}
+            >
+              {gpsBusy ? 'جاري تحديد الموقع...' : 'استخدام موقعي (GPS) والمنطقة الزمنية'}
+            </button>
+          </div>
         </div>
 
         <div className="settings-group-body is-padded">
@@ -516,6 +604,17 @@ export function RolloverLocationSection() {
             <p className="settings-group-desc">
               قارن وقت الأذان المحسوب لليوم بتقويم بلدك وقدّم أو أخّر كل صلاة بالدقائق عند الحاجة.
             </p>
+          </div>
+          <div className="settings-group-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="settings-reset-offsets-btn"
+              disabled={busy || !hasNonZeroOffset}
+              onClick={handleResetOffsets}
+            >
+              تصفير الإزاحات
+            </button>
           </div>
         </div>
 

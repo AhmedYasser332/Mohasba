@@ -65,6 +65,10 @@ export function normalizeAppSettingsRow(
       row.show_normal_day_badge === undefined || row.show_normal_day_badge === null
         ? true
         : Boolean(row.show_normal_day_badge),
+    show_hijri_date:
+      row.show_hijri_date === undefined || row.show_hijri_date === null
+        ? true
+        : Boolean(row.show_hijri_date),
     exclude_multi_bound_from_bulk_done: Boolean(
       row.exclude_multi_bound_from_bulk_done,
     ),

@@ -200,8 +200,18 @@ export function detectNewlyCompletedMilestone(params: {
     }
   }
 
-  // Tier 2: Period Complete
+  // Tier 2: Period Complete (suppress fanfare for trivial 1-item periods, NEW-11)
   for (const pair of touchedPeriodDatePairs.values()) {
+    const enabledInPeriod = getActiveEnabledActionsForPeriodOnDate(
+      pair.periodId,
+      pair.logDate,
+      actions,
+      periodsById,
+      nextLogsByKey,
+    );
+    if (enabledInPeriod.length < 2) {
+      continue;
+    }
     const wasPeriodDone = isPeriodCompletedForDate({
       periodId: pair.periodId,
       logDate: pair.logDate,

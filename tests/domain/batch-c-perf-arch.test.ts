@@ -51,6 +51,7 @@ function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     web_push_enabled: true,
     app_badge_mode: 'off',
     last_seen_changelog_version: null,
+    show_hijri_date: true,
     updated_at: '2026-11-28T00:00:00.000Z',
     ...overrides,
   };

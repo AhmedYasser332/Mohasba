@@ -17,6 +17,7 @@ export interface RuntimeConfig {
   opsAlertNtfyUrl?: string | null;
   allowOwnerResetTokens?: boolean | null;
   pushExtraAllowedHosts?: string[];
+  supportUrl?: string | null;
   nodeEnv: string;
   isProduction: boolean;
 }
@@ -121,6 +122,9 @@ export function loadRuntimeConfig(
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean);
 
+  const rawSupportUrl = trimToNull(env.SUPPORT_URL);
+  const supportUrl = isValidVapidSubject(rawSupportUrl) ? rawSupportUrl : null;
+
   return {
     supabaseUrl,
     supabaseServiceRoleKey,
@@ -138,6 +142,7 @@ export function loadRuntimeConfig(
     opsAlertNtfyUrl: trimToNull(env.OPS_ALERT_NTFY_URL),
     allowOwnerResetTokens,
     pushExtraAllowedHosts,
+    supportUrl,
     nodeEnv,
     isProduction: nodeEnv === 'production',
   };

@@ -44,8 +44,15 @@ const WEEK_PARTICLES: readonly ParticleSpec[] = [
   { id: 20, dx: 32, dy: 52, rot: 18, delay: 125, tone: 'teal', shape: 'sliver' },
 ];
 
-export function CelebrationLayer() {
-  const [active, setActive] = useState<CelebrationPayload | null>(null);
+export function CelebrationLayer({ activeView }: { activeView?: string } = {}) {
+  const [activeState, setActiveState] = useState<{
+    payload: CelebrationPayload;
+    view: string | undefined;
+  } | null>(null);
+  const activeViewRef = React.useRef(activeView);
+  useEffect(() => {
+    activeViewRef.current = activeView;
+  }, [activeView]);
 
   useEffect(() => {
     let dismissTimer: ReturnType<typeof setTimeout> | null = null;
@@ -56,11 +63,11 @@ export function CelebrationLayer() {
       if (dismissTimer) {
         clearTimeout(dismissTimer);
       }
-      setActive(detail);
+      setActiveState({ payload: detail, view: activeViewRef.current });
       const durationMs =
         detail.tier === 'week' ? 3800 : detail.tier === 'day' ? 3100 : 2500;
       dismissTimer = setTimeout(() => {
-        setActive((prev) => (prev?.id === detail.id ? null : prev));
+        setActiveState((prev) => (prev?.payload.id === detail.id ? null : prev));
       }, durationMs);
     };
 
@@ -71,6 +78,8 @@ export function CelebrationLayer() {
     };
   }, []);
 
+  const active =
+    activeState && activeState.view === activeView ? activeState.payload : null;
   if (!active) return null;
 
   const particles =

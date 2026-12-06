@@ -186,15 +186,27 @@ export function formatArabicDateFull(isoDate: string): string {
   return `${weekdayName} ${day} ${monthName}`;
 }
 
-export function formatArabicDateRange(startIso: string, endIso: string): string {
+export function formatArabicDateRange(
+  startIso: string,
+  endIso: string,
+  referenceYear?: number,
+): string {
   const s = parseIsoDateParts(startIso);
   const e = parseIsoDateParts(endIso);
   const sMonth = ARABIC_MONTHS[s.month - 1] ?? String(s.month);
   const eMonth = ARABIC_MONTHS[e.month - 1] ?? String(e.month);
-  if (s.month === e.month) {
-    return `${s.day} إلى ${e.day} ${eMonth}`;
+  const showYear =
+    s.year !== e.year ||
+    (referenceYear !== undefined &&
+      (s.year !== referenceYear || e.year !== referenceYear));
+  if (s.year !== e.year) {
+    return `${s.day} ${sMonth} ${s.year} إلى ${e.day} ${eMonth} ${e.year}`;
   }
-  return `${s.day} ${sMonth} إلى ${e.day} ${eMonth}`;
+  const yearSuffix = showYear ? ` ${e.year}` : '';
+  if (s.month === e.month) {
+    return `${s.day} إلى ${e.day} ${eMonth}${yearSuffix}`;
+  }
+  return `${s.day} ${sMonth} إلى ${e.day} ${eMonth}${yearSuffix}`;
 }
 
 /** Live countdown clock text: `H:MM` or `H:MM:SS` (floored, never negative). */

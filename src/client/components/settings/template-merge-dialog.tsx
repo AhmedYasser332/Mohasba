@@ -10,6 +10,7 @@ import {
   type TargetVersion,
   type TemplateLevelId,
 } from '@/domain';
+import { useMohasba } from '../../store/mohasba-provider';
 import type { MergeTemplatePayload } from '../../store/mohasba-provider';
 import {
   ARABIC_NOUN_FORMS,
@@ -49,23 +50,36 @@ export function TemplateMergeDialog({
   onClose,
   onConfirmMerge,
 }: TemplateMergeDialogProps) {
+  const { currentUser } = useMohasba();
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const titleId = useId();
   const descId = useId();
 
-  const [selectedLevel, setSelectedLevel] = useState<TemplateLevelId>('level_2');
+  const [selectedLevel, setSelectedLevel] = useState<TemplateLevelId>('level_1');
   const [excludedPeriodsByLevel, setExcludedPeriodsByLevel] = useState<
     Record<TemplateLevelId, string[]>
-  >({ level_1: [], level_2: [], level_3: [] });
+  >({ level_0: [], level_1: [], level_2: [], level_3: [] });
   const [excludedActionsByLevel, setExcludedActionsByLevel] = useState<
     Record<TemplateLevelId, string[]>
-  >({ level_1: [], level_2: [], level_3: [] });
+  >({ level_0: [], level_1: [], level_2: [], level_3: [] });
   const [expandedPeriodIds, setExpandedPeriodIds] = useState<
     Record<string, boolean>
   >({});
   const [search, setSearch] = useState('');
+  const [prevOpen, setPrevOpen] = useState(open);
 
-  // Precompute baseline diff stats per level for the 3 selector cards
+  // Reset local search/exclusions cleanly on open transition (React-Compiler-safe, UX-P2-04)
+  if (open && !prevOpen) {
+    setPrevOpen(true);
+    setSearch('');
+    setExcludedPeriodsByLevel({ level_0: [], level_1: [], level_2: [], level_3: [] });
+    setExcludedActionsByLevel({ level_0: [], level_1: [], level_2: [], level_3: [] });
+    setExpandedPeriodIds({});
+  } else if (!open && prevOpen) {
+    setPrevOpen(false);
+  }
+
+  // Precompute baseline diff stats per level for selector cards (scoped to currentUser.id!)
   const levelSummaries = useMemo(() => {
     const map = new Map<
       TemplateLevelId,
@@ -79,6 +93,7 @@ export function TemplateMergeDialog({
         existingPeriods,
         existingActions,
         existingTargetVersionIds,
+        userId: currentUser?.id,
       });
       map.set(meta.id, {
         netNewActions: p.newActions.length,
@@ -93,6 +108,7 @@ export function TemplateMergeDialog({
     existingPeriods,
     existingActions,
     existingTargetVersionIds,
+    currentUser?.id,
   ]);
 
   const excludedPeriodSet = useMemo(
@@ -115,6 +131,7 @@ export function TemplateMergeDialog({
             existingTargetVersionIds,
             excludedPeriodIds: excludedPeriodsByLevel[selectedLevel],
             excludedActionIds: excludedActionsByLevel[selectedLevel],
+            userId: currentUser?.id,
           })
         : null,
     [
@@ -126,6 +143,7 @@ export function TemplateMergeDialog({
       existingTargetVersionIds,
       excludedPeriodsByLevel,
       excludedActionsByLevel,
+      currentUser?.id,
     ],
   );
 
@@ -217,7 +235,7 @@ export function TemplateMergeDialog({
           <div className="dialog-head">
             <div>
               <h2 id={titleId} className="dialog-title">
-                ترقية أو إضافة أعمال من القوالب الـ 3
+                ترقية أو إضافة أعمال من القوالب الجاهزة
               </h2>
               <p id={descId} className="panel-meta mt-0.5 mb-0">
                 يُضيف الأعمال الجديدة فقط داخل فتراتك الحالية دون مسح أو تعديل أي سجل سابق.

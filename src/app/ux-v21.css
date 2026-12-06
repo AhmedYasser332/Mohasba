@@ -36,7 +36,7 @@
 
 .bell-popover {
   position: absolute;
-  inset-block-start: calc(100% + 8px);
+  inset-block-start: calc(100% + 14px);
   inset-inline-end: 0;
   width: min(420px, calc(100vw - 24px));
   max-height: min(76dvh, 620px);
@@ -137,9 +137,9 @@
   height: 18px;
   padding-inline: 5px;
   border-radius: 9999px;
-  background: var(--accent-live);
+  background: var(--live-btn-bg);
   color: var(--live-btn-ink);
-  font-size: 0.6875rem;
+  font-size: max(0.6875rem, 10.5px);
   font-weight: 700;
 }
 
@@ -457,6 +457,8 @@
     inset: 0;
     z-index: 58;
     background: rgba(17, 22, 26, 0.45);
+    touch-action: none;
+    overscroll-behavior: contain;
   }
 
   [data-theme="dark"] .bell-backdrop {
@@ -485,28 +487,6 @@
     border-block-end: none;
     padding-block-end: env(safe-area-inset-bottom, 0px);
     z-index: 60;
-  }
-}
-
-@media (pointer: coarse), (max-width: 768px) {
-  .bell-trigger-btn,
-  .bell-close-btn,
-  .bell-tab-btn,
-  .bell-mark-all-btn,
-  .bell-action-btn,
-  .bell-read-btn,
-  .changelog-details-toggle,
-  .changelog-cta-btn,
-  .announcement-dismiss-btn,
-  .announcement-cta-btn,
-  .whats-new-foot .btn,
-  .epoch-dialog-actions .btn {
-    min-height: 44px;
-  }
-
-  .bell-trigger-btn,
-  .bell-close-btn {
-    min-width: 44px;
   }
 }
 
@@ -691,4 +671,27 @@
 .auth-gate-wrap .passcode-toggle-btn {
   min-width: 44px;
   min-height: 44px;
+}
+
+/* Placed at file end so base rules like .announcement-cta-btn never override >=44px touch targets (UI-13) */
+@media (pointer: coarse), (max-width: 768px) {
+  .bell-trigger-btn,
+  .bell-close-btn,
+  .bell-tab-btn,
+  .bell-mark-all-btn,
+  .bell-action-btn,
+  .bell-read-btn,
+  .changelog-details-toggle,
+  .changelog-cta-btn,
+  .announcement-dismiss-btn,
+  .announcement-cta-btn,
+  .whats-new-foot .btn,
+  .epoch-dialog-actions .btn {
+    min-height: 44px;
+  }
+
+  .bell-trigger-btn,
+  .bell-close-btn {
+    min-width: 44px;
+  }
 }

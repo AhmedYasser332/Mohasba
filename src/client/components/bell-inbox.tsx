@@ -20,7 +20,6 @@ import {
 } from '@/domain';
 import { useMohasba } from '../store/mohasba-provider';
 import {
-  IconArrowLeft,
   IconBell,
   IconCheck,
   IconCheckAll,
@@ -53,12 +52,12 @@ function formatBellTimestamp(iso: string): string {
       date.getMonth() === now.getMonth() &&
       date.getDate() === now.getDate();
     if (isSameDay) {
-      return date.toLocaleTimeString('ar-EG', {
+      return date.toLocaleTimeString('ar-EG-u-nu-latn', {
         hour: 'numeric',
         minute: '2-digit',
       });
     }
-    return date.toLocaleDateString('ar-EG', {
+    return date.toLocaleDateString('ar-EG-u-nu-latn', {
       month: 'short',
       day: 'numeric',
     });
@@ -87,11 +86,14 @@ function getMobileQueryServerSnapshot(): boolean {
   return false;
 }
 
-function renderBidiText(text: string): React.ReactNode {
-  const parts = text.split(/(@[a-zA-Z0-9_-]+)/g);
+const BIDI_TOKEN_RE =
+  /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|@[a-zA-Z0-9_-]+|v\d+\.\d+(?:\.\d+)?|\d{4}-\d{2}-\d{2}|[+-]\d+(?:\.\d+)?%?|\d+%\s*[–—-]\s*\d+%|Web Push)/g;
+
+export function renderBidiText(text: string): React.ReactNode {
+  const parts = text.split(BIDI_TOKEN_RE);
   if (parts.length === 1) return text;
   return parts.map((part, idx) =>
-    /^@[a-zA-Z0-9_-]+$/.test(part) ? (
+    idx % 2 === 1 ? (
       <bdi key={idx} dir="ltr">
         {part}
       </bdi>
@@ -125,6 +127,7 @@ export function BellInbox({
 }: BellInboxProps) {
   const {
     appVersion,
+    isOnline,
     settings,
     bellNotifications,
     bellAnnouncements,
@@ -154,11 +157,11 @@ export function BellInbox({
   const changelogUnread = hasUnreadChangelog(lastSeenVersion);
   const hasAnyUnread = bellUnreadCount > 0 || changelogUnread;
 
-  // Refresh notifications when opened & mark changelog seen if opening 'whats_new'
+  // Refresh notifications when opened & online (UX-P2-06)
   useEffect(() => {
-    if (!open) return;
+    if (!open || !isOnline) return;
     void refreshBell();
-  }, [open, refreshBell]);
+  }, [isOnline, open, refreshBell]);
 
   useEffect(() => {
     if (!open || activeTab !== 'whats_new') return;
@@ -175,10 +178,34 @@ export function BellInbox({
     }
   }, [changelogUnread, currentVersion, lastSeenVersion]);
 
-  // Close on outside pointerdown or Escape key
+  // Move focus into mobile bottom sheet & lock viewport vertical scroll (works under html { overflow-x: clip }, UI-P2-02)
+  useEffect(() => {
+    if (!open || !isMobile) return;
+    const prevHtmlOverflowY = document.documentElement.style.overflowY;
+    const prevBodyOverflowY = document.body.style.overflowY;
+    document.documentElement.style.overflowY = 'hidden';
+    document.body.style.overflowY = 'hidden';
+    const raf = window.requestAnimationFrame(() => {
+      const panel = popoverRef.current;
+      if (!panel) return;
+      const firstFocusable = panel.querySelector<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      (firstFocusable ?? panel).focus({ preventScroll: true });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.documentElement.style.overflowY = prevHtmlOverflowY;
+      document.body.style.overflowY = prevBodyOverflowY;
+    };
+  }, [isMobile, open]);
+
+  // Close on outside pointerdown (desktop) or Escape key + focus trap when mobile modal bottom sheet is open
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
+      // On mobile, .bell-backdrop handles click dismissal cleanly without touch click-through
+      if (isMobile) return;
       const target = e.target as Node | null;
       if (!target) return;
       if (wrapRef.current?.contains(target)) return;
@@ -189,7 +216,33 @@ export function BellInbox({
       if (e.key === 'Escape') {
         e.preventDefault();
         onOpenChange(false);
-        triggerRef.current?.focus();
+        triggerRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (e.key === 'Tab' && isMobile && popoverRef.current) {
+        const panel = popoverRef.current;
+        const focusables = Array.from(
+          panel.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          panel.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !panel.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !panel.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -198,7 +251,7 @@ export function BellInbox({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onOpenChange, open]);
+  }, [isMobile, onOpenChange, open]);
 
   const sortedAnnouncements = useMemo(
     () =>
@@ -217,17 +270,17 @@ export function BellInbox({
   );
 
   const handleMarkAnnouncementRead = async (item: AnnouncementItem) => {
-    if (item.read_at) return;
+    if (item.read_at || !isOnline) return;
     await markBellRead({ announcement_ids: [item.id] });
   };
 
   const handleMarkNotificationRead = async (item: BellNotificationItem) => {
-    if (item.read_at) return;
+    if (item.read_at || !isOnline) return;
     await markBellRead({ notification_ids: [item.id] });
   };
 
   const handleMarkAllRead = async () => {
-    if (markingAll || bellUnreadCount === 0) return;
+    if (markingAll || bellUnreadCount === 0 || !isOnline) return;
     setMarkingAll(true);
     try {
       await markBellRead({ mark_all_read: true });
@@ -278,7 +331,6 @@ export function BellInbox({
                   onClick={() => handleNavigateAndClose(item.ctaHref!)}
                 >
                   <span>{item.ctaLabel ?? 'انتقال'}</span>
-                  <IconArrowLeft size="sm" />
                 </button>
               )}
             </li>
@@ -293,13 +345,21 @@ export function BellInbox({
       <div
         className="bell-backdrop"
         aria-hidden="true"
-        onClick={() => onOpenChange(false)}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenChange(false);
+          triggerRef.current?.focus({ preventScroll: true });
+        }}
       />
       <section
         ref={popoverRef}
         id="bell-inbox-panel"
         className="bell-popover"
         data-testid="bell-inbox-panel"
+        role={isMobile ? 'dialog' : undefined}
+        aria-modal={isMobile ? 'true' : undefined}
+        tabIndex={isMobile ? -1 : undefined}
         aria-label="مركز الإشعارات وما الجديد"
       >
             <div className="bell-sheet-handle" aria-hidden="true" />
@@ -380,6 +440,12 @@ export function BellInbox({
                   role="tabpanel"
                   aria-label="الإشعارات"
                 >
+                  {!isOnline && (
+                    <div className="status-note" role="status" data-testid="bell-offline-note">
+                      أنت غير متصل — عرض الإشعارات المحفوظة، وتحتاج اتصالاً لتحديث حالة القراءة.
+                    </div>
+                  )}
+
                   <div className="bell-pane-toolbar">
                     <span className="panel-meta nums">
                       {bellUnreadCount > 0
@@ -391,7 +457,7 @@ export function BellInbox({
                         type="button"
                         className="btn bell-mark-all-btn"
                         data-testid="bell-mark-all-btn"
-                        disabled={markingAll}
+                        disabled={markingAll || !isOnline}
                         onClick={() => {
                           void handleMarkAllRead();
                         }}
@@ -453,9 +519,13 @@ export function BellInbox({
                                 aria-label="غير مقروء"
                               />
                             )}
-                            <h3 className="bell-item-title">{ann.title}</h3>
+                            <h3 className="bell-item-title">
+                              {renderBidiText(ann.title)}
+                            </h3>
                           </div>
-                          <p className="bell-item-body">{ann.body}</p>
+                          <p className="bell-item-body">
+                            {renderBidiText(ann.body)}
+                          </p>
                           {(isUnread || safeCta) && (
                             <div className="bell-item-actions">
                               {safeCta && (
@@ -468,13 +538,13 @@ export function BellInbox({
                                   }}
                                 >
                                   <span>{ann.cta_label ?? 'فتح القسم'}</span>
-                                  <IconArrowLeft size="sm" />
                                 </button>
                               )}
                               {isUnread && (
                                 <button
                                   type="button"
                                   className="btn bell-read-btn"
+                                  disabled={!isOnline}
                                   onClick={() => {
                                     void handleMarkAnnouncementRead(ann);
                                   }}
@@ -522,9 +592,13 @@ export function BellInbox({
                                 aria-label="غير مقروء"
                               />
                             )}
-                            <h3 className="bell-item-title">{notif.title}</h3>
+                            <h3 className="bell-item-title">
+                              {renderBidiText(notif.title)}
+                            </h3>
                           </div>
-                          <p className="bell-item-body">{notif.body}</p>
+                          <p className="bell-item-body">
+                            {renderBidiText(notif.body)}
+                          </p>
                           {(isUnread || safeCta) && (
                             <div className="bell-item-actions">
                               {safeCta && (
@@ -537,13 +611,13 @@ export function BellInbox({
                                   }}
                                 >
                                   <span>فتح القسم</span>
-                                  <IconArrowLeft size="sm" />
                                 </button>
                               )}
                               {isUnread && (
                                 <button
                                   type="button"
                                   className="btn bell-read-btn"
+                                  disabled={!isOnline}
                                   onClick={() => {
                                     void handleMarkNotificationRead(notif);
                                   }}
@@ -598,14 +672,14 @@ export function BellInbox({
                               </bdi>
                             </div>
                             <h3 className="changelog-release-title">
-                              {release.title}
+                              {renderBidiText(release.title)}
                             </h3>
                           </div>
 
                           <div className="changelog-summary">
                             {summaryLines.map((line, i) => (
                               <p key={i} className="changelog-summary-line">
-                                {line}
+                                {renderBidiText(line)}
                               </p>
                             ))}
                           </div>
@@ -638,15 +712,15 @@ export function BellInbox({
                             >
                               {renderChangelogItems(
                                 release.sections.new,
-                                '✨ جديد',
+                                'جديد',
                               )}
                               {renderChangelogItems(
                                 release.sections.improved,
-                                '⚡ تحسينات',
+                                'تحسينات',
                               )}
                               {renderChangelogItems(
                                 release.sections.fixed,
-                                '🛠️ إصلاحات',
+                                'إصلاحات',
                               )}
                             </div>
                           )}

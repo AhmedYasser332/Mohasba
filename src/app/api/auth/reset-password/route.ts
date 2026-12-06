@@ -11,15 +11,24 @@ import {
   parseJsonBody,
 } from '@/server/http/response';
 import { handleAppRoute } from '@/server/http/route-handler';
-import { resetPasswordWithToken } from '@/server/services/auth-service';
+import { buildClearGoogleReauthCookieHeader } from '@/server/services/google-oauth';
+import {
+  resetPasswordWithRecoveryCode,
+  resetPasswordWithToken,
+} from '@/server/services/auth-service';
 
 export const dynamic = 'force-dynamic';
 
-const ResetPasswordBodySchema = z.object({
-  username: z.string().min(1).max(64).transform(normalizeUsername),
-  token: z.string().trim().min(16).max(256),
-  new_password: NewPasswordSchema,
-});
+const ResetPasswordBodySchema = z
+  .object({
+    username: z.string().min(1).max(64).transform(normalizeUsername),
+    token: z.string().trim().min(16).max(256).optional(),
+    recovery_code: z.string().trim().min(6).max(32).optional(),
+    new_password: NewPasswordSchema,
+  })
+  .refine((data) => Boolean(data.token) !== Boolean(data.recovery_code), {
+    message: 'Provide either a reset token or a recovery code.',
+  });
 
 export async function POST(req: Request): Promise<Response> {
   return handleAppRoute(
@@ -43,15 +52,25 @@ export async function POST(req: Request): Promise<Response> {
 
       const ipHash = await resolveHashedClientIp(request, config);
 
-      const result = await resetPasswordWithToken({
-        supabase,
-        config,
-        ipHash,
-        username: body.data.username,
-        token: body.data.token,
-        newPassword: body.data.new_password,
-        requestId,
-      });
+      const result = body.data.recovery_code
+        ? await resetPasswordWithRecoveryCode({
+            supabase,
+            config,
+            ipHash,
+            username: body.data.username,
+            recoveryCode: body.data.recovery_code,
+            newPassword: body.data.new_password,
+            requestId,
+          })
+        : await resetPasswordWithToken({
+            supabase,
+            config,
+            ipHash,
+            username: body.data.username,
+            token: body.data.token!,
+            newPassword: body.data.new_password,
+            requestId,
+          });
 
       if (!result.ok) {
         return jsonError({
@@ -63,16 +82,26 @@ export async function POST(req: Request): Promise<Response> {
         });
       }
 
-      const setCookie = buildSessionSetCookieHeader(
-        request,
-        config,
-        result.token,
+      const headers = new Headers();
+      headers.append(
+        'Set-Cookie',
+        buildSessionSetCookieHeader(request, config, result.token),
+      );
+      headers.append(
+        'Set-Cookie',
+        buildClearGoogleReauthCookieHeader(request, config),
       );
       return jsonOk(
-        { ok: true, user: result.user },
+        {
+          ok: true,
+          user: result.user,
+          ...(result.remainingCodes !== undefined
+            ? { remaining_codes: result.remainingCodes }
+            : {}),
+        },
         {
           requestId,
-          headers: { 'Set-Cookie': setCookie },
+          headers,
         },
       );
     },

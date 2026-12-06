@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AR_STRINGS,
+  computeHistorySafeArchiveDate,
   countOpenQadaaForAction,
   getActionBoundPeriodIds,
   isValidCalendarIsoDate,
@@ -200,7 +201,11 @@ function formatUnsavedCountLabel(count: number): string {
   return `لديك ${count} أعمال بتعديلات غير محفوظة`;
 }
 
-export function ActionsSection() {
+export function ActionsSection({
+  onNavigateToPeriods,
+}: {
+  onNavigateToPeriods?: () => void;
+} = {}) {
   const {
     periods,
     actions,
@@ -707,7 +712,7 @@ export function ActionsSection() {
       if (!e.altKey && isEditableTarget(e.target)) return;
 
       e.preventDefault();
-      const delta: -1 | 1 = e.key === 'ArrowRight' ? 1 : -1;
+      const delta: -1 | 1 = e.key === 'ArrowLeft' ? 1 : -1;
       if (isEditNavActive) {
         navigateEditBy(delta);
       } else if (isRenameNavActive) {
@@ -1009,7 +1014,9 @@ export function ActionsSection() {
     setFeedback(null);
     const isArchived = action.archived_at !== null;
     const res = await updateAction(action.id, {
-      archived_at: isArchived ? null : effectiveToday,
+      archived_at: isArchived
+        ? null
+        : computeHistorySafeArchiveDate(action.active_from, effectiveToday),
     });
     if (res.ok) {
       setFeedback({
@@ -1247,6 +1254,22 @@ export function ActionsSection() {
         </div>
 
         <div className="settings-group-body">
+          {periods.length === 0 && (
+            <div className="notice-bar" data-testid="actions-blank-slate-guide">
+              <span>
+                أضف أول فترة أو مجموعة أولاً قبل إضافة الأعمال اليومية.
+              </span>
+              {onNavigateToPeriods && (
+                <button
+                  type="button"
+                  className="btn btn-live"
+                  onClick={onNavigateToPeriods}
+                >
+                  الانتقال لإضافة أول فترة
+                </button>
+              )}
+            </div>
+          )}
           {visiblePeriods.map((period) => {
             const visibleInPeriod = visibleActionsByPeriod.get(period.id) ?? [];
             if (
@@ -1540,14 +1563,14 @@ export function ActionsSection() {
                     role="group"
                     aria-label="التنقل بين الأعمال"
                   >
-                    <Tooltip content="العمل التالي" shortcut={['Alt', '→']}>
+                    <Tooltip content="العمل السابق" shortcut={['Alt', '→']}>
                       <button
                         type="button"
                         className="btn btn-icon dialog-nav-btn"
-                        data-testid="dialog-nav-next"
-                        aria-label="العمل التالي"
-                        disabled={editNavIndex >= dndActions.length - 1}
-                        onClick={() => navigateEditBy(1)}
+                        data-testid="dialog-nav-prev"
+                        aria-label="العمل السابق"
+                        disabled={editNavIndex <= 0}
+                        onClick={() => navigateEditBy(-1)}
                       >
                         <IconChevronRight size="sm" />
                       </button>
@@ -1560,14 +1583,14 @@ export function ActionsSection() {
                         {editNavIndex + 1} / {dndActions.length}
                       </bdi>
                     </span>
-                    <Tooltip content="العمل السابق" shortcut={['Alt', '←']}>
+                    <Tooltip content="العمل التالي" shortcut={['Alt', '←']}>
                       <button
                         type="button"
                         className="btn btn-icon dialog-nav-btn"
-                        data-testid="dialog-nav-prev"
-                        aria-label="العمل السابق"
-                        disabled={editNavIndex <= 0}
-                        onClick={() => navigateEditBy(-1)}
+                        data-testid="dialog-nav-next"
+                        aria-label="العمل التالي"
+                        disabled={editNavIndex >= dndActions.length - 1}
+                        onClick={() => navigateEditBy(1)}
                       >
                         <IconChevronLeft size="sm" />
                       </button>
@@ -1898,14 +1921,14 @@ export function ActionsSection() {
                     role="group"
                     aria-label="التنقل بين الأعمال"
                   >
-                    <Tooltip content="العمل التالي" shortcut={['Alt', '→']}>
+                    <Tooltip content="العمل السابق" shortcut={['Alt', '→']}>
                       <button
                         type="button"
                         className="btn btn-icon dialog-nav-btn"
-                        data-testid="dialog-nav-next"
-                        aria-label="العمل التالي"
-                        disabled={renameNavIndex >= dndActions.length - 1}
-                        onClick={() => navigateRenameBy(1)}
+                        data-testid="dialog-nav-prev"
+                        aria-label="العمل السابق"
+                        disabled={renameNavIndex <= 0}
+                        onClick={() => navigateRenameBy(-1)}
                       >
                         <IconChevronRight size="sm" />
                       </button>
@@ -1918,14 +1941,14 @@ export function ActionsSection() {
                         {renameNavIndex + 1} / {dndActions.length}
                       </bdi>
                     </span>
-                    <Tooltip content="العمل السابق" shortcut={['Alt', '←']}>
+                    <Tooltip content="العمل التالي" shortcut={['Alt', '←']}>
                       <button
                         type="button"
                         className="btn btn-icon dialog-nav-btn"
-                        data-testid="dialog-nav-prev"
-                        aria-label="العمل السابق"
-                        disabled={renameNavIndex <= 0}
-                        onClick={() => navigateRenameBy(-1)}
+                        data-testid="dialog-nav-next"
+                        aria-label="العمل التالي"
+                        disabled={renameNavIndex >= dndActions.length - 1}
+                        onClick={() => navigateRenameBy(1)}
                       >
                         <IconChevronLeft size="sm" />
                       </button>

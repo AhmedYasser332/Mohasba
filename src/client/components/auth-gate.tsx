@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import React, { useEffect, useState } from 'react';
 import {
   APP_VERSION,
@@ -19,13 +20,14 @@ import {
 import { IconEye, IconEyeOff, IconLock } from './icons';
 
 type AuthTab = 'login' | 'register';
-type GateMode = 'standard' | 'google_signup' | 'reset_password';
+type GateMode = 'standard' | 'google_signup' | 'reset_password' | 'recovery_code';
 
 interface PublicAuthConfigState {
   google_enabled: boolean;
   registration_mode: RegistrationMode;
   allowed_auth_methods: AllowedAuthMethods;
   app_version: string;
+  support_url: string | null;
 }
 
 interface GooglePendingInfo {
@@ -55,7 +57,8 @@ export interface AuthGateProps {
   }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   onResetPasswordWithToken?: (payload: {
     username: string;
-    token: string;
+    token?: string;
+    recovery_code?: string;
     new_password: string;
   }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   onDownloadEmergencyExport?: () => Promise<void>;
@@ -68,6 +71,7 @@ const DEFAULT_AUTH_CONFIG: PublicAuthConfigState = {
   registration_mode: 'invite_only',
   allowed_auth_methods: 'both',
   app_version: APP_VERSION,
+  support_url: null,
 };
 
 function GoogleGlyph() {
@@ -126,6 +130,8 @@ function mapAuthErrorToArabic(
       return 'انتهت صلاحية جلسة التسجيل عبر Google — أعد المحاولة.';
     case 'INVALID_OR_EXPIRED_RESET_TOKEN':
       return 'رابط إعادة تعيين كلمة المرور غير صالح أو منتهي الصلاحية أو سبق استخدامه.';
+    case 'INVALID_RECOVERY_CODE':
+      return 'اسم المستخدم أو كود الاسترداد غير صحيح أو سبق استخدامه.';
     case 'RATE_LIMITED':
       return retryAfterSec && retryAfterSec > 0
         ? `محاولات متكررة — انتظر ${retryAfterSec} ثانية ثم أعد المحاولة.`
@@ -231,12 +237,25 @@ function readInitialAuthUrlState(): InitialAuthUrlState {
 
   const searchParams = new URLSearchParams(window.location.search);
   const authError = searchParams.get('auth_error')?.trim() ?? '';
-  const inviteFromUrl = searchParams.get('invite')?.trim() ?? '';
+  let inviteFromUrl = searchParams.get('invite')?.trim() ?? '';
   const isGoogleSignup = searchParams.get('google_signup') === '1';
 
   const paramsToScrub: string[] = [];
   if (authError) paramsToScrub.push('auth_error');
-  if (inviteFromUrl) paramsToScrub.push('invite');
+  if (inviteFromUrl) {
+    paramsToScrub.push('invite');
+    try {
+      window.sessionStorage.setItem('mohasba.pending-invite', inviteFromUrl);
+    } catch {
+      // ignore storage errors
+    }
+  } else {
+    try {
+      inviteFromUrl = window.sessionStorage.getItem('mohasba.pending-invite')?.trim() ?? '';
+    } catch {
+      // ignore
+    }
+  }
 
   return {
     mode: isGoogleSignup ? 'google_signup' : 'standard',
@@ -296,6 +315,7 @@ export function AuthGate({
   );
 
   const [resetToken, setResetToken] = useState(initialUrlState.resetToken);
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
   const [resetUsername, setResetUsername] = useState(
     initialUrlState.resetUsername,
   );
@@ -349,6 +369,10 @@ export function AuthGate({
             typeof data.app_version === 'string' && data.app_version.trim()
               ? data.app_version
               : APP_VERSION,
+          support_url:
+            typeof data.support_url === 'string' && data.support_url.trim()
+              ? data.support_url.trim()
+              : null,
         });
       } catch {
         // Offline or aborted: keep safe defaults
@@ -647,10 +671,16 @@ export function AuthGate({
 
     const normalizedUser = resetUsername.trim().toLowerCase();
     if (!normalizedUser) {
-      setErrorText('أدخل اسم المستخدم المرتبط برابط إعادة التعيين.');
+      setErrorText('أدخل اسم المستخدم المرتبط بالحساب.');
       return;
     }
-    if (!resetToken.trim()) {
+    const isRecoveryCodeMode = mode === 'recovery_code';
+    if (isRecoveryCodeMode) {
+      if (!recoveryCodeInput.trim()) {
+        setErrorText('أدخل كود الاسترداد (مثال: XXXX-XXXX).');
+        return;
+      }
+    } else if (!resetToken.trim()) {
       setErrorText('رابط إعادة تعيين كلمة المرور غير صالح.');
       return;
     }
@@ -665,13 +695,22 @@ export function AuthGate({
 
     setBusy(true);
     try {
-      const res = await resetPasswordWithTokenFn({
-        username: normalizedUser,
-        token: resetToken,
-        new_password: resetPassword,
-      });
+      const res = await resetPasswordWithTokenFn(
+        isRecoveryCodeMode
+          ? {
+              username: normalizedUser,
+              recovery_code: recoveryCodeInput.trim(),
+              new_password: resetPassword,
+            }
+          : {
+              username: normalizedUser,
+              token: resetToken,
+              new_password: resetPassword,
+            },
+      );
       if (res.ok) {
         setResetToken('');
+        setRecoveryCodeInput('');
         setResetPassword('');
         setResetConfirmPassword('');
         setShowPassword(false);
@@ -717,7 +756,8 @@ export function AuthGate({
       </div>
     ) : null;
 
-  if (mode === 'reset_password') {
+  if (mode === 'reset_password' || mode === 'recovery_code') {
+    const isRecoveryCodeMode = mode === 'recovery_code';
     return (
       <section
         className="panel auth-gate-wrap"
@@ -727,7 +767,11 @@ export function AuthGate({
         <div className="panel-header">
           <h2 className="panel-title flex items-center gap-2">
             <IconLock size="sm" />
-            <span>إعادة تعيين كلمة المرور</span>
+            <span>
+              {isRecoveryCodeMode
+                ? 'استرداد الحساب بكود الاسترداد'
+                : 'إعادة تعيين كلمة المرور'}
+            </span>
           </h2>
         </div>
 
@@ -739,6 +783,16 @@ export function AuthGate({
           data-testid="auth-reset-password-form"
           noValidate
         >
+          {isRecoveryCodeMode && (
+            <div className="notice-bar">
+              <span>
+                استخدم أحد أكواد الاسترداد الثمانية التي حفظتها عند التسجيل.
+                {authConfig.google_enabled
+                  ? ' إذا كان حسابك مرتبطاً بـ Google، يمكنك الدخول بـ Google مباشرة ثم تعيين كلمة مرور جديدة من الإعدادات.'
+                  : ''}
+              </span>
+            </div>
+          )}
           {!isOnline && (
             <div
               className="confirm-banner"
@@ -768,6 +822,24 @@ export function AuthGate({
               onChange={(e) => setResetUsername(e.target.value)}
             />
           </label>
+
+          {isRecoveryCodeMode && (
+            <label className="field-label">
+              <span>كود الاسترداد (مرة واحدة)</span>
+              <input
+                type="text"
+                dir="ltr"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                className="field-input nums"
+                data-testid="auth-recovery-code-input"
+                placeholder="XXXX-XXXX"
+                value={recoveryCodeInput}
+                onChange={(e) => setRecoveryCodeInput(e.target.value)}
+              />
+            </label>
+          )}
 
           <label className="field-label">
             <span>كلمة المرور الجديدة</span>
@@ -851,6 +923,17 @@ export function AuthGate({
           >
             العودة لتسجيل الدخول
           </button>
+
+          {isRecoveryCodeMode && authConfig.support_url && (
+            <a
+              href={authConfig.support_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="panel-meta text-center underline text-xs"
+            >
+              تحتاج مساعدة إضافية؟ تواصل مع الدعم
+            </a>
+          )}
 
           {renderEmergencyExportSection()}
         </form>
@@ -1030,6 +1113,13 @@ export function AuthGate({
         </h2>
       </div>
 
+      {/* Public App Intro & Privacy Pledge (M-08 Q3 — Google OAuth verification readiness) */}
+      <div className="px-4 pt-3 pb-1 text-xs text-[var(--ink-secondary)] leading-relaxed">
+        <strong>جدول المحاسبة</strong> — تطبيق يومي وأسبوعي لمتابعة العبادات
+        والأوراد يعمل أوفلاين ويزامن جدولك بأمان. بدون إعلانات أو تتبع، مع تحكم
+        كامل في تصدير بياناتك أو حذفها في أي وقت.
+      </div>
+
       <div
         className="auth-gate-tabs"
         role="tablist"
@@ -1122,7 +1212,34 @@ export function AuthGate({
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}
             />
+            <span className="auth-field-help">
+              اطلب كود الدعوة من مشرف المجموعة.
+            </span>
           </label>
+        )}
+
+        {showRegisterGoogleButton && showPasswordRegisterForm && (
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              className="btn btn-live auth-submit-btn"
+              data-testid="auth-google-signup-btn"
+              disabled={busy || !isOnline}
+              onClick={() =>
+                navigateToGoogleStart(
+                  authConfig.registration_mode === 'invite_only'
+                    ? inviteCode
+                    : undefined,
+                )
+              }
+            >
+              <GoogleGlyph />
+              <span>التسجيل السريع بحساب Google</span>
+            </button>
+            <div className="panel-meta text-center text-xs">
+              أو أنشئ حساباً باسم مستخدم وكلمة مرور
+            </div>
+          </div>
         )}
 
         {(tab === 'login' || showPasswordRegisterForm) && (
@@ -1141,6 +1258,7 @@ export function AuthGate({
                 placeholder="ahmed"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
+                onBlur={() => setUsername((prev) => prev.trim().toLowerCase())}
                 autoFocus
               />
               {tab === 'register' && (
@@ -1231,6 +1349,9 @@ export function AuthGate({
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value)}
                     />
+                    <span className="auth-field-help">
+                      اطلب كود الدعوة من مشرف المجموعة.
+                    </span>
                   </label>
                 )}
               </>
@@ -1286,10 +1407,10 @@ export function AuthGate({
           </button>
         )}
 
-        {showRegisterGoogleButton && (
+        {showRegisterGoogleButton && !showPasswordRegisterForm && (
           <button
             type="button"
-            className={`btn auth-submit-btn ${showPasswordRegisterForm ? '' : 'btn-live'}`}
+            className="btn btn-live auth-submit-btn"
             data-testid="auth-google-signup-btn"
             disabled={busy || !isOnline}
             onClick={() =>
@@ -1305,7 +1426,43 @@ export function AuthGate({
           </button>
         )}
 
+        {tab === 'login' && (
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              className="panel-meta underline text-xs cursor-pointer bg-transparent border-0 p-1 min-h-[36px]"
+              data-testid="auth-forgot-password-btn"
+              onClick={() => {
+                setErrorText(null);
+                setResetUsername(username.trim().toLowerCase());
+                setMode('recovery_code');
+              }}
+            >
+              نسيت كلمة المرور؟ استرداد الحساب بكود الاسترداد
+            </button>
+          </div>
+        )}
+
         {renderEmergencyExportSection()}
+
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2 border-t border-[var(--border-hairline)] text-xs panel-meta">
+          <Link href="/privacy" className="underline">
+            سياسة الخصوصية
+          </Link>
+          <Link href="/terms" className="underline">
+            شروط الاستخدام
+          </Link>
+          {authConfig.support_url && (
+            <a
+              href={authConfig.support_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline"
+            >
+              الدعم
+            </a>
+          )}
+        </div>
       </form>
     </section>
   );

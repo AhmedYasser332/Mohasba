@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AR_STRINGS,
   isTargetVersionReferenced,
@@ -22,6 +22,7 @@ import {
 import { Tooltip } from '../tooltip';
 
 interface TargetEvolutionDraft {
+  editingVersionId?: string | null;
   targetLabel: string;
   effectiveFrom: string;
   direction: TargetDirection;
@@ -53,6 +54,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function localizeTargetError(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  if (raw.includes('TARGET_VERSION_REFERENCED')) {
+    return 'لا يمكن تعديل أو حذف هذه النسخة لأنها مرتبطة بسجلات يومية سابقة؛ يمكنك إضافة نسخة هدف جديدة بتاريخ سريان جديد.';
+  }
+  return raw;
+}
+
 function TargetEvolutionContent({
   action,
   initialDraft,
@@ -60,6 +69,7 @@ function TargetEvolutionContent({
   onDraftChange,
   onClearDraft,
   onClose,
+  requestCloseRef,
   onChanged,
   onNavigateNext,
   onNavigatePrev,
@@ -73,6 +83,7 @@ function TargetEvolutionContent({
   onDraftChange: (actionId: string, draft: TargetEvolutionDraft | null) => void;
   onClearDraft: (actionId: string) => void;
   onClose: () => void;
+  requestCloseRef: React.MutableRefObject<() => void>;
   onChanged?: (message: string) => void;
   onNavigateNext?: () => void;
   onNavigatePrev?: () => void;
@@ -110,38 +121,82 @@ function TargetEvolutionContent({
   const latestVersion =
     versions.length > 0 ? versions[versions.length - 1]! : null;
 
+  // On Day-1 (no logs referencing today's initial target), auto-enter in-place edit so the user
+  // never hits a confusing duplicate-date rejection when customizing their first target (NEW-P2-03).
+  const day1EditableVersion = useMemo(() => {
+    if (initialDraft) return null;
+    const todayVer = versions.find((v) => v.effective_from === effectiveToday);
+    if (!todayVer) return null;
+    if (isTargetVersionReferenced(todayVer.id, logs)) return null;
+    return todayVer;
+  }, [effectiveToday, initialDraft, logs, versions]);
+
   const [effectiveFrom, setEffectiveFrom] = useState(
-    () => initialDraft?.effectiveFrom ?? suggestedDate,
+    () =>
+      initialDraft?.effectiveFrom ??
+      day1EditableVersion?.effective_from ??
+      suggestedDate,
   );
   const [targetLabel, setTargetLabel] = useState(
-    () => initialDraft?.targetLabel ?? '',
+    () =>
+      initialDraft?.targetLabel ?? day1EditableVersion?.target_label ?? '',
   );
   const [direction, setDirection] = useState<TargetDirection>(
-    () => initialDraft?.direction ?? 'level_up',
+    () =>
+      initialDraft?.direction ?? day1EditableVersion?.direction ?? 'level_up',
   );
   const [targetValue, setTargetValue] = useState(
-    () => initialDraft?.targetValue ?? '',
+    () =>
+      initialDraft?.targetValue ??
+      (day1EditableVersion && day1EditableVersion.target_value !== null
+        ? String(day1EditableVersion.target_value)
+        : ''),
   );
   const [targetUnit, setTargetUnit] = useState(
-    () => initialDraft?.targetUnit ?? '',
+    () => initialDraft?.targetUnit ?? day1EditableVersion?.target_unit ?? '',
   );
 
-  const [editingVersionId, setEditingVersionId] = useState<string | null>(null);
+  const [editingVersionId, setEditingVersionId] = useState<string | null>(() =>
+    initialDraft && initialDraft.editingVersionId !== undefined
+      ? initialDraft.editingVersionId
+      : (day1EditableVersion?.id ?? null),
+  );
   const [busy, setBusy] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [feedback, setFeedback] = useState<{
     text: string;
     isError: boolean;
   } | null>(null);
 
   const syncDraft = (next: Partial<TargetEvolutionDraft>) => {
-    if (editingVersionId) return;
+    const activeEditingId =
+      next.editingVersionId !== undefined
+        ? next.editingVersionId
+        : editingVersionId;
     const merged: TargetEvolutionDraft = {
+      editingVersionId: activeEditingId,
       targetLabel: next.targetLabel ?? targetLabel,
       effectiveFrom: next.effectiveFrom ?? effectiveFrom,
       direction: next.direction ?? direction,
       targetValue: next.targetValue ?? targetValue,
       targetUnit: next.targetUnit ?? targetUnit,
     };
+    if (activeEditingId) {
+      const baseVer = versions.find((v) => v.id === activeEditingId) ?? null;
+      const dirty = Boolean(
+        baseVer &&
+          (merged.targetLabel.trim() !== baseVer.target_label ||
+            merged.effectiveFrom !== baseVer.effective_from ||
+            merged.direction !== baseVer.direction ||
+            merged.targetValue.trim() !==
+              (baseVer.target_value !== null
+                ? String(baseVer.target_value)
+                : '') ||
+            merged.targetUnit.trim() !== (baseVer.target_unit ?? '')),
+      );
+      onDraftChange(action.id, dirty ? merged : null);
+      return;
+    }
     if (merged.targetLabel.trim().length > 0) {
       onDraftChange(action.id, merged);
     } else {
@@ -156,6 +211,7 @@ function TargetEvolutionContent({
     setDirection(ver.direction);
     setTargetValue(ver.target_value !== null ? String(ver.target_value) : '');
     setTargetUnit(ver.target_unit ?? '');
+    onClearDraft(action.id);
     setFeedback(null);
   };
 
@@ -233,7 +289,7 @@ function TargetEvolutionContent({
         }
       } else {
         setFeedback({
-          text: res.errorMessage ?? 'تعذر حفظ نسخة الهدف.',
+          text: localizeTargetError(res.errorMessage, 'تعذر حفظ نسخة الهدف.'),
           isError: true,
         });
       }
@@ -258,7 +314,7 @@ function TargetEvolutionContent({
         });
       } else {
         setFeedback({
-          text: res.errorMessage ?? 'تعذر حذف النسخة.',
+          text: localizeTargetError(res.errorMessage, 'تعذر حذف النسخة.'),
           isError: true,
         });
       }
@@ -268,7 +324,37 @@ function TargetEvolutionContent({
   };
 
   const showNav = Boolean(onNavigateNext || onNavigatePrev || navCounter);
-  const hasUnsavedDraft = !editingVersionId && targetLabel.trim().length > 0;
+  const editingVersion = editingVersionId
+    ? versions.find((v) => v.id === editingVersionId) ?? null
+    : null;
+  const isEditingDirty = Boolean(
+    editingVersion &&
+      (targetLabel.trim() !== editingVersion.target_label ||
+        effectiveFrom !== editingVersion.effective_from ||
+        direction !== editingVersion.direction ||
+        targetValue.trim() !==
+          (editingVersion.target_value !== null
+            ? String(editingVersion.target_value)
+            : '') ||
+        targetUnit.trim() !== (editingVersion.target_unit ?? '')),
+  );
+  const hasUnsavedDraft = editingVersionId
+    ? isEditingDirty
+    : targetLabel.trim().length > 0;
+  const hasAnyUnsavedDrafts = hasUnsavedDraft || otherDraftCount > 0;
+
+  const handleRequestCloseClick = useCallback(() => {
+    if (hasAnyUnsavedDrafts && !confirmDiscardOpen) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    setConfirmDiscardOpen(false);
+    onClose();
+  }, [confirmDiscardOpen, hasAnyUnsavedDrafts, onClose]);
+
+  useEffect(() => {
+    requestCloseRef.current = handleRequestCloseClick;
+  }, [handleRequestCloseClick, requestCloseRef]);
 
   return (
     <form
@@ -287,14 +373,14 @@ function TargetEvolutionContent({
               role="group"
               aria-label="التنقل بين الأعمال"
             >
-              <Tooltip content="العمل التالي" shortcut={['Alt', '→']}>
+              <Tooltip content="العمل السابق" shortcut={['Alt', '→']}>
                 <button
                   type="button"
                   className="btn btn-icon dialog-nav-btn"
-                  data-testid="dialog-nav-next"
-                  aria-label="العمل التالي"
-                  disabled={!canNavigateNext}
-                  onClick={onNavigateNext}
+                  data-testid="dialog-nav-prev"
+                  aria-label="العمل السابق"
+                  disabled={!canNavigatePrev}
+                  onClick={onNavigatePrev}
                 >
                   <IconChevronRight size="sm" />
                 </button>
@@ -307,14 +393,14 @@ function TargetEvolutionContent({
                   <bdi dir="ltr">{navCounter}</bdi>
                 </span>
               )}
-              <Tooltip content="العمل السابق" shortcut={['Alt', '←']}>
+              <Tooltip content="العمل التالي" shortcut={['Alt', '←']}>
                 <button
                   type="button"
                   className="btn btn-icon dialog-nav-btn"
-                  data-testid="dialog-nav-prev"
-                  aria-label="العمل السابق"
-                  disabled={!canNavigatePrev}
-                  onClick={onNavigatePrev}
+                  data-testid="dialog-nav-next"
+                  aria-label="العمل التالي"
+                  disabled={!canNavigateNext}
+                  onClick={onNavigateNext}
                 >
                   <IconChevronLeft size="sm" />
                 </button>
@@ -327,7 +413,7 @@ function TargetEvolutionContent({
             type="button"
             className="btn btn-icon"
             aria-label="إغلاق"
-            onClick={onClose}
+            onClick={handleRequestCloseClick}
           >
             <IconCross size="sm" />
           </button>
@@ -335,6 +421,27 @@ function TargetEvolutionContent({
       </div>
 
       <div className="dialog-body dialog-body-scroll">
+        {confirmDiscardOpen && hasAnyUnsavedDrafts && (
+          <div className="confirm-banner" role="alert" data-testid="evolve-discard-guard">
+            <span>توجد مسودات أهداف غير محفوظة. هل تريد تجاهلها وإغلاق النافذة؟</span>
+            <div className="flex flex-wrap gap-2 mt-2">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={onClose}
+              >
+                تجاهل وإغلاق
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setConfirmDiscardOpen(false)}
+              >
+                متابعة التعديل
+              </button>
+            </div>
+          </div>
+        )}
         {latestVersion && (
           <div className="panel-meta nums">
             الهدف الحالي: <strong>{latestVersion.target_label}</strong> (من{' '}
@@ -549,7 +656,7 @@ function TargetEvolutionContent({
 
       <div className="dialog-foot">
         <Tooltip content="إلغاء وإغلاق النافذة" shortcut={['Esc']}>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={handleRequestCloseClick}>
             إلغاء
           </button>
         </Tooltip>
@@ -585,10 +692,17 @@ export function TargetEvolutionDialog({
     Record<string, TargetEvolutionDraft>
   >({});
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     setDraftsByActionId({});
     onClose();
-  };
+  }, [onClose]);
+
+  const requestCloseRef = useRef<() => void>(handleClose);
+  useEffect(() => {
+    if (!action) {
+      requestCloseRef.current = handleClose;
+    }
+  }, [action, handleClose]);
 
   useEffect(() => {
     if (!action || (!onNavigateNext && !onNavigatePrev)) return;
@@ -598,7 +712,7 @@ export function TargetEvolutionDialog({
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       if (!e.altKey && isEditableTarget(e.target)) return;
       e.preventDefault();
-      if (e.key === 'ArrowRight') {
+      if (e.key === 'ArrowLeft') {
         if (canNavigateNext) onNavigateNext?.();
       } else if (canNavigatePrev) {
         onNavigatePrev?.();
@@ -640,7 +754,7 @@ export function TargetEvolutionDialog({
   return (
     <AppDialog
       open={Boolean(action)}
-      onRequestClose={handleClose}
+      onRequestClose={() => requestCloseRef.current()}
       className="app-dialog dialog-wide"
       aria-labelledby="evolve-target-title"
     >
@@ -653,6 +767,7 @@ export function TargetEvolutionDialog({
           onDraftChange={handleDraftChange}
           onClearDraft={handleClearDraft}
           onClose={handleClose}
+          requestCloseRef={requestCloseRef}
           onChanged={onChanged}
           onNavigateNext={onNavigateNext}
           onNavigatePrev={onNavigatePrev}

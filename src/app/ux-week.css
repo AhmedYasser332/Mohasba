@@ -99,16 +99,21 @@
   transform: scale(0.96);
 }
 
-/* 4px Corner Note Indicator Dot */
+/* 4px Corner Note Indicator Dot (UI-P3-01: keep clear of percent numerals) */
 .m-cell-note-dot {
   position: absolute;
-  inset-block-start: 2px;
-  inset-inline-end: 2px;
+  inset-block-start: 1px;
+  inset-inline-end: 1px;
   width: 4px;
   height: 4px;
   border-radius: 9999px;
   background: var(--accent-live);
   pointer-events: none;
+}
+
+.m-cell.st-percent:has(.m-cell-note-dot),
+.m-whoop-box.st-percent:has(.m-cell-note-dot) {
+  padding-inline-end: 6px;
 }
 
 /* Clickable Day Column Header (Whole-Column Selection) */
@@ -459,7 +464,7 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
 .col-day-abbr,
 .col-day-num {
   display: block;
-  font-size: calc(0.625rem * var(--week-font-ratio, 1));
+  font-size: max(10.5px, calc(0.625rem * var(--week-font-ratio, 1)));
   line-height: 1.2;
 }
 
@@ -485,7 +490,7 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
 }
 
 .week-view .target-tag {
-  font-size: calc(0.72rem * var(--week-font-ratio, 1));
+  font-size: max(10.5px, calc(0.72rem * var(--week-font-ratio, 1)));
 }
 
 .week-view .overview-split .ledger-table {
@@ -493,7 +498,7 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
 }
 
 .week-view .overview-split .ledger-table thead th {
-  font-size: calc(0.7rem * var(--week-font-ratio, 1));
+  font-size: max(10.5px, calc(0.7rem * var(--week-font-ratio, 1)));
 }
 
 .week-view .overview-split .ledger-table td.cell-period {
@@ -505,11 +510,11 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
 }
 
 .week-view .overview-split .m-cell {
-  font-size: calc(0.6875rem * var(--week-font-ratio, 1));
+  font-size: max(10.5px, calc(0.6875rem * var(--week-font-ratio, 1)));
 }
 
 .week-view .overview-split .ledger-table td.cell-rate {
-  font-size: calc(0.7rem * var(--week-font-ratio, 1));
+  font-size: max(10.5px, calc(0.7rem * var(--week-font-ratio, 1)));
 }
 
 .week-view .m-whoop-title {
@@ -517,11 +522,11 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
 }
 
 .week-view .m-whoop-day-lbl {
-  font-size: calc(0.68rem * var(--week-font-ratio, 1));
+  font-size: max(10.5px, calc(0.68rem * var(--week-font-ratio, 1)));
 }
 
 .week-view .m-whoop-box {
-  font-size: calc(0.72rem * var(--week-font-ratio, 1));
+  font-size: max(10.5px, calc(0.72rem * var(--week-font-ratio, 1)));
 }
 
 .overview-split .period-select-btn {
@@ -765,6 +770,12 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
   pointer-events: none;
 }
 
+@media (min-width: 1024px) {
+  .app-shell:not(.sidebar-collapsed) .week-bulk-bar-wrap {
+    inset-inline-start: var(--sidebar-w);
+  }
+}
+
 .week-bulk-bar {
   pointer-events: auto;
   display: inline-flex;
@@ -820,12 +831,13 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
 }
 
 .overview-split .ledger-table tbody tr.data-row {
-  height: 25px;
+  min-height: 25px;
+  height: auto;
 }
 
 .overview-split .m-cell {
-  height: 21px;
-  font-size: 0.7rem;
+  min-height: 21px;
+  height: auto;
 }
 
 .overview-split .ledger-table tbody tr.period-spacer td {
@@ -848,19 +860,29 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
   width: 33.5%;
 }
 
-/* Responsive Tightening at 1024px-1279px so Zero Scroll/Overflow Holds */
+/* Responsive Tightening at 1024px-1279px (including 125% DPI) so Zero Clipping/Overflow Holds */
 @media (min-width: 1024px) and (max-width: 1279px) {
   .overview-split {
     gap: 8px;
-    grid-template-columns: 1.24fr 1fr;
+    grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr);
+  }
+
+  .overview-split .ledger-table-wrap {
+    overflow-x: auto;
   }
 
   .week-view .overview-split .ledger-table {
-    font-size: calc(0.74rem * var(--week-font-ratio, 1));
+    font-size: clamp(10.5px, calc(0.74rem * var(--week-font-ratio, 1)), 13.5px);
   }
 
   .week-view .overview-split .ledger-table thead th.col-day {
-    min-width: 28px;
+    min-width: 30px;
+    font-size: clamp(10.5px, calc(0.66rem * var(--week-font-ratio, 1)), 12px);
+  }
+
+  .week-view .overview-split .ledger-table thead th.col-day .col-day-abbr,
+  .week-view .overview-split .ledger-table thead th.col-day .col-day-num {
+    font-size: inherit;
   }
 
   .week-view .overview-split .ledger-table td.cell-status {
@@ -868,20 +890,20 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
   }
 
   .week-view .overview-split .ledger-table td.cell-period {
-    font-size: calc(0.69rem * var(--week-font-ratio, 1));
+    font-size: clamp(10.5px, calc(0.69rem * var(--week-font-ratio, 1)), 12.5px);
     padding-inline: 2px;
   }
 
   .week-view .overview-split .ledger-table td.cell-title {
     padding-inline-start: 6px;
     padding-inline-end: 3px;
-    font-size: calc(0.73rem * var(--week-font-ratio, 1));
+    font-size: clamp(11px, calc(0.73rem * var(--week-font-ratio, 1)), 13.5px);
   }
 
   .week-view .overview-split .m-cell {
     min-height: 22px;
     height: auto;
-    font-size: calc(0.65rem * var(--week-font-ratio, 1));
+    font-size: clamp(10.5px, calc(0.65rem * var(--week-font-ratio, 1)), 12px);
   }
 }
 
@@ -1070,4 +1092,35 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
   height: 32px;
   min-width: 32px;
   min-height: 32px;
+}
+
+/* v2.1.3 Wave F3: Week Range + Hijri Companion & Date Jump */
+.week-range-stack {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.week-hijri-sub {
+  font-size: max(0.6875rem, 10.5px);
+  color: var(--ink-secondary);
+  line-height: 1.3;
+}
+
+.week-date-jump-input {
+  width: auto;
+  min-width: 0;
+  max-width: 152px;
+  min-height: 36px;
+  padding-block: 4px;
+  padding-inline: 8px;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 639px) {
+  .week-date-jump-input {
+    min-height: 44px;
+    max-width: 100%;
+  }
 }

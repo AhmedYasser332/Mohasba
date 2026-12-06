@@ -71,7 +71,7 @@ function formatArabicShortDate(iso: string | null | undefined): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '—';
   try {
-    return new Intl.DateTimeFormat('ar-EG', {
+    return new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
       dateStyle: 'medium',
       timeStyle: 'short',
     }).format(new Date(ts));
@@ -270,50 +270,19 @@ export function NtfySection() {
   const handleToggleWebPushMaster = async (next: boolean) => {
     if (!isOnline) return;
     setPushFeedback(null);
+    // Non-destructive pause/resume (UX-P3-01): preserve device subscriptions so toggling back ON resumes immediately.
     const res = await updateSettings(
       { web_push_enabled: next },
       { optimistic: false },
     );
     if (res.ok) {
-      if (
-        !next &&
-        typeof navigator !== 'undefined' &&
-        'serviceWorker' in navigator
-      ) {
-        try {
-          const reg =
-            (await navigator.serviceWorker.getRegistration('/')) ??
-            (await navigator.serviceWorker.getRegistration());
-          const browserSub = await reg?.pushManager?.getSubscription();
-          if (browserSub) {
-            const endpoint =
-              browserSub.endpoint ||
-              (typeof browserSub.toJSON === 'function'
-                ? browserSub.toJSON().endpoint
-                : undefined);
-            if (endpoint) {
-              await fetch('/api/push/unsubscribe', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Requested-With': 'fetch',
-                },
-                body: JSON.stringify({ endpoint }),
-              }).catch(() => {});
-            }
-            await browserSub.unsubscribe().catch(() => {});
-          }
-          setCurrentBrowserEndpoint(null);
-        } catch {
-          // ignore
-        }
-      }
       await refreshPushSubscriptions();
       setPushFeedback({
         text: next
-          ? 'تم تفعيل إشعارات الجهاز المباشرة (Web Push).'
-          : 'تم إيقاف إشعارات الجهاز المباشرة (Web Push) مؤقتاً.',
+          ? pushSubs.length > 0
+            ? 'تم استئناف إشعارات الجهاز المباشرة (Web Push).'
+            : 'تم تفعيل المفتاح — اضغط «تفعيل الإشعارات على هذا الجهاز» أدناه لربط جهازك.'
+          : 'تم إيقاف إشعارات الجهاز المباشرة (Web Push) مؤقتاً دون حذف أجهزتك المسجّلة.',
         isError: false,
       });
     } else {
@@ -929,21 +898,19 @@ export function NtfySection() {
       ).length;
       if (failedCount > 0) {
         const succeeded = targets.length - failedCount;
-        setFeedback({
-          text:
-            succeeded > 0
-              ? `تم تحديث ${succeeded} من ${targets.length} فترات وتعذر تحديث ${failedCount}.`
-              : 'تعذر تحديث تنبيهات الفترات.',
-          isError: true,
-        });
+        const errMsg =
+          succeeded > 0
+            ? `تم تحديث ${succeeded} من ${targets.length} فترات وتعذر تحديث ${failedCount}.`
+            : 'تعذر تحديث تنبيهات الفترات.';
+        setFeedback({ text: errMsg, isError: true });
+        setPushFeedback({ text: errMsg, isError: true });
         return;
       }
-      setFeedback({
-        text: enabled
-          ? 'تم تفعيل التنبيهات لجميع الفترات الموقوتة.'
-          : 'تم إيقاف التنبيهات لجميع الفترات الموقوتة.',
-        isError: false,
-      });
+      const okMsg = enabled
+        ? 'تم تفعيل التنبيهات لجميع الفترات الموقوتة.'
+        : 'تم إيقاف التنبيهات لجميع الفترات الموقوتة.';
+      setFeedback({ text: okMsg, isError: false });
+      setPushFeedback({ text: okMsg, isError: false });
     } finally {
       setBusy(false);
     }
@@ -1027,6 +994,35 @@ export function NtfySection() {
               </div>
             </div>
           )}
+
+          {webPushConfigured &&
+            webPushEnabled &&
+            pushSubs.length > 0 &&
+            timeBoundPeriods.length > 0 &&
+            timeBoundPeriods.every((p) => !p.ntfy_enabled) && (
+              <div className="settings-row is-vertical">
+                <div
+                  className="confirm-banner"
+                  data-testid="web-push-zero-periods-banner"
+                  role="alert"
+                >
+                  <span>
+                    تنبيه: جهازك مشترك في الإشعارات لكن تنبيهات الفترات
+                    الموقوتة ({timeBoundPeriods.length}) متوقفة حالياً.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-live"
+                    disabled={!isOnline || busy}
+                    onClick={() => {
+                      void handleToggleAllPeriodsNtfy(true);
+                    }}
+                  >
+                    تفعيل تنبيهات جميع الفترات ({timeBoundPeriods.length})
+                  </button>
+                </div>
+              </div>
+            )}
 
           <div className="settings-row">
             <div className="settings-row-info">

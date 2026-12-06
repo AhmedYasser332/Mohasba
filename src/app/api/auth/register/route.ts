@@ -72,7 +72,11 @@ export async function POST(req: Request): Promise<Response> {
         result.token,
       );
       return jsonOk(
-        { ok: true, user: result.user },
+        {
+          ok: true,
+          user: result.user,
+          recovery_codes: result.recoveryCodes ?? [],
+        },
         {
           status: 201,
           requestId,

@@ -15,6 +15,7 @@ import { handleAppRoute } from '@/server/http/route-handler';
 import { writeAuditLog } from '@/server/observability/logger';
 import {
   buildClearGooglePendingCookieHeader,
+  buildClearGoogleReauthCookieHeader,
   buildClearGoogleStateCookieHeader,
 } from '@/server/services/google-oauth';
 import { deletePushSubscriptionByEndpoint } from '@/server/services/web-push-service';
@@ -126,6 +127,10 @@ export async function POST(req: Request): Promise<Response> {
       headers.append(
         'Set-Cookie',
         buildClearGooglePendingCookieHeader(request, config),
+      );
+      headers.append(
+        'Set-Cookie',
+        buildClearGoogleReauthCookieHeader(request, config),
       );
 
       return jsonOk(

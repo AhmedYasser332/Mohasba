@@ -391,12 +391,14 @@ describe('v2.1 Health & Auth Config', () => {
       registration_mode: 'open',
       allowed_auth_methods: 'google_only',
       app_version: APP_VERSION,
+      support_url: null,
     });
     expect(Object.keys(res).sort()).toEqual([
       'allowed_auth_methods',
       'app_version',
       'google_enabled',
       'registration_mode',
+      'support_url',
     ]);
   });
 });

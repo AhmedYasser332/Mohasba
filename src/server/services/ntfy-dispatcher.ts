@@ -648,10 +648,13 @@ async function processUserCronTick(params: {
         continue;
       }
 
-      const body = AR_STRINGS.settings.ntfyOfflineCopyTemplate.replace(
-        '{{period}}',
-        w.period.title,
-      );
+      const body =
+        w.period.ntfy_mode === 'post_start'
+          ? `بدأت فترة ${w.period.title} — تذكير بالمحاسبة (تجاهله إن كنت قد سجلت دون إنترنت)`
+          : AR_STRINGS.settings.ntfyOfflineCopyTemplate.replace(
+              '{{period}}',
+              w.period.title,
+            );
       const relativeUrl = `/?period=${encodeURIComponent(w.periodId)}&date=${encodeURIComponent(w.islamicDate)}`;
 
       dispatchesToSend.push({
