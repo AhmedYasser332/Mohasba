@@ -8,6 +8,7 @@ import {
   parseIsoDateParts,
   resolveActiveTargetVersion,
   resolveCellAvailability,
+  scoreCellStatus,
   type Action,
   type AppSettings,
   type CellAvailability,
@@ -110,18 +111,7 @@ export function computeCellScore(
   state: EffectiveCellState,
   percentValue: number | null,
 ): number | null {
-  switch (state) {
-    case 'DONE':
-      return 1;
-    case 'QADAA_DONE':
-      return 0.85;
-    case 'PERCENT':
-      return (percentValue ?? 0) / 100;
-    case 'MISSED':
-      return 0;
-    default:
-      return null;
-  }
+  return scoreCellStatus(state, percentValue);
 }
 
 export function getCellStateClass(state: EffectiveCellState): string {

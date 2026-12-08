@@ -18,6 +18,7 @@ import {
   makeCellKey,
   type Action,
   type DailyLog,
+  type EffectiveCellState,
   type Period,
   type TargetDirection,
   type TargetVersion,
@@ -150,20 +151,120 @@ interface MutableBucket {
   totalScore: number;
 }
 
-export function scoreLoggedCell(
-  log: Pick<DailyLog, 'status' | 'percent_value'> | null | undefined,
+export function scoreCellStatus(
+  status: EffectiveCellState | DailyLog['status'] | undefined,
+  percentValue: number | null | undefined,
 ): number | null {
-  if (!log || log.status === null) return null;
-  switch (log.status) {
+  switch (status) {
     case 'DONE':
       return 1.0;
     case 'QADAA_DONE':
       return 0.85;
     case 'PERCENT':
-      return (log.percent_value ?? 0) / 100;
+      return (percentValue ?? 0) / 100;
     case 'MISSED':
       return 0.0;
+    default:
+      return null;
   }
+}
+
+export function scoreLoggedCell(
+  log: Pick<DailyLog, 'status' | 'percent_value'> | null | undefined,
+): number | null {
+  if (!log || log.status === null) return null;
+  return scoreCellStatus(log.status, log.percent_value);
+}
+
+export interface AdaptingTargetEvaluation {
+  latestVersion: TargetVersion;
+  daysSinceUpgrade: number;
+  loggedUnderNewCount: number;
+}
+
+export type AdaptingLogInput = Pick<
+  DailyLog,
+  'status' | 'percent_value' | 'target_version_id' | 'availability_override'
+>;
+
+/**
+ * Single source of truth for the post-upgrade adaptation guard ("هدف جديد"):
+ * active for up to 7 days (< 7 days since upgrade) and fewer than 5 logged days
+ * under the upgraded target version (excluding `step_down` transitions).
+ */
+export function evaluateAdaptingTargetForAction<
+  TLog extends AdaptingLogInput,
+>(params: {
+  action: Action;
+  targetVersions: readonly TargetVersion[];
+  logsByKey: ReadonlyMap<string, TLog>;
+  todayIso: string;
+}): AdaptingTargetEvaluation | null {
+  const { action, targetVersions, logsByKey, todayIso } = params;
+  const effectiveVersions = targetVersions
+    .filter((v) => v.action_id === action.id && v.effective_from <= todayIso)
+    .sort((a, b) => a.effective_from.localeCompare(b.effective_from));
+
+  if (effectiveVersions.length < 2) return null;
+  const latestVersion = effectiveVersions[effectiveVersions.length - 1]!;
+  if (latestVersion.direction === 'step_down') return null;
+
+  const daysSinceUpgrade = diffDaysIso(latestVersion.effective_from, todayIso);
+  if (daysSinceUpgrade < 0 || daysSinceUpgrade >= 7) return null;
+
+  let loggedUnderNewCount = 0;
+  for (let offset = 0; offset <= daysSinceUpgrade; offset += 1) {
+    const d = addDaysIso(latestVersion.effective_from, offset);
+    if (!isActionActiveOnDate(action, d)) continue;
+    const log = logsByKey.get(makeCellKey(action.id, d));
+    if (!resolveCellAvailability(action, log, d).isEnabled) continue;
+    if (scoreLoggedCell(log) === null || !log) continue;
+    if (
+      log.target_version_id === latestVersion.id ||
+      log.target_version_id === null
+    ) {
+      loggedUnderNewCount += 1;
+    }
+  }
+
+  if (loggedUnderNewCount >= 5) return null;
+  return {
+    latestVersion,
+    daysSinceUpgrade,
+    loggedUnderNewCount,
+  };
+}
+
+export function getAdaptingActionIds<TLog extends AdaptingLogInput>(params: {
+  actions: readonly Action[];
+  periods: readonly Period[];
+  targetVersions: readonly TargetVersion[];
+  logsByKey: ReadonlyMap<string, TLog>;
+  todayIso: string | null | undefined;
+}): ReadonlySet<string> {
+  const { actions, periods, targetVersions, logsByKey, todayIso } = params;
+  if (!todayIso) return new Set<string>();
+
+  const periodsById = new Map(periods.map((p) => [p.id, p]));
+  const ids = new Set<string>();
+
+  for (const action of actions) {
+    const period = periodsById.get(action.period_id) ?? null;
+    if (!isActionActiveOnDate(action, todayIso)) continue;
+    if (period && !isPeriodActiveOnDate(period, todayIso)) continue;
+    if (
+      evaluateAdaptingTargetForAction({
+        action,
+        targetVersions,
+        logsByKey,
+        todayIso,
+      })
+    ) {
+      ids.add(action.id);
+    }
+  }
+
+  return ids;
 }
 
 function createMutableBucket(): MutableBucket {
@@ -347,55 +448,26 @@ function computeWeakSpotsAndTrails(ctx: AnalyticsContext): {
 
     const consistency30d = loggedCount > 0 ? totalScore / loggedCount : null;
 
-    // Post-upgrade adaptation guard ("هدف جديد"): <= 7 days & < 5 logged days (unless step_down)
-    const effectiveVersions = targetVersions
-      .filter((v) => v.action_id === action.id && v.effective_from <= todayIso)
-      .sort((a, b) => a.effective_from.localeCompare(b.effective_from));
-
-    let isAdaptingNewTarget = false;
-    if (effectiveVersions.length >= 2) {
-      const latestVersion = effectiveVersions[effectiveVersions.length - 1]!;
-      if (latestVersion.direction !== 'step_down') {
-        const daysSinceUpgrade = diffDaysIso(
-          latestVersion.effective_from,
-          todayIso,
-        );
-        let loggedUnderNewCount = 0;
-        for (const d of dates30d) {
-          if (d < latestVersion.effective_from) continue;
-          if (!isActionActiveOnDate(action, d)) continue;
-          const log = logsByKey.get(makeCellKey(action.id, d));
-          if (!resolveCellAvailability(action, log, d).isEnabled) continue;
-          if (scoreLoggedCell(log) === null || !log) continue;
-          if (
-            log.target_version_id === latestVersion.id ||
-            log.target_version_id === null
-          ) {
-            loggedUnderNewCount += 1;
-          }
-        }
-
-        if (
-          daysSinceUpgrade >= 0 &&
-          daysSinceUpgrade < 7 &&
-          loggedUnderNewCount < 5
-        ) {
-          isAdaptingNewTarget = true;
-          adaptingTargets.push({
-            action,
-            period,
-            latestVersion,
-            daysSinceUpgrade,
-            loggedUnderNewCount,
-            label: 'هدف جديد',
-            consistency30d,
-            progressionTrail,
-          });
-        }
-      }
+    // Post-upgrade adaptation guard ("هدف جديد"): < 7 days & < 5 logged days (unless step_down)
+    const adaptingEval = evaluateAdaptingTargetForAction({
+      action,
+      targetVersions,
+      logsByKey,
+      todayIso,
+    });
+    if (adaptingEval) {
+      adaptingTargets.push({
+        action,
+        period,
+        latestVersion: adaptingEval.latestVersion,
+        daysSinceUpgrade: adaptingEval.daysSinceUpgrade,
+        loggedUnderNewCount: adaptingEval.loggedUnderNewCount,
+        label: 'هدف جديد',
+        consistency30d,
+        progressionTrail,
+      });
+      continue;
     }
-
-    if (isAdaptingNewTarget) continue;
 
     // Cold-start: >= 5 logged days, or >= 2 for actions active <= 2 days/week (disabled >= 5 days)
     const minColdStart =

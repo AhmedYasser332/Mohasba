@@ -16,13 +16,11 @@ import {
   computeAppBadgeCount,
   computeRemainingCountsForBadge,
   detectNewlyCompletedMilestone,
-  diffDaysIso,
   get48hCatchUpItems,
   getActionBoundPeriodIds,
+  getAdaptingActionIds,
   getOpenQadaaQueue,
   getWeekDates,
-  isActionActiveOnDate,
-  isPeriodActiveOnDate,
   normalizeDisabledDaysList,
   planDeferToQadaa,
   planExcuseDay,
@@ -30,9 +28,7 @@ import {
   planNormalDay,
   planPeriodDone,
   resolveActiveWindow,
-  resolveCellAvailability,
   resolveIslamicDate,
-  scoreLoggedCell,
   type Action,
   type ActiveWindowResolution,
   type AnnouncementItem,
@@ -4016,55 +4012,17 @@ export function MohasbaProvider({
     });
   }, [actions, logs, nowMs, periods, settings, targetVersions]);
 
-  const adaptingActionIds = useMemo<ReadonlySet<string>>(() => {
-    if (!todayIslamicDate) return new Set<string>();
-    const periodsById = new Map(periods.map((p) => [p.id, p]));
-    const ids = new Set<string>();
-
-    for (const action of actions) {
-      const period = periodsById.get(action.period_id) ?? null;
-      if (!isActionActiveOnDate(action, todayIslamicDate)) continue;
-      if (period && !isPeriodActiveOnDate(period, todayIslamicDate)) continue;
-
-      const effectiveVersions = targetVersions
-        .filter(
-          (v) =>
-            v.action_id === action.id && v.effective_from <= todayIslamicDate,
-        )
-        .sort((a, b) => a.effective_from.localeCompare(b.effective_from));
-
-      if (effectiveVersions.length < 2) continue;
-      const latestVersion = effectiveVersions[effectiveVersions.length - 1]!;
-      if (latestVersion.direction === 'step_down') continue;
-
-      const daysSinceUpgrade = diffDaysIso(
-        latestVersion.effective_from,
-        todayIslamicDate,
-      );
-      if (daysSinceUpgrade < 0 || daysSinceUpgrade >= 7) continue;
-
-      let loggedUnderNewCount = 0;
-      for (let offset = 0; offset <= daysSinceUpgrade; offset += 1) {
-        const d = addDaysIso(latestVersion.effective_from, offset);
-        if (!isActionActiveOnDate(action, d)) continue;
-        const log = logsByKey.get(makeCellKey(action.id, d));
-        if (!resolveCellAvailability(action, log, d).isEnabled) continue;
-        if (scoreLoggedCell(log) === null || !log) continue;
-        if (
-          log.target_version_id === latestVersion.id ||
-          log.target_version_id === null
-        ) {
-          loggedUnderNewCount += 1;
-        }
-      }
-
-      if (loggedUnderNewCount < 5) {
-        ids.add(action.id);
-      }
-    }
-
-    return ids;
-  }, [actions, logsByKey, periods, targetVersions, todayIslamicDate]);
+  const adaptingActionIds = useMemo<ReadonlySet<string>>(
+    () =>
+      getAdaptingActionIds({
+        actions,
+        periods,
+        targetVersions,
+        logsByKey,
+        todayIso: todayIslamicDate,
+      }),
+    [actions, logsByKey, periods, targetVersions, todayIslamicDate],
+  );
 
   useEffect(() => {
     if (typeof navigator === 'undefined') return;

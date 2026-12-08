@@ -37,6 +37,10 @@ Always read the authoritative specifications in `docs/` before making architectu
 - **Server-Only Database Access:** Browser never talks directly to Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys; Postgres RLS stays default-deny; `commit_sync_batch` RPC explicitly revokes `EXECUTE` from `PUBLIC`, `anon`, and `authenticated`.
 - **Server Runtime Standard (Docker / Node.js):** `src/server/*` targets standard **Node.js 20/22 Docker** (so battle-tested Node packages such as `web-push` are allowed), while `src/domain/*` stays 100% pure TypeScript with zero Node/DOM dependencies so Web, Desktop (`Tauri`), and Android (`Capacitor`) share it cleanly.
 - **UI & Accessibility:** Enforce `docs/02b-anti-ai-slop-guide.md`, `docs/02-ux-design-system.md` §6, Dual Desktop (`1440px`) + Mobile (`360px`) parity, and **zero music / melodic audio**.
+- **Anti-Monolith & Modularity Guardrail:**
+  - Keep cohesive source modules around **200–450 LOC** (**soft cap: `600` LOC**, **hard cap: `900` LOC** for new/refactored `.ts`/`.tsx` files, excluding static i18n/template dictionaries and immutable SQL migrations).
+  - Never append a new section, modal, workflow, or state domain into an existing file already over `600` LOC — extract a focused sub-component, hook, or service module instead.
+  - Keep all business formulas, score weights, eligibility predicates, and adaptation rules **single-source-of-truth in `src/domain/*`** — never duplicate domain math in `src/client/*` or `src/server/*`.
 
 ---
 
