@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { LoginPasswordSchema, NewPasswordSchema } from '@/domain/auth-rules';
 import { buildSessionSetCookieHeader } from '@/server/access/guard';
-import { jsonError, jsonOk, parseJsonBody } from '@/server/http/response';
+import {
+  MAX_AUTH_BODY_BYTES,
+  jsonError,
+  jsonOk,
+  parseJsonBody,
+} from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { changeUserPassword } from '@/server/services/auth-service';
 import {
@@ -30,6 +35,7 @@ export async function POST(req: Request): Promise<Response> {
         request,
         ChangePasswordBodySchema,
         requestId,
+        { maxBytes: MAX_AUTH_BODY_BYTES },
       );
       if (!body.ok) {
         return body.response;

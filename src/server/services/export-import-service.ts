@@ -296,6 +296,11 @@ export const ImportChunkInputSchema = z.object({
   remap_mode: ImportRemapModeSchema.optional(),
   bump_workspace_epoch: z.boolean().optional(),
   target_id_remap: z.record(z.string().uuid(), z.string().uuid()).optional(),
+  probe_action_ids: z.array(z.string().uuid()).max(MAX_ACTIONS_PER_USER).optional(),
+  probe_tv_ids: z
+    .array(z.string().uuid())
+    .max(MAX_TARGET_VERSIONS_PER_USER)
+    .optional(),
   settings: ImportSettingsSchema,
   periods: z.array(PeriodSchema).max(MAX_PERIODS_PER_USER).optional(),
   actions: z.array(ActionSchema).max(MAX_ACTIONS_PER_USER).optional(),
@@ -360,8 +365,17 @@ export async function processImportChunk(params: {
     incomingActions.length > 0 ||
     incomingTargets.length > 0;
 
-  // 2. Detect cross-user UUID collision OR prior deterministic remap on Chunk 1
-  if (hasSchemaEntities && remapMode !== 'deterministic_user_scope') {
+  // 2. Detect cross-user UUID collision OR prior deterministic remap ONCE on Chunk 1a
+  //    (when caller has not yet locked input.remap_mode). Including probe_action_ids
+  //    and probe_tv_ids ensures Chunk 1a decides remapMode across the ENTIRE backup
+  //    before writing any parent rows, preventing cross-chunk parent/child split-brain.
+  const hasProbeIds =
+    (input.probe_action_ids?.length ?? 0) > 0 ||
+    (input.probe_tv_ids?.length ?? 0) > 0;
+  if (
+    (hasSchemaEntities || hasProbeIds) &&
+    input.remap_mode === undefined
+  ) {
     const rawPeriodIds = Array.from(
       new Set([
         ...incomingPeriods.map((p) => p.id),
@@ -382,9 +396,15 @@ export async function processImportChunk(params: {
       new Set([
         ...incomingActions.map((a) => a.id),
         ...incomingTargets.map((tv) => tv.action_id),
+        ...(input.probe_action_ids ?? []),
       ]),
     );
-    const rawTvIds = Array.from(new Set(incomingTargets.map((tv) => tv.id)));
+    const rawTvIds = Array.from(
+      new Set([
+        ...incomingTargets.map((tv) => tv.id),
+        ...(input.probe_tv_ids ?? []),
+      ]),
+    );
 
     const probePeriodIds = Array.from(
       new Set([

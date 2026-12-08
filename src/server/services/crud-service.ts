@@ -598,6 +598,28 @@ export async function createAction(params: {
     );
   }
 
+  if (input.initial_target && initialTargetEffectiveFrom !== null) {
+    const { count: existingTvCount, error: tvCountErr } = await supabase
+      .from('target_versions')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', userId);
+    if (tvCountErr) {
+      throw new Error(
+        `Failed checking target_versions limit: ${tvCountErr.message}`,
+      );
+    }
+    if (
+      typeof existingTvCount === 'number' &&
+      existingTvCount >= MAX_TARGET_VERSIONS_PER_USER
+    ) {
+      throw new ServiceError(
+        409,
+        'ENTITY_LIMIT_REACHED',
+        `Maximum of ${MAX_TARGET_VERSIONS_PER_USER} target versions per account reached.`,
+      );
+    }
+  }
+
   const { data: insertedAction, error: insertErr } = await supabase
     .from('actions')
     .insert({ ...validated.data, user_id: userId })

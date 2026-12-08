@@ -356,7 +356,7 @@ export function resolveCellAvailability(
   log: Pick<DailyLog, 'availability_override'> | null | undefined,
   logDate: string,
 ): CellAvailability {
-  if (isActionArchivedOnDate(action, logDate)) {
+  if (!isActionActiveOnDate(action, logDate)) {
     return { isActive: false, isEnabled: false, reason: 'inactive' };
   }
 
@@ -561,7 +561,7 @@ export function getGoverningWindowForAction(
     if (
       !bound ||
       bound.side !== 'TIME_BOUND' ||
-      isPeriodArchivedOnDate(bound, logDate)
+      !isPeriodActiveOnDate(bound, logDate)
     ) {
       continue;
     }
@@ -658,7 +658,7 @@ function isEmptyEnabledCell(
 ): boolean {
   if (periodsById) {
     const period = periodsById.get(action.period_id);
-    if (!period || isPeriodArchivedOnDate(period, logDate)) {
+    if (!period || !isPeriodActiveOnDate(period, logDate)) {
       return false;
     }
   }
@@ -693,7 +693,7 @@ export function planMosqueDone(params: {
     if (
       !period ||
       period.side !== 'TIME_BOUND' ||
-      isPeriodArchivedOnDate(period, logDate)
+      !isPeriodActiveOnDate(period, logDate)
     ) {
       return [];
     }
@@ -758,7 +758,7 @@ export function planPeriodDone(params: {
 
   const targetPeriod = periodsById?.get(periodId);
   if (periodsById) {
-    if (!targetPeriod || isPeriodArchivedOnDate(targetPeriod, logDate)) {
+    if (!targetPeriod || !isPeriodActiveOnDate(targetPeriod, logDate)) {
       return [];
     }
   }
@@ -767,7 +767,7 @@ export function planPeriodDone(params: {
   const sortedActiveTimePeriodIds = periods
     ? periods
         .filter(
-          (p) => p.side === 'TIME_BOUND' && !isPeriodArchivedOnDate(p, logDate),
+          (p) => p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, logDate),
         )
         .sort((a, b) => a.sort_order - b.sort_order)
         .map((p) => p.id)
@@ -790,7 +790,7 @@ export function planPeriodDone(params: {
           if (!periodsById) return true;
           const p = periodsById.get(id);
           return Boolean(
-            p && p.side === 'TIME_BOUND' && !isPeriodArchivedOnDate(p, logDate),
+            p && p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, logDate),
           );
         });
         if (boundIds.length > 0 && !action.supports_percentage) {
@@ -967,7 +967,7 @@ export function planExcuseDay(params: {
 
   for (const action of sorted) {
     const period = periodsById.get(action.period_id);
-    if (!period || isPeriodArchivedOnDate(period, logDate)) continue;
+    if (!period || !isPeriodActiveOnDate(period, logDate)) continue;
     const log = logsByKey.get(makeCellKey(action.id, logDate));
     const availability = resolveCellAvailability(action, log, logDate);
     if (!availability.isActive || !availability.isEnabled) continue;

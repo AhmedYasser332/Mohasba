@@ -142,16 +142,31 @@ function prepareIncomingLog(params: {
   action: Action;
   targetVersions: readonly TargetVersion[];
   serverNow: string;
+  allowBeforeActiveFrom?: boolean;
 }):
   | { ok: true; prepared: PreparedIncomingLog }
   | { ok: false; code: string; error: string } {
-  const { incoming, action, targetVersions, serverNow } = params;
+  const {
+    incoming,
+    action,
+    targetVersions,
+    serverNow,
+    allowBeforeActiveFrom = false,
+  } = params;
 
   if (incoming.action_id !== action.id) {
     return {
       ok: false,
       code: 'ACTION_ID_MISMATCH',
       error: 'Log action_id does not match action.',
+    };
+  }
+
+  if (!allowBeforeActiveFrom && incoming.log_date < action.active_from) {
+    return {
+      ok: false,
+      code: 'LOG_DATE_BEFORE_ACTIVE_FROM',
+      error: `log_date ${incoming.log_date} is before action active_from ${action.active_from}.`,
     };
   }
 
@@ -520,6 +535,9 @@ export function resolveImportMerge(params: {
     action,
     targetVersions,
     serverNow,
+    // Legacy backups exported before v2.1.6 may contain pre-active_from rows;
+    // allow restoring them cleanly while live /api/sync strictly enforces active_from.
+    allowBeforeActiveFrom: true,
   });
 
   if (!prep.ok) {

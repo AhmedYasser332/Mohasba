@@ -35,6 +35,9 @@ export async function unlinkGoogleAccount(params: {
       status: 429,
       code: 'RATE_LIMITED',
       message: 'Too many authentication attempts. Try again shortly.',
+      headers: {
+        'Retry-After': String(Math.max(1, rateState.retryAfterSec)),
+      },
     };
   }
 
@@ -85,11 +88,22 @@ export async function unlinkGoogleAccount(params: {
 
   const valid = await verifyPassword(currentPassword, storedHash);
   if (!valid) {
-    await recordRateLimitFailure(
+    const failure = await recordRateLimitFailure(
       supabase,
       pwBucket,
       RATE_LIMIT_POLICIES.pwChangeUser,
     );
+    if (failure.nowLocked) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: 'Too many authentication attempts. Try again shortly.',
+        headers: {
+          'Retry-After': String(Math.max(1, failure.retryAfterSec)),
+        },
+      };
+    }
     return {
       ok: false,
       status: 401,

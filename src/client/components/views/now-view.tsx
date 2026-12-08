@@ -5,7 +5,7 @@ import {
   AR_STRINGS,
   DAILY_WRAPUP_TAB_ID,
   getIsoDayOfWeek,
-  isActionArchivedOnDate,
+  isActionActiveOnDate,
   resolveDisabledDaysForDate,
   type Action,
   type Period,
@@ -442,7 +442,7 @@ export function NowView({
     const periodActions = actions.filter(
       (a) =>
         a.period_id === lastTimePeriod.id &&
-        !isActionArchivedOnDate(a, selectedDate),
+        isActionActiveOnDate(a, selectedDate),
     );
     if (periodActions.length === 0) return false;
     return periodActions.every((act) => {

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import {
   AR_STRINGS,
+  isActionActiveOnDate,
   makeCellKey,
   type Action,
   type AvailabilityOverride,
@@ -379,15 +380,17 @@ export function snapshotCellFromDisplay(
 }
 
 export function isCellPostArchived(action: Action, logDate: string): boolean {
-  return action.archived_at !== null && logDate > action.archived_at;
+  return !isActionActiveOnDate(action, logDate);
 }
 
 export function isVisibleInWeek(
-  item: { archived_at: string | null },
+  item: { active_from?: string; archived_at: string | null },
   weekDates: readonly string[],
 ): boolean {
-  return (
-    item.archived_at === null || weekDates.some((d) => d <= item.archived_at!)
+  return weekDates.some(
+    (d) =>
+      (item.active_from === undefined || d >= item.active_from) &&
+      (item.archived_at === null || d <= item.archived_at),
   );
 }
 

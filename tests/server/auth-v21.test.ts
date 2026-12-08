@@ -314,6 +314,54 @@ function createAuthMockSupabase(options: MockDbOptions = {}) {
     if (options.rpcImpl) {
       return options.rpcImpl(fn, args);
     }
+    if (fn === 'consume_reset_token_and_reset_password_atomic') {
+      const u = users.find((x) => x.id === args.p_user_id);
+      if (!u || u.is_active !== true) {
+        return { data: { outcome: 'inactive' }, error: null };
+      }
+      const nowMs = Date.now();
+      const tok = resetTokens.find(
+        (t) =>
+          t.user_id === args.p_user_id &&
+          t.token_hash === args.p_token_hash &&
+          t.used_at === null &&
+          Date.parse(String(t.expires_at)) > nowMs,
+      );
+      if (!tok) {
+        return { data: { outcome: 'invalid_token' }, error: null };
+      }
+      tok.used_at = new Date(nowMs).toISOString();
+      const nextVer = Number(u.session_version ?? 1) + 1;
+      u.password_hash = args.p_new_password_hash;
+      u.session_version = nextVer;
+      for (let i = pushSubscriptions.length - 1; i >= 0; i -= 1) {
+        const sub = pushSubscriptions[i]!;
+        if (sub.user_id === u.id && Number(sub.session_version) < nextVer) {
+          pushSubscriptions.splice(i, 1);
+        }
+      }
+      for (let i = resetTokens.length - 1; i >= 0; i -= 1) {
+        const other = resetTokens[i]!;
+        if (other.user_id === u.id && other.used_at === null) {
+          resetTokens.splice(i, 1);
+        }
+      }
+      return {
+        data: {
+          outcome: 'ok',
+          user: {
+            id: u.id,
+            username: u.username,
+            display_name: u.display_name ?? null,
+            password_hash: u.password_hash,
+            google_sub: u.google_sub ?? null,
+            google_email: u.google_email ?? null,
+            session_version: nextVer,
+          },
+        },
+        error: null,
+      };
+    }
     return {
       data: {
         outcome: 'created',
@@ -922,11 +970,11 @@ describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Un
     }
     expect(activeMock.users[0]?.session_version).toBe(4);
     expect(
-      activeMock.ops.some(
-        (o) =>
-          o.table === 'push_subscriptions' &&
-          o.op === 'delete' &&
-          o.filters['lt:session_version'] === 4,
+      activeMock.rpcCalls.some(
+        (c) =>
+          c.fn === 'consume_reset_token_and_reset_password_atomic' &&
+          c.args.p_user_id === USER_ID &&
+          c.args.p_token_hash === tokenHash,
       ),
     ).toBe(true);
     expect(activeMock.notifications.length).toBe(1);

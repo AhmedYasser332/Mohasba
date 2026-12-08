@@ -71,7 +71,7 @@ describe('lifecycle & bulk planners', () => {
       (a) => a.id === STARTER_PACK_ACTION_IDS.FRIDAY_KAHF_AND_SUNAN,
     )!;
 
-    it('allows editing pre-active_from and future dates while keeping archived_at locked and analytics/qadaa lifecycle helpers bounded', () => {
+    it('locks both pre-active_from and post-archived_at dates as INACTIVE consistently with analytics/qadaa lifecycle helpers', () => {
       const fajrFard = actions.find(
         (a) => a.id === STARTER_PACK_ACTION_IDS.FAJR_FARD,
       )!;
@@ -80,13 +80,13 @@ describe('lifecycle & bulk planners', () => {
         active_from: '2026-11-05',
         archived_at: '2026-11-15',
       };
-      // Pre-active_from date is editable (NOT locked as INACTIVE)
+      // Pre-active_from date is locked as INACTIVE (unified with analytics & qadaa)
       expect(
         resolveCellAvailability(archivedAction, null, '2026-11-04').isActive,
-      ).toBe(true);
+      ).toBe(false);
       expect(
         getEffectiveCellState(archivedAction, null, '2026-11-04', true),
-      ).toBe('UNLOGGED_EXPIRED');
+      ).toBe('INACTIVE');
       expect(
         getEffectiveCellState(
           archivedAction,
@@ -94,8 +94,15 @@ describe('lifecycle & bulk planners', () => {
           '2026-11-04',
           true,
         ),
-      ).toBe('DONE');
-      // Lifecycle helper still excludes pre-active_from for analytics & 48h catch-up
+      ).toBe('INACTIVE');
+      // Active date within [active_from, archived_at] remains editable
+      expect(
+        resolveCellAvailability(archivedAction, null, '2026-11-05').isActive,
+      ).toBe(true);
+      expect(
+        getEffectiveCellState(archivedAction, null, '2026-11-05', true),
+      ).toBe('UNLOGGED_EXPIRED');
+      // Lifecycle helper matches availability identically
       expect(isActionActiveOnDate(archivedAction, '2026-11-04')).toBe(false);
       expect(
         isPeriodActiveOnDate(
@@ -451,9 +458,9 @@ describe('lifecycle & bulk planners', () => {
       );
     });
 
-    it('planMosqueDone, planPeriodDone, and planNormalDay work on pre-active_from and future dates while respecting archived_at', () => {
+    it('planMosqueDone, planPeriodDone, and planNormalDay skip pre-active_from and archived_at while working on active/future dates', () => {
       const wednesdayPack = buildStarterPack('2026-11-25');
-      // Pre-active_from Saturday (2026-11-21) & future Friday (2026-11-27)
+      // Pre-active_from Saturday (2026-11-21) & active future Friday (2026-11-27)
       const preActiveSat = '2026-11-21';
       const futureFri = '2026-11-27';
 
@@ -464,9 +471,7 @@ describe('lifecycle & bulk planners', () => {
         periods: wednesdayPack.periods,
         logsByKey: new Map(),
       });
-      expect(preActiveMosque.map((p) => p.action_id)).toContain(
-        STARTER_PACK_ACTION_IDS.ISHA_FARD,
-      );
+      expect(preActiveMosque).toEqual([]);
 
       const futurePeriod = planPeriodDone({
         periodId: STARTER_PACK_PERIOD_IDS.ISHA_QIYAM,
@@ -485,9 +490,7 @@ describe('lifecycle & bulk planners', () => {
         periods: wednesdayPack.periods,
         logsByKey: new Map(),
       });
-      expect(preActiveNormal.map((p) => p.action_id)).toContain(
-        STARTER_PACK_ACTION_IDS.QURAN_WIRD,
-      );
+      expect(preActiveNormal).toEqual([]);
 
       // Post-archived_at still returns empty for archived actions/periods
       const archivedPeriods = wednesdayPack.periods.map((p) =>

@@ -48,6 +48,7 @@ export async function POST(req: Request): Promise<Response> {
           code: result.code,
           message: result.message,
           requestId,
+          headers: result.headers,
         });
       }
 

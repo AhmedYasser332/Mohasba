@@ -119,6 +119,7 @@ export function MohasbaAppShell() {
     retryAttentionItem,
     discardAttentionItem,
     exportAndDiscardAttentionItem,
+    buildOfflineExport,
     login,
     register,
     completeGoogleSignup,
@@ -675,6 +676,26 @@ export function MohasbaAppShell() {
               onRegister={register}
               onCompleteGoogleSignup={completeGoogleSignup}
               onResetPasswordWithToken={resetPasswordWithToken}
+              onDownloadEmergencyExport={async () => {
+                try {
+                  const data = await buildOfflineExport();
+                  downloadJsonBlob(
+                    data,
+                    `mohasba-emergency-${new Date().toISOString().slice(0, 10)}.json`,
+                  );
+                  setShellMessage(
+                    `تم تنزيل نسخة الطوارئ المحلية (${data.daily_logs.length} سجل / ${data.pending_outbox.length} معلق).`,
+                  );
+                  setShellMessageAutoClear(true);
+                  setShellMessageSeq((prev) => prev + 1);
+                } catch {
+                  setShellMessage(
+                    'تعذر إنشاء نسخة الطوارئ من التخزين المحلي على هذا الجهاز.',
+                  );
+                  setShellMessageAutoClear(false);
+                  setShellMessageSeq((prev) => prev + 1);
+                }
+              }}
               onClearLocalOfflineData={clearLocalOfflineData}
               onSuccess={clearShellNotices}
             />

@@ -10,12 +10,12 @@ import {
 } from '@/domain';
 
 describe('domain/changelog', () => {
-  it('defines APP_VERSION 2.1.5 and structured 2.1.5 + 2.1.4 + 2.1.3 + 2.1.2 + 2.1.1 + 2.1.0 + 2.0.0 releases', () => {
-    expect(APP_VERSION).toBe('2.1.5');
-    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(7);
+  it('defines APP_VERSION 2.1.6 and structured 2.1.6 + 2.1.5 + 2.1.4 + 2.1.3 + 2.1.2 + 2.1.1 + 2.1.0 + 2.0.0 releases', () => {
+    expect(APP_VERSION).toBe('2.1.6');
+    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(8);
 
     const latest = CHANGELOG_RELEASES[0];
-    expect(latest?.version).toBe('2.1.5');
+    expect(latest?.version).toBe('2.1.6');
     expect(latest?.kind).toBe('patch');
     expect(latest?.highlights.length).toBeGreaterThan(0);
 
@@ -155,7 +155,8 @@ describe('domain/changelog', () => {
     expect(hasUnreadChangelog('2.1.2')).toBe(true);
     expect(hasUnreadChangelog('2.1.3')).toBe(true);
     expect(hasUnreadChangelog('2.1.4')).toBe(true);
-    expect(hasUnreadChangelog('2.1.5')).toBe(false);
+    expect(hasUnreadChangelog('2.1.5')).toBe(true);
+    expect(hasUnreadChangelog('2.1.6')).toBe(false);
     expect(hasUnreadChangelog('2.2.0')).toBe(false);
   });
 });

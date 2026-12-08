@@ -3,8 +3,8 @@
 import React from 'react';
 import {
   AR_STRINGS,
-  isActionArchivedOnDate,
-  isPeriodArchivedOnDate,
+  isActionActiveOnDate,
+  isPeriodActiveOnDate,
   planMosqueDone,
   planPeriodDone,
   type Action,
@@ -183,7 +183,7 @@ export function NowPeriodPanel({
   const periodActions = actions
     .filter(
       (a) =>
-        a.period_id === period.id && !isActionArchivedOnDate(a, selectedDate),
+        a.period_id === period.id && isActionActiveOnDate(a, selectedDate),
     )
     .sort((a, b) => a.sort_order - b.sort_order);
 
@@ -196,11 +196,11 @@ export function NowPeriodPanel({
               return false;
             }
             if (a.period_id === period.id) return false;
-            if (isActionArchivedOnDate(a, selectedDate)) return false;
+            if (!isActionActiveOnDate(a, selectedDate)) return false;
             const parentPeriod = periodsById.get(a.period_id);
             if (
               !parentPeriod ||
-              isPeriodArchivedOnDate(parentPeriod, selectedDate)
+              !isPeriodActiveOnDate(parentPeriod, selectedDate)
             ) {
               return false;
             }

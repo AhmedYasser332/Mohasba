@@ -45,6 +45,7 @@ export type AuthProfileResult =
       status: number;
       code: string;
       message: string;
+      headers?: Record<string, string>;
     };
 
 export interface AuthSystemPolicy {

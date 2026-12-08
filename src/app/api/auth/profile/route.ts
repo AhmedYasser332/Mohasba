@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { DisplayNameSchema } from '@/domain/auth-rules';
-import { jsonError, jsonOk, parseJsonBody } from '@/server/http/response';
+import {
+  MAX_AUTH_BODY_BYTES,
+  jsonError,
+  jsonOk,
+  parseJsonBody,
+} from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { updateUserProfile } from '@/server/services/auth-service';
 
@@ -23,6 +28,7 @@ export async function PATCH(req: Request): Promise<Response> {
         request,
         UpdateProfileBodySchema,
         requestId,
+        { maxBytes: MAX_AUTH_BODY_BYTES },
       );
       if (!body.ok) {
         return body.response;

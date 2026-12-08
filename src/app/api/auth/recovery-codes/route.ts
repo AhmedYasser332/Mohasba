@@ -8,7 +8,10 @@ import {
 } from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { regenerateUserRecoveryCodes } from '@/server/services/auth-service';
-import { verifyGoogleReauthFromRequest } from '@/server/services/google-oauth';
+import {
+  buildClearGoogleReauthCookieHeader,
+  verifyGoogleReauthFromRequest,
+} from '@/server/services/google-oauth';
 import { countUnusedRecoveryCodes } from '@/server/services/recovery-codes';
 
 export const dynamic = 'force-dynamic';
@@ -82,13 +85,21 @@ export async function POST(req: Request): Promise<Response> {
         });
       }
 
+      const headers = new Headers();
+      if (googleReauthValid) {
+        headers.append(
+          'Set-Cookie',
+          buildClearGoogleReauthCookieHeader(request, config),
+        );
+      }
+
       return jsonOk(
         {
           ok: true,
           recovery_codes: result.recoveryCodes,
           remaining_count: result.remainingCount,
         },
-        { requestId },
+        { requestId, headers },
       );
     },
   );

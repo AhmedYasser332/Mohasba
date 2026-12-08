@@ -41,7 +41,13 @@ import { ServiceError } from '../errors';
 import { writeAuditLog } from '../observability/logger';
 import { assertValidIanaTimezone } from '../validation';
 import { toAuthUser } from './auth-service';
-import { updateSettings, type SettingsPatchSchema } from './crud-service';
+import {
+  MAX_ACTIONS_PER_USER,
+  MAX_PERIODS_PER_USER,
+  MAX_TARGET_VERSIONS_PER_USER,
+  updateSettings,
+  type SettingsPatchSchema,
+} from './crud-service';
 
 const LAST_SEEN_THROTTLE_MS = 15 * 60 * 1000;
 
@@ -601,6 +607,31 @@ export async function mergeTemplateIntoWorkspace(params: {
     excludedActionIds,
     userId,
   });
+
+  if (existingPeriods.length + plan.newPeriods.length > MAX_PERIODS_PER_USER) {
+    throw new ServiceError(
+      409,
+      'ENTITY_LIMIT_REACHED',
+      `Template merge would exceed maximum of ${MAX_PERIODS_PER_USER} periods per account.`,
+    );
+  }
+  if (existingActions.length + plan.newActions.length > MAX_ACTIONS_PER_USER) {
+    throw new ServiceError(
+      409,
+      'ENTITY_LIMIT_REACHED',
+      `Template merge would exceed maximum of ${MAX_ACTIONS_PER_USER} actions per account.`,
+    );
+  }
+  if (
+    existingTargetVersionIds.length + plan.newTargetVersions.length >
+    MAX_TARGET_VERSIONS_PER_USER
+  ) {
+    throw new ServiceError(
+      409,
+      'ENTITY_LIMIT_REACHED',
+      `Template merge would exceed maximum of ${MAX_TARGET_VERSIONS_PER_USER} target versions per account.`,
+    );
+  }
 
   if (
     plan.newPeriods.length > 0 ||

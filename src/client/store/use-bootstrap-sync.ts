@@ -517,14 +517,52 @@ export function useBootstrapSync({
             }
           }
 
-          const idbStart = performance.now();
-          const mergeRes = await engine.mergeBootstrapIntoIdb(
-            effectivePayload,
-            {
-              isDelta: effectiveIsDelta,
+          let idbStart = performance.now();
+          let mergeRes = await engine.mergeBootstrapIntoIdb(effectivePayload, {
+            isDelta: effectiveIsDelta,
+            forceReplaceEpoch: options.forceReplaceEpoch,
+          });
+          if (
+            !mergeRes.applied &&
+            mergeRes.reason === 'epoch_requires_full_bootstrap'
+          ) {
+            const fullRes = await fetchWithTimeout('/api/bootstrap', {
+              method: 'GET',
+              credentials: 'same-origin',
+              cache: 'no-store',
+              signal: controller.signal,
+            });
+            if (
+              epoch !== sessionEpochRef.current ||
+              controller.signal.aborted
+            ) {
+              return false;
+            }
+            if (fullRes.status === 401) {
+              await fullRes.body?.cancel().catch(() => {});
+              await engine.markAuthRequired('AUTH_REQUIRED');
+              setEpochMismatch(null);
+              setAuthStatus('locked');
+              return false;
+            }
+            if (!fullRes.ok) {
+              await fullRes.body?.cancel().catch(() => {});
+              return false;
+            }
+            effectivePayload = (await fullRes.json()) as BootstrapPayload;
+            effectiveIsDelta = false;
+            if (
+              epoch !== sessionEpochRef.current ||
+              controller.signal.aborted
+            ) {
+              return false;
+            }
+            idbStart = performance.now();
+            mergeRes = await engine.mergeBootstrapIntoIdb(effectivePayload, {
+              isDelta: false,
               forceReplaceEpoch: options.forceReplaceEpoch,
-            },
-          );
+            });
+          }
           const idbMs = performance.now() - idbStart;
           if (!mergeRes.applied) {
             if (mergeRes.reason === 'workspace_epoch_mismatch') {

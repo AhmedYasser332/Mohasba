@@ -7,8 +7,8 @@ import {
   AR_STRINGS,
   DisplayNameSchema,
   LoginPasswordSchema,
-  NewPasswordSchema,
   UsernameSchema,
+  getNewPasswordValidationErrorAr,
   type AllowedAuthMethods,
   type AuthUser,
   type RegistrationMode,
@@ -139,7 +139,7 @@ function mapAuthErrorToArabic(
     case 'NETWORK_ERROR':
       return 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.';
     case 'VALIDATION_ERROR':
-      return 'تأكد من صحة الحقول المدخلة (اسم المستخدم 3-24 حرفاً إنجليزياً، وكلمة المرور 6 أحرف على الأقل).';
+      return 'تأكد من صحة الحقول المدخلة (اسم المستخدم 3-24 حرفاً إنجليزياً، وكلمة المرور 8 أحرف على الأقل وليست كلمة شائعة).';
     default:
       return fallbackMessage ?? 'تعذر إتمام العملية — حاول مرة أخرى.';
   }
@@ -277,6 +277,7 @@ export function AuthGate({
   onRegister,
   onCompleteGoogleSignup,
   onResetPasswordWithToken,
+  onDownloadEmergencyExport,
   onClearLocalOfflineData,
   onSuccess,
 }: AuthGateProps) {
@@ -542,8 +543,9 @@ export function AuthGate({
       }
     }
 
-    if (!NewPasswordSchema.safeParse(password).success) {
-      setErrorText('كلمة المرور يجب أن تكون 6 أحرف على الأقل (حتى 128 حرفاً).');
+    const registerPwError = getNewPasswordValidationErrorAr(password);
+    if (registerPwError) {
+      setErrorText(registerPwError);
       return;
     }
     if (password !== confirmPassword) {
@@ -684,8 +686,9 @@ export function AuthGate({
       setErrorText('رابط إعادة تعيين كلمة المرور غير صالح.');
       return;
     }
-    if (!NewPasswordSchema.safeParse(resetPassword).success) {
-      setErrorText('كلمة المرور يجب أن تكون 6 أحرف على الأقل (حتى 128 حرفاً).');
+    const resetPwError = getNewPasswordValidationErrorAr(resetPassword);
+    if (resetPwError) {
+      setErrorText(resetPwError);
       return;
     }
     if (resetPassword !== resetConfirmPassword) {
@@ -738,21 +741,35 @@ export function AuthGate({
       <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border-hairline)]">
         <span className="panel-meta nums">
           يوجد {outboxCount} تعديل محلي بانتظار المزامنة على هذا الجهاز. سجّل الدخول
-          بنفس الحساب لإكمال مزامنتها تلقائياً، أو امسح البيانات المحلية قبل الدخول
-          بحساب آخر.
+          بنفس الحساب لإكمال مزامنتها تلقائياً، أو نزّل نسخة طوارئ قبل مسح البيانات
+          المحلية.
         </span>
-        {onClearLocalOfflineData && (
-          <button
-            type="button"
-            className="btn min-h-[44px]"
-            data-testid="auth-clear-local-data-btn"
-            onClick={() => {
-              void onClearLocalOfflineData();
-            }}
-          >
-            <span>مسح البيانات المحلية والمتابعة لحساب آخر</span>
-          </button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {onDownloadEmergencyExport && (
+            <button
+              type="button"
+              className="btn min-h-[44px]"
+              data-testid="auth-emergency-export-btn"
+              onClick={() => {
+                void onDownloadEmergencyExport();
+              }}
+            >
+              <span>تنزيل نسخة الطوارئ (JSON)</span>
+            </button>
+          )}
+          {onClearLocalOfflineData && (
+            <button
+              type="button"
+              className="btn min-h-[44px]"
+              data-testid="auth-clear-local-data-btn"
+              onClick={() => {
+                void onClearLocalOfflineData();
+              }}
+            >
+              <span>مسح البيانات المحلية والمتابعة لحساب آخر</span>
+            </button>
+          )}
+        </div>
       </div>
     ) : null;
 
@@ -870,7 +887,7 @@ export function AuthGate({
                 )}
               </button>
             </div>
-            <span className="auth-field-help">6 أحرف على الأقل.</span>
+            <span className="auth-field-help">8 أحرف على الأقل.</span>
           </label>
 
           <label className="field-label">
@@ -1314,7 +1331,7 @@ export function AuthGate({
                 </button>
               </div>
               {tab === 'register' && (
-                <span className="auth-field-help">6 أحرف على الأقل.</span>
+                <span className="auth-field-help">8 أحرف على الأقل.</span>
               )}
             </label>
 

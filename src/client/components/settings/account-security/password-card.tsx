@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { AR_STRINGS, NewPasswordSchema } from '@/domain';
+import { AR_STRINGS, getNewPasswordValidationErrorAr } from '@/domain';
 import { useMohasba } from '../../../store/mohasba-provider';
 import { IconLock } from '../../icons';
 import { GoogleReauthBanner, type FeedbackMessage } from './google-shared';
@@ -50,10 +50,10 @@ export function PasswordCard({
       setPwFeedback({ text: 'أدخل كلمة المرور الحالية.', isError: true });
       return;
     }
-    const parsedPw = NewPasswordSchema.safeParse(newPassword);
-    if (!parsedPw.success) {
+    const pwError = getNewPasswordValidationErrorAr(newPassword);
+    if (pwError) {
       setPwFeedback({
-        text: 'كلمة المرور الجديدة يجب أن تكون بين 6 و 128 حرفاً.',
+        text: pwError,
         isError: true,
       });
       return;
@@ -149,7 +149,7 @@ export function PasswordCard({
               </span>
               <span className="settings-row-desc">
                 {hasPassword
-                  ? 'استخدم كلمة مرور قوية لا تقل عن 6 أحرف.'
+                  ? 'استخدم كلمة مرور قوية لا تقل عن 8 أحرف.'
                   : 'يتطلب تأكيد هويتك عبر Google أولاً لحماية حسابك قبل تعيين كلمة المرور.'}
               </span>
             </div>
@@ -217,7 +217,7 @@ export function PasswordCard({
                   </div>
                 )}
                 <label className="field-label">
-                  <span>كلمة المرور الجديدة (6 أحرف على الأقل)</span>
+                  <span>كلمة المرور الجديدة (8 أحرف على الأقل)</span>
                   <input
                     type="password"
                     className="field-input"

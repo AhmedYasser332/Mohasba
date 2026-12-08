@@ -26,7 +26,10 @@ export async function mergeBootstrapIntoIdbOp(
   options: { isDelta?: boolean; forceReplaceEpoch?: boolean } = {},
 ): Promise<{
   applied: boolean;
-  reason?: 'aborted' | 'workspace_epoch_mismatch';
+  reason?:
+    | 'aborted'
+    | 'workspace_epoch_mismatch'
+    | 'epoch_requires_full_bootstrap';
   serverWorkspaceEpoch?: number;
   skippedDirtyCells: string[];
   mergedLogCount: number;
@@ -84,6 +87,24 @@ export async function mergeBootstrapIntoIdbOp(
           return {
             applied: false,
             reason: 'workspace_epoch_mismatch' as const,
+            serverWorkspaceEpoch: serverEpoch,
+            skippedDirtyCells: [] as string[],
+            mergedLogCount: 0,
+            aborted: true,
+          };
+        }
+
+        // Delta-vs-Epoch Race Guard: even when outboxItems became empty mid-flight,
+        // NEVER advance localEpoch from a delta payload without clearing logsStore via a full bootstrap.
+        if (
+          !forceReplaceEpoch &&
+          localEpoch !== null &&
+          serverEpoch !== localEpoch &&
+          isDelta
+        ) {
+          return {
+            applied: false,
+            reason: 'epoch_requires_full_bootstrap' as const,
             serverWorkspaceEpoch: serverEpoch,
             skippedDirtyCells: [] as string[],
             mergedLogCount: 0,

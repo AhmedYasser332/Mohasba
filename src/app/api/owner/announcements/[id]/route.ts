@@ -1,8 +1,7 @@
 import { z } from 'zod';
-import { requireOwner } from '@/server/access/guard';
 import { ServiceError } from '@/server/errors';
 import { jsonOk, parseJsonBody } from '@/server/http/response';
-import { handleAuthedAppRoute } from '@/server/http/route-handler';
+import { handleOwnerAppRoute } from '@/server/http/route-handler';
 import {
   UpdateAnnouncementSchema,
   deleteOwnerAnnouncement,
@@ -17,7 +16,7 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  return handleAuthedAppRoute(
+  return handleOwnerAppRoute(
     req,
     {
       route: '/api/owner/announcements/[id]',
@@ -25,9 +24,6 @@ export async function PATCH(
       requireJsonContentType: true,
     },
     async ({ req: request, requestId, supabase, user }) => {
-      const denied = requireOwner(user, requestId);
-      if (denied) return denied;
-
       const { id } = await context.params;
       if (!UuidSchema.safeParse(id).success) {
         throw new ServiceError(
@@ -63,7 +59,7 @@ export async function DELETE(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  return handleAuthedAppRoute(
+  return handleOwnerAppRoute(
     req,
     {
       route: '/api/owner/announcements/[id]',
@@ -71,9 +67,6 @@ export async function DELETE(
       requireJsonContentType: false,
     },
     async ({ requestId, supabase, user }) => {
-      const denied = requireOwner(user, requestId);
-      if (denied) return denied;
-
       const { id } = await context.params;
       if (!UuidSchema.safeParse(id).success) {
         throw new ServiceError(

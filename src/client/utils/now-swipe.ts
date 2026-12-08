@@ -1,7 +1,7 @@
 import {
   DAILY_WRAPUP_TAB_ID,
   addDaysIso,
-  isPeriodArchivedOnDate,
+  isPeriodActiveOnDate,
   type Period,
 } from '@/domain';
 
@@ -18,11 +18,11 @@ export function getOrderedPeriodIdsForDate(
   isoDate: string,
 ): string[] {
   const timeBound = periods
-    .filter((p) => p.side === 'TIME_BOUND' && !isPeriodArchivedOnDate(p, isoDate))
+    .filter((p) => p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, isoDate))
     .sort((a, b) => a.sort_order - b.sort_order);
   const dailyGroups = periods
     .filter(
-      (p) => p.side === 'DAILY_GROUP' && !isPeriodArchivedOnDate(p, isoDate),
+      (p) => p.side === 'DAILY_GROUP' && isPeriodActiveOnDate(p, isoDate),
     )
     .sort((a, b) => a.sort_order - b.sort_order);
   return [

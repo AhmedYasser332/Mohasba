@@ -647,11 +647,13 @@ export async function sendTestWebPush(params: {
   );
   const bucket = await checkRateLimitBucket(supabase, bucketKey, nowMs);
   if (bucket.locked) {
+    const retryAfterSec = Math.max(1, bucket.retryAfterSec);
     throw new ServiceError(
       429,
       'RATE_LIMITED',
       'Too many test push requests. Please wait before trying again.',
-      { retry_after_sec: bucket.retryAfterSec },
+      { retry_after_sec: retryAfterSec },
+      { 'Retry-After': String(retryAfterSec) },
     );
   }
 

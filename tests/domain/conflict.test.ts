@@ -385,8 +385,9 @@ describe('conflict resolution & import merge', () => {
     expect(rejected.kind).toBe('rejected');
   });
 
-  it('commits pre-active_from backfill and future-date mutations cleanly in sync and import', () => {
-    // Action onboarded Wednesday 2026-11-25; user backfills Saturday 2026-11-21 and pre-marks Friday 2026-11-27
+  it('rejects pre-active_from writes while allowing active and future-date mutations in sync and import', () => {
+    // Action onboarded Wednesday 2026-11-25; pre-active_from Saturday 2026-11-21 is rejected
+    // so sync/import stay 100% consistent with analytics & qadaa active_from bounds.
     const onboardedAction: Action = {
       ...quranAction,
       active_from: '2026-11-25',
@@ -405,11 +406,9 @@ describe('conflict resolution & import merge', () => {
       targetVersions,
       serverNow: '2026-11-25T10:01:00.000Z',
     });
-    expect(preActiveSync.kind).toBe('commit');
-    if (preActiveSync.kind === 'commit') {
-      expect(preActiveSync.resolution).toBe('fast_path_create');
-      expect(preActiveSync.item.log_date).toBe('2026-11-21');
-      expect(preActiveSync.item.status).toBe('DONE');
+    expect(preActiveSync.kind).toBe('rejected');
+    if (preActiveSync.kind === 'rejected') {
+      expect(preActiveSync.code).toBe('LOG_DATE_BEFORE_ACTIVE_FROM');
     }
 
     const futureSync = resolveSyncConflict({
@@ -432,6 +431,7 @@ describe('conflict resolution & import merge', () => {
       expect(futureSync.item.status).toBe('DONE');
     }
 
+    // Legacy backups exported before v2.1.6 remain restorable cleanly in resolveImportMerge
     const preActiveImport = resolveImportMerge({
       existingRow: null,
       importedRow: {

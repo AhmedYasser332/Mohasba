@@ -37,13 +37,13 @@ export async function POST(req: Request): Promise<Response> {
         return body.response;
       }
 
-      // Rate-limit initial/schema chunks strictly and continuation chunks with a generous
-      // ceiling so multi-chunk restores succeed while preventing unthrottled spam.
+      // Rate-limit schema/settings chunks strictly (never trusting client-supplied
+      // remap_mode to downgrade the bucket) and reserve the generous continuation
+      // bucket exclusively for target_versions-only and daily_logs-only chunks.
       const isInitialChunk = Boolean(
         body.data.settings ||
           (body.data.periods && body.data.periods.length > 0) ||
-          (body.data.actions && body.data.actions.length > 0) ||
-          (body.data.target_versions && body.data.target_versions.length > 0),
+          (body.data.actions && body.data.actions.length > 0),
       );
       const bucketPrefix = isInitialChunk ? 'import' : 'import_cont';
       const policy = isInitialChunk

@@ -43,18 +43,19 @@ export async function resetPasswordWithToken(params: {
   const rateSalt = config.sessionSecret ?? config.cronSecret;
   const userHash = await hashRateLimitInput(username, rateSalt);
   const ipBucket = ipHash ? `reset:ip:${ipHash}` : null;
-  const ipUserBucket = ipHash
-    ? `reset:ip_user:${ipHash}:${userHash}`
-    : `reset:user:${userHash}`;
+  const userBucket = `reset:user:${userHash}`;
+  const ipUserBucket = ipHash ? `reset:ip_user:${ipHash}:${userHash}` : null;
 
-  const [ipRate, ipUserRate] = await Promise.all([
+  const [ipRate, userRate, ipUserRate] = await Promise.all([
     checkRateLimitBucket(supabase, ipBucket),
+    checkRateLimitBucket(supabase, userBucket),
     checkRateLimitBucket(supabase, ipUserBucket),
   ]);
 
-  if (ipRate.locked || ipUserRate.locked) {
+  if (ipRate.locked || userRate.locked || ipUserRate.locked) {
     const retryAfterSec = Math.max(
       ipRate.retryAfterSec,
+      userRate.retryAfterSec,
       ipUserRate.retryAfterSec,
       1,
     );
@@ -68,17 +69,23 @@ export async function resetPasswordWithToken(params: {
   }
 
   const recordResetFailures = async (): Promise<AuthServiceResult> => {
-    const [ipFail, ipUserFail] = await Promise.all([
+    const [ipFail, userFail, ipUserFail] = await Promise.all([
       recordRateLimitFailure(supabase, ipBucket, RATE_LIMIT_POLICIES.resetIp),
+      recordRateLimitFailure(
+        supabase,
+        userBucket,
+        RATE_LIMIT_POLICIES.resetUser,
+      ),
       recordRateLimitFailure(
         supabase,
         ipUserBucket,
         RATE_LIMIT_POLICIES.resetIpUser,
       ),
     ]);
-    if (ipFail.nowLocked || ipUserFail.nowLocked) {
+    if (ipFail.nowLocked || userFail.nowLocked || ipUserFail.nowLocked) {
       const retryAfterSec = Math.max(
         ipFail.retryAfterSec,
+        userFail.retryAfterSec,
         ipUserFail.retryAfterSec,
         1,
       );
@@ -142,91 +149,46 @@ export async function resetPasswordWithToken(params: {
   // cannot burn the user's reset link prematurely (DB-12).
   const newHash = await hashPassword(newPassword);
 
-  // Atomically claim unused, unexpired reset token bound to this exact user
-  const { data: claimedToken, error: claimErr } = await supabase
-    .from('password_reset_tokens')
-    .update({ used_at: nowIso })
-    .eq('token_hash', tokenHash)
-    .eq('user_id', userRow.id)
-    .is('used_at', null)
-    .gt('expires_at', nowIso)
-    .select('id')
-    .maybeSingle();
+  // Atomically claim token, rotate password + session_version, prune stale push
+  // subscriptions, and invalidate any other pending reset tokens in ONE transaction.
+  const { data: rpcData, error: rpcErr } = await supabase.rpc(
+    'consume_reset_token_and_reset_password_atomic',
+    {
+      p_user_id: userRow.id,
+      p_token_hash: tokenHash,
+      p_new_password_hash: newHash,
+    },
+  );
 
-  if (claimErr) {
-    throw new Error(`Failed verifying reset token: ${claimErr.message}`);
+  if (rpcErr) {
+    throw new Error(`Failed resetting password with token: ${rpcErr.message}`);
   }
 
-  if (!claimedToken) {
+  const outcome = (rpcData as { outcome?: string } | null)?.outcome;
+  if (outcome !== 'ok') {
     return recordResetFailures();
   }
 
-  let currentVersion = Number(userRow.session_version ?? 1);
-  let updatedRow: {
-    id: unknown;
-    username: unknown;
-    display_name?: unknown;
-    password_hash?: unknown;
-    google_sub?: unknown;
-    google_email?: unknown;
-    session_version?: unknown;
-  } | null = null;
+  const rpcResult = rpcData as {
+    outcome: 'ok';
+    user: {
+      id: string;
+      username: string;
+      display_name?: string | null;
+      password_hash: string;
+      google_sub?: string | null;
+      google_email?: string | null;
+      session_version: number;
+    };
+  };
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const nextVersion = currentVersion + 1;
-    const { data: updated, error: updateErr } = await supabase
-      .from('users')
-      .update({
-        password_hash: newHash,
-        session_version: nextVersion,
-        last_seen_at: nowIso,
-        updated_at: nowIso,
-      })
-      .eq('id', userRow.id)
-      .eq('session_version', currentVersion)
-      .select(
-        'id, username, display_name, password_hash, google_sub, google_email, session_version',
-      )
-      .maybeSingle();
-
-    if (updateErr) {
-      throw new Error(`Failed resetting password: ${updateErr.message}`);
-    }
-
-    if (updated) {
-      updatedRow = updated;
-      break;
-    }
-
-    const { data: refreshed } = await supabase
-      .from('users')
-      .select('session_version, is_active')
-      .eq('id', userRow.id)
-      .maybeSingle();
-    if (!refreshed || refreshed.is_active !== true) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_OR_EXPIRED_RESET_TOKEN',
-        message: 'Account is inactive.',
-      };
-    }
-    currentVersion = Number(refreshed.session_version ?? currentVersion + 1);
-  }
-
-  if (!updatedRow) {
-    throw new Error('Failed updating password after claiming reset token.');
-  }
-
+  const updatedRow = rpcResult.user;
   const rotatedVersion = Number(updatedRow.session_version);
 
-  await supabase
-    .from('push_subscriptions')
-    .delete()
-    .eq('user_id', userRow.id)
-    .lt('session_version', rotatedVersion);
-
-  await clearRateLimitBucket(supabase, ipUserBucket);
+  await Promise.all([
+    clearRateLimitBucket(supabase, userBucket),
+    clearRateLimitBucket(supabase, ipUserBucket),
+  ]);
 
   const sessionToken = await createSessionToken(config, {
     id: String(userRow.id),

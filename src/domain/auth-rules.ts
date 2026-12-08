@@ -53,17 +53,40 @@ const COMMON_WEAK_PASSWORDS = new Set([
   'abcdefgh',
 ]);
 
+export const NEW_PASSWORD_MIN_LENGTH = 8;
+export const NEW_PASSWORD_MAX_LENGTH = 128;
+
 /**
  * New password schema for registration, password changes, and operator CLI.
  * Never trimmed so spaces are preserved intentionally.
  */
 export const NewPasswordSchema = z
   .string()
-  .min(8, 'Password must be at least 8 characters')
-  .max(128)
+  .min(NEW_PASSWORD_MIN_LENGTH, 'Password must be at least 8 characters')
+  .max(NEW_PASSWORD_MAX_LENGTH)
   .refine((val) => !COMMON_WEAK_PASSWORDS.has(val.toLowerCase()), {
     message: 'Password is too common; please choose a stronger password',
   });
+
+/**
+ * Returns an Arabic UI validation error for a new password, distinguishing
+ * length violations (< 8 or > 128) from common weak passwords.
+ */
+export function getNewPasswordValidationErrorAr(password: string): string | null {
+  if (
+    password.length < NEW_PASSWORD_MIN_LENGTH ||
+    password.length > NEW_PASSWORD_MAX_LENGTH
+  ) {
+    return `كلمة المرور يجب أن تكون ${NEW_PASSWORD_MIN_LENGTH} أحرف على الأقل (حتى ${NEW_PASSWORD_MAX_LENGTH} حرفاً).`;
+  }
+  if (COMMON_WEAK_PASSWORDS.has(password.toLowerCase())) {
+    return 'كلمة المرور شائعة وضعيفة جداً — اختر كلمة مرور أقوى.';
+  }
+  if (!NewPasswordSchema.safeParse(password).success) {
+    return `كلمة المرور يجب أن تكون ${NEW_PASSWORD_MIN_LENGTH} أحرف على الأقل (حتى ${NEW_PASSWORD_MAX_LENGTH} حرفاً).`;
+  }
+  return null;
+}
 
 export const AuthUserSchema = z.object({
   id: z.string().uuid(),

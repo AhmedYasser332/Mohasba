@@ -269,15 +269,20 @@ export function useSchemaCrud({
       if (body !== undefined) {
         headers['Content-Type'] = 'application/json';
       }
+      const bodyStr = body !== undefined ? JSON.stringify(body) : undefined;
+      const bodyBytes =
+        bodyStr !== undefined ? new TextEncoder().encode(bodyStr).byteLength : 0;
       const netStart = performance.now();
       try {
         const res = await fetchWithTimeout(url, {
           method,
           headers,
           credentials: 'same-origin',
-          keepalive: true,
+          // Browsers enforce a strict 64 KiB cap across concurrent keepalive requests;
+          // only enable keepalive for compact payloads (< 32 KiB) so large reorders/settings never fail.
+          ...(bodyBytes < 32_768 ? { keepalive: true } : {}),
           signal,
-          body: body !== undefined ? JSON.stringify(body) : undefined,
+          body: bodyStr,
         });
         const netMs = performance.now() - netStart;
         const timing = parseServerTimingHeader(res.headers.get('server-timing'));
@@ -526,63 +531,76 @@ export function useSchemaCrud({
   );
 
   const batchUpdateActions = useCallback(
-    (
+    async (
       updates: ReadonlyArray<{ id: string; patch: Record<string, unknown> }>,
     ): Promise<CrudResponse> => {
-      if (updates.length === 0) return Promise.resolve({ ok: true });
-      const effectiveToday = settings
-        ? resolveIslamicDate(Date.now(), settings)
-        : new Date().toISOString().slice(0, 10);
-      const updatesById = new Map(updates.map((u) => [u.id, u.patch]));
-      return enqueueOptimisticSchemaTask({
-        applyOptimistic: () => {
-          setActions((prev) =>
-            prev.map((a) => {
-              const p = updatesById.get(a.id);
-              return p
-                ? applyActionPatchLocally(a, p, periods, effectiveToday)
-                : a;
-            }),
+      if (updates.length === 0) return { ok: true };
+      // Pessimistic execution: drain pending outbox + schema queue once before mutating,
+      // await real server confirmation for every PATCH so callers never clear drafts on error,
+      // and refresh bootstrap once at the end whenever at least one update committed.
+      let anyCommitted = false;
+      let firstFailure: CrudResponse | null = null;
+      const CHUNK_SIZE = 3;
+
+      for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+        const chunk = updates.slice(i, i + CHUNK_SIZE);
+        if (i === 0) {
+          const firstItem = chunk[0]!;
+          const firstRes = await executeOnlineCrud(
+            `/api/actions/${encodeURIComponent(firstItem.id)}`,
+            'PATCH',
+            firstItem.patch,
+            { skipDrain: false, skipRefresh: true },
           );
-        },
-        timeoutMs: 0,
-        runServer: async () => {
-          const CHUNK_SIZE = 3;
-          for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
-            const chunk = updates.slice(i, i + CHUNK_SIZE);
-            const results = await Promise.all(
-              chunk.map(async (item) => {
-                const itemController = new AbortController();
-                const itemTimer = setTimeout(() => {
-                  itemController.abort();
-                }, SCHEMA_OPTIMISTIC_TIMEOUT_MS);
-                try {
-                  return await fetchSchemaJson(
-                    `/api/actions/${encodeURIComponent(item.id)}`,
-                    'PATCH',
-                    item.patch,
-                    itemController.signal,
-                  );
-                } finally {
-                  clearTimeout(itemTimer);
-                }
-              }),
-            );
-            const firstFailure = results.find((r) => !r.ok);
-            if (firstFailure) return firstFailure;
+          if (!firstRes.ok) {
+            firstFailure = firstRes;
+            break;
           }
-          return { ok: true };
-        },
-        failureLabel: 'تعذر حفظ بعض تعديلات الأعمال',
-      });
+          anyCommitted = true;
+          if (chunk.length > 1) {
+            const restResults = await Promise.all(
+              chunk.slice(1).map((item) =>
+                executeOnlineCrud(
+                  `/api/actions/${encodeURIComponent(item.id)}`,
+                  'PATCH',
+                  item.patch,
+                  { skipDrain: true, skipRefresh: true },
+                ),
+              ),
+            );
+            if (restResults.some((r) => r.ok)) anyCommitted = true;
+            const failed = restResults.find((r) => !r.ok);
+            if (failed) {
+              firstFailure = failed;
+              break;
+            }
+          }
+        } else {
+          const results = await Promise.all(
+            chunk.map((item) =>
+              executeOnlineCrud(
+                `/api/actions/${encodeURIComponent(item.id)}`,
+                'PATCH',
+                item.patch,
+                { skipDrain: true, skipRefresh: true },
+              ),
+            ),
+          );
+          if (results.some((r) => r.ok)) anyCommitted = true;
+          const failed = results.find((r) => !r.ok);
+          if (failed) {
+            firstFailure = failed;
+            break;
+          }
+        }
+      }
+
+      if (anyCommitted) {
+        await refreshBootstrap({ full: true });
+      }
+      return firstFailure ?? { ok: true };
     },
-    [
-      enqueueOptimisticSchemaTask,
-      fetchSchemaJson,
-      periods,
-      setActions,
-      settings,
-    ],
+    [executeOnlineCrud, refreshBootstrap],
   );
 
   const deleteAction = useCallback(
@@ -660,7 +678,7 @@ export function useSchemaCrud({
       patch: Record<string, unknown>,
       options?: { optimistic?: boolean },
     ) => {
-      const shouldOptimistic = options?.optimistic ?? true;
+      const shouldOptimistic = options?.optimistic ?? false;
       if (!shouldOptimistic) {
         return executeOnlineCrud(
           `/api/target-versions/${encodeURIComponent(id)}`,

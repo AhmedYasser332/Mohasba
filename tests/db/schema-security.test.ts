@@ -207,6 +207,21 @@ describe('Slice 0 + Multi-User 0006: mohasba-test schema, tenant composite FKs &
             p_code_hashes: [],
           },
         },
+        {
+          fn: 'upsert_import_daily_logs_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_rows: [],
+          },
+        },
+        {
+          fn: 'consume_reset_token_and_reset_password_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_token_hash: '0'.repeat(64),
+            p_new_password_hash: 'pbkdf2_sha256$600000$00$00',
+          },
+        },
       ];
 
       for (const { fn, payload } of rpcCases) {

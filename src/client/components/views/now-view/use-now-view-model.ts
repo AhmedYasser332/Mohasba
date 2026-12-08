@@ -5,8 +5,8 @@ import {
   DAILY_WRAPUP_TAB_ID,
   getDailyGroupWrapUpSummary,
   getWeekDates,
-  isActionArchivedOnDate,
-  isPeriodArchivedOnDate,
+  isActionActiveOnDate,
+  isPeriodActiveOnDate,
   makeCellKey,
   resolveActionEffectiveBoundPeriodId,
   resolvePeriodWindowsForDay,
@@ -61,7 +61,7 @@ export function useNowViewModel({
       periods
         .filter(
           (p) =>
-            p.side === 'TIME_BOUND' && !isPeriodArchivedOnDate(p, selectedDate),
+            p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, selectedDate),
         )
         .sort((a, b) => a.sort_order - b.sort_order),
     [periods, selectedDate],
@@ -72,7 +72,7 @@ export function useNowViewModel({
       periods
         .filter(
           (p) =>
-            p.side === 'DAILY_GROUP' && !isPeriodArchivedOnDate(p, selectedDate),
+            p.side === 'DAILY_GROUP' && isPeriodActiveOnDate(p, selectedDate),
         )
         .sort((a, b) => a.sort_order - b.sort_order),
     [periods, selectedDate],
@@ -186,7 +186,7 @@ export function useNowViewModel({
       todayIslamicDate && selectedDate < todayIslamicDate,
     );
     for (const action of actions) {
-      if (isActionArchivedOnDate(action, selectedDate)) continue;
+      if (!isActionActiveOnDate(action, selectedDate)) continue;
       const log = logsByKey.get(makeCellKey(action.id, selectedDate)) ?? null;
       map.set(
         action.id,

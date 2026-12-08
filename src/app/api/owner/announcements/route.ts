@@ -1,6 +1,5 @@
-import { requireOwner } from '@/server/access/guard';
 import { jsonOk, parseJsonBody } from '@/server/http/response';
-import { handleAuthedAppRoute } from '@/server/http/route-handler';
+import { handleOwnerAppRoute } from '@/server/http/route-handler';
 import {
   CreateAnnouncementSchema,
   createOwnerAnnouncement,
@@ -10,13 +9,10 @@ import {
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request): Promise<Response> {
-  return handleAuthedAppRoute(
+  return handleOwnerAppRoute(
     req,
     { route: '/api/owner/announcements' },
-    async ({ requestId, supabase, user }) => {
-      const denied = requireOwner(user, requestId);
-      if (denied) return denied;
-
+    async ({ requestId, supabase }) => {
       const result = await listOwnerAnnouncements({ supabase });
       return jsonOk(result, { requestId });
     },
@@ -24,7 +20,7 @@ export async function GET(req: Request): Promise<Response> {
 }
 
 export async function POST(req: Request): Promise<Response> {
-  return handleAuthedAppRoute(
+  return handleOwnerAppRoute(
     req,
     {
       route: '/api/owner/announcements',
@@ -32,9 +28,6 @@ export async function POST(req: Request): Promise<Response> {
       requireJsonContentType: true,
     },
     async ({ req: request, requestId, supabase, user }) => {
-      const denied = requireOwner(user, requestId);
-      if (denied) return denied;
-
       const body = await parseJsonBody(
         request,
         CreateAnnouncementSchema,

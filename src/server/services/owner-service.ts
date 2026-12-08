@@ -407,13 +407,20 @@ export async function listOwnerInvites(params: {
 }): Promise<{ invites: OwnerInviteCode[] }> {
   const { supabase } = params;
 
+  const invitesQueryBase = supabase
+    .from('invite_codes')
+    .select(
+      'id, code, note, max_uses, uses_count, expires_at, is_active, created_at',
+    )
+    .order('created_at', { ascending: false });
+  const invitesQuery =
+    typeof (invitesQueryBase as unknown as { limit?: unknown }).limit ===
+    'function'
+      ? invitesQueryBase.limit(500)
+      : invitesQueryBase;
+
   const [invitesRes, usedByRows] = await Promise.all([
-    supabase
-      .from('invite_codes')
-      .select(
-        'id, code, note, max_uses, uses_count, expires_at, is_active, created_at',
-      )
-      .order('created_at', { ascending: false }),
+    invitesQuery,
     fetchAllRangePages<Record<string, unknown>>(
       async (from, to) => {
         const q = supabase
@@ -758,16 +765,39 @@ export async function listOwnerUsers(params: {
     ),
   );
 
-  const [invitesRes, pushRes, ntfyRes] = await Promise.all([
+  const [invitesRes, pushRows, ntfyRes] = await Promise.all([
     inviteIds.length > 0
       ? supabase.from('invite_codes').select('id, code').in('id', inviteIds)
       : Promise.resolve({ data: [], error: null }),
     pageUserIds.length > 0
-      ? supabase
-          .from('push_subscriptions')
-          .select('user_id')
-          .in('user_id', pageUserIds)
-      : Promise.resolve({ data: [], error: null }),
+      ? fetchAllRangePages<Record<string, unknown>>(
+          async (from, to) => {
+            const base = supabase
+              .from('push_subscriptions')
+              .select('user_id')
+              .in('user_id', pageUserIds);
+            const ordered =
+              typeof (base as unknown as { order?: unknown }).order ===
+              'function'
+                ? base.order('id', { ascending: true })
+                : base;
+            if (
+              typeof (ordered as unknown as { range?: unknown }).range ===
+              'function'
+            ) {
+              return (await ordered.range(from, to)) as {
+                data: Record<string, unknown>[] | null;
+                error: { message: string } | null;
+              };
+            }
+            return (await ordered) as {
+              data: Record<string, unknown>[] | null;
+              error: { message: string } | null;
+            };
+          },
+          { pageSize: 500, label: 'listOwnerUsers.pushSubscriptions' },
+        )
+      : Promise.resolve([]),
     pageUserIds.length > 0
       ? supabase
           .from('app_settings')
@@ -782,11 +812,6 @@ export async function listOwnerUsers(params: {
       `Failed to load invite codes for users: ${invitesRes.error.message}`,
     );
   }
-  if (pushRes.error) {
-    throw new Error(
-      `Failed to load push device counts: ${pushRes.error.message}`,
-    );
-  }
   if (ntfyRes.error) {
     throw new Error(
       `Failed to load ntfy configuration flags: ${ntfyRes.error.message}`,
@@ -799,7 +824,7 @@ export async function listOwnerUsers(params: {
   }
 
   const pushCountByUser = new Map<string, number>();
-  for (const sub of pushRes.data ?? []) {
+  for (const sub of pushRows) {
     const uid = String(sub.user_id);
     pushCountByUser.set(uid, (pushCountByUser.get(uid) ?? 0) + 1);
   }
@@ -1335,12 +1360,16 @@ export async function listOwnerAnnouncements(params: {
   supabase: SupabaseClient;
 }): Promise<{ announcements: AnnouncementItem[] }> {
   const { supabase } = params;
-  const { data, error } = await supabase
+  const queryBase = supabase
     .from('announcements')
     .select(
       'id, title, body, display_mode, cta_label, cta_href, is_active, expires_at, created_at, updated_at',
     )
     .order('created_at', { ascending: false });
+  const { data, error } =
+    typeof (queryBase as unknown as { limit?: unknown }).limit === 'function'
+      ? await queryBase.limit(200)
+      : await queryBase;
 
   if (error) {
     throw new Error(`Failed to list announcements: ${error.message}`);

@@ -70,9 +70,24 @@ export async function runChunkedBackupImport(params: {
     sleepImpl = waitMs,
   } = params;
 
+  const periodsToImport = Array.isArray(snapshot.periods)
+    ? snapshot.periods
+    : [];
+  const actionsToImport = Array.isArray(snapshot.actions)
+    ? snapshot.actions
+    : [];
+  const targetsToImport = Array.isArray(snapshot.target_versions)
+    ? snapshot.target_versions
+    : [];
   const logsToImport = Array.isArray(snapshot.daily_logs)
     ? snapshot.daily_logs
     : [];
+
+  const targetChunks = packImportLogChunks(
+    targetsToImport,
+    MAX_IMPORT_CHUNK_BYTES,
+    250,
+  );
   const logChunks = packImportLogChunks(logsToImport);
   let anyChunkCommitted = false;
 
@@ -116,22 +131,60 @@ export async function runChunkedBackupImport(params: {
     }
   };
 
-  // Chunk 1 strictly sends schema/settings (zero daily_logs) so large schemas
-  // and Arabic-heavy log batches never collide against the 512 KiB body cap.
+  // Chunk 1a sends settings + periods (+ actions only when the combined UTF-8
+  // payload fits safely below the 512 KiB cap; otherwise actions are sent next in chunks).
+  // target_versions and daily_logs are always sent in bounded chunks so large Arabic-heavy
+  // backups never trigger 413 PAYLOAD_TOO_LARGE on Chunk 1.
   onProgress?.('جاري استيراد الإعدادات والأعمال الأساسية...');
 
+  const baseSettings = {
+    ...snapshot.settings,
+    onboarding_completed: true,
+  };
+  const probeActionIds = actionsToImport
+    .map((a) => (a && typeof a === 'object' ? (a as { id?: unknown }).id : null))
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  const probeTvIds = targetsToImport
+    .map((tv) =>
+      tv && typeof tv === 'object' ? (tv as { id?: unknown }).id : null,
+    )
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+  const combinedSchemaCandidate: Record<string, unknown> = {
+    schema_version: 1,
+    settings: baseSettings,
+    periods: periodsToImport,
+    actions: actionsToImport,
+    ...(probeTvIds.length > 0 ? { probe_tv_ids: probeTvIds } : {}),
+  };
+  const combinedBytes = utf8Encoder.encode(
+    JSON.stringify(combinedSchemaCandidate),
+  ).byteLength;
+  const splitActionsOut =
+    actionsToImport.length > 0 && combinedBytes > MAX_IMPORT_CHUNK_BYTES;
+
+  const actionChunks = splitActionsOut
+    ? packImportLogChunks(actionsToImport, MAX_IMPORT_CHUNK_BYTES, 100)
+    : [];
+
+  const hasContinuationAfterFirst =
+    actionChunks.length > 0 || targetChunks.length > 0 || logChunks.length > 0;
+
+  const firstPayload: Record<string, unknown> = splitActionsOut
+    ? {
+        schema_version: 1,
+        settings: baseSettings,
+        periods: periodsToImport,
+        ...(probeActionIds.length > 0
+          ? { probe_action_ids: probeActionIds }
+          : {}),
+        ...(probeTvIds.length > 0 ? { probe_tv_ids: probeTvIds } : {}),
+      }
+    : combinedSchemaCandidate;
+
   const firstRes = await sendChunkWithRetry(
-    {
-      schema_version: 1,
-      settings: {
-        ...snapshot.settings,
-        onboarding_completed: true,
-      },
-      periods: snapshot.periods ?? [],
-      actions: snapshot.actions ?? [],
-      target_versions: snapshot.target_versions ?? [],
-    },
-    logChunks.length === 0,
+    firstPayload,
+    !hasContinuationAfterFirst,
   );
 
   if (!firstRes.ok) {
@@ -143,8 +196,101 @@ export async function runChunkedBackupImport(params: {
   }
   anyChunkCommitted = true;
 
-  const remapMode = firstRes.data?.remap_mode;
-  const targetIdRemap = firstRes.data?.target_id_remap;
+  let remapMode = firstRes.data?.remap_mode;
+  const mergedTargetIdRemap: Record<string, string> = {
+    ...(firstRes.data?.target_id_remap ?? {}),
+  };
+
+  const sendActionsAdaptive = async (
+    batch: unknown[],
+    isFinalBatch: boolean,
+  ): Promise<{ ok: true } | { ok: false; errorMessage?: string }> => {
+    const chunkRes = await sendChunkWithRetry(
+      {
+        schema_version: 1,
+        ...(remapMode ? { remap_mode: remapMode } : {}),
+        actions: batch,
+      },
+      isFinalBatch,
+    );
+    if (chunkRes.ok) {
+      if (chunkRes.data?.remap_mode) remapMode = chunkRes.data.remap_mode;
+      return { ok: true };
+    }
+    if (chunkRes.errorCode === 'PAYLOAD_TOO_LARGE' && batch.length > 1) {
+      const mid = Math.ceil(batch.length / 2);
+      const left = await sendActionsAdaptive(batch.slice(0, mid), false);
+      if (!left.ok) return left;
+      return sendActionsAdaptive(batch.slice(mid), isFinalBatch);
+    }
+    return { ok: false, errorMessage: chunkRes.errorMessage };
+  };
+
+  for (let idx = 0; idx < actionChunks.length; idx += 1) {
+    onProgress?.(
+      `جاري استيراد الأعمال (${idx + 1} من ${actionChunks.length})...`,
+    );
+    const isFinal =
+      idx === actionChunks.length - 1 &&
+      targetChunks.length === 0 &&
+      logChunks.length === 0;
+    const adaptiveRes = await sendActionsAdaptive(actionChunks[idx]!, isFinal);
+    if (!adaptiveRes.ok) {
+      return {
+        ok: false,
+        errorMessage:
+          adaptiveRes.errorMessage ?? 'توقف الاستيراد أثناء استيراد الأعمال.',
+        anyChunkCommitted,
+      };
+    }
+  }
+
+  let targetsImportedSoFar = 0;
+  const sendTargetsAdaptive = async (
+    batch: unknown[],
+    isFinalBatch: boolean,
+  ): Promise<{ ok: true } | { ok: false; errorMessage?: string }> => {
+    onProgress?.(
+      `جاري استيراد الأهداف (${Math.min(targetsImportedSoFar + batch.length, targetsToImport.length)} من ${targetsToImport.length})...`,
+    );
+    const chunkRes = await sendChunkWithRetry(
+      {
+        schema_version: 1,
+        ...(remapMode ? { remap_mode: remapMode } : {}),
+        target_versions: batch,
+      },
+      isFinalBatch,
+    );
+    if (chunkRes.ok) {
+      targetsImportedSoFar += batch.length;
+      if (chunkRes.data?.remap_mode) remapMode = chunkRes.data.remap_mode;
+      if (chunkRes.data?.target_id_remap) {
+        Object.assign(mergedTargetIdRemap, chunkRes.data.target_id_remap);
+      }
+      return { ok: true };
+    }
+    if (chunkRes.errorCode === 'PAYLOAD_TOO_LARGE' && batch.length > 1) {
+      const mid = Math.ceil(batch.length / 2);
+      const left = await sendTargetsAdaptive(batch.slice(0, mid), false);
+      if (!left.ok) return left;
+      return sendTargetsAdaptive(batch.slice(mid), isFinalBatch);
+    }
+    return { ok: false, errorMessage: chunkRes.errorMessage };
+  };
+
+  for (let idx = 0; idx < targetChunks.length; idx += 1) {
+    const isFinal =
+      idx === targetChunks.length - 1 && logChunks.length === 0;
+    const adaptiveRes = await sendTargetsAdaptive(targetChunks[idx]!, isFinal);
+    if (!adaptiveRes.ok) {
+      return {
+        ok: false,
+        errorMessage:
+          adaptiveRes.errorMessage ?? 'توقف الاستيراد أثناء استيراد الأهداف.',
+        anyChunkCommitted,
+      };
+    }
+  }
 
   let importedSoFar = 0;
   const sendLogsAdaptive = async (
@@ -158,8 +304,8 @@ export async function runChunkedBackupImport(params: {
       {
         schema_version: 1,
         ...(remapMode ? { remap_mode: remapMode } : {}),
-        ...(targetIdRemap && Object.keys(targetIdRemap).length > 0
-          ? { target_id_remap: targetIdRemap }
+        ...(Object.keys(mergedTargetIdRemap).length > 0
+          ? { target_id_remap: mergedTargetIdRemap }
           : {}),
         daily_logs: batch,
       },

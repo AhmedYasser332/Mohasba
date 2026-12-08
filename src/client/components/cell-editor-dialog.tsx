@@ -223,6 +223,10 @@ function CellEditorContent({
     confirmedDisable?: boolean;
   }) => {
     if (saving) return;
+    if (!resolveCellAvailability(target.action, existingLog, target.logDate).isActive) {
+      onClose();
+      return;
+    }
     setConfirmDiscardOpen(false);
 
     const nextChoice = override?.choice ?? choice;
@@ -882,47 +886,53 @@ export function CellEditorDialog({
   const requestCloseRef = useRef<() => void>(onClose);
   const initialFocusRef = useRef<HTMLElement | null>(null);
 
+  const activeTarget = useMemo(() => {
+    if (!target) return null;
+    const avail = resolveCellAvailability(target.action, undefined, target.logDate);
+    return avail.isActive ? target : null;
+  }, [target]);
+
   const existingLog: LocalDailyLog | undefined = useMemo(() => {
-    if (!target) return undefined;
-    return logsByKey.get(makeCellKey(target.action.id, target.logDate));
-  }, [logsByKey, target]);
+    if (!activeTarget) return undefined;
+    return logsByKey.get(makeCellKey(activeTarget.action.id, activeTarget.logDate));
+  }, [logsByKey, activeTarget]);
 
   const historicalTarget: TargetVersion | null = useMemo(() => {
-    if (!target) return null;
+    if (!activeTarget) return null;
     if (existingLog?.target_version_id) {
       const exact = targetVersions.find(
         (v) =>
           v.id === existingLog.target_version_id &&
-          v.action_id === target.action.id,
+          v.action_id === activeTarget.action.id,
       );
       if (exact) return exact;
     }
     return resolveActiveTargetVersion(
       targetVersions,
-      target.action.id,
-      target.logDate,
+      activeTarget.action.id,
+      activeTarget.logDate,
     );
-  }, [existingLog, target, targetVersions]);
+  }, [existingLog, activeTarget, targetVersions]);
 
   useEffect(() => {
-    if (!target) {
+    if (!activeTarget) {
       requestCloseRef.current = onClose;
     }
-  }, [onClose, target]);
+  }, [onClose, activeTarget]);
 
   return (
     <AppDialog
-      open={Boolean(target)}
+      open={Boolean(activeTarget)}
       initialFocusRef={initialFocusRef}
       onRequestClose={() => requestCloseRef.current()}
       onNativeClose={onClose}
       className="app-dialog"
       aria-labelledby="cell-editor-title"
     >
-      {target && (
+      {activeTarget && (
         <CellEditorContent
-          key={`${target.action.id}::${target.logDate}`}
-          target={target}
+          key={`${activeTarget.action.id}::${activeTarget.logDate}`}
+          target={activeTarget}
           existingLog={existingLog}
           historicalTarget={historicalTarget}
           initialFocusRef={initialFocusRef}
