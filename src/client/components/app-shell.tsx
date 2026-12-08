@@ -13,13 +13,7 @@ import React, {
 import {
   AR_STRINGS,
   SHORTCUT_ACTION_IDS,
-  SHORTCUT_DEFINITIONS,
-  formatShortcutKeycaps,
-  getShortcutDefinition,
   isSafeInternalHref,
-  isShortcutCustomized,
-  isValidCalendarIsoDate,
-  MATRIX_GRID_SHORTCUTS,
   matchesShortcutEvent,
   resolveEffectiveShortcuts,
   shouldShowWhatsNewModal,
@@ -41,28 +35,34 @@ import {
   useFontScalePrefs,
 } from '../utils/font-scale-prefs';
 import { AnnouncementBanner, AnnouncementModal } from './announcement-banner';
-import { AppDialog } from './app-dialog';
-import { BellInbox, type BellInboxTab } from './bell-inbox';
+import type { BellInboxTab } from './bell-inbox';
 import { CelebrationLayer } from './celebration-layer';
-import { ViewErrorBoundary } from './view-error-boundary';
 import type { CellEditorTarget } from './cell-editor-dialog';
 import { EpochMismatchDialog } from './epoch-mismatch-dialog';
+import { IconX } from './icons';
+import { DesktopSidebarRail } from './shell/desktop-sidebar-rail';
 import {
-  IconAnalytics,
-  IconCross,
-  IconKeyboard,
-  IconLogOut,
-  IconMatrix,
-  IconMoon,
-  IconNow,
-  IconQadaa,
-  IconRefresh,
-  IconSettings,
-  IconSidebar,
-  IconSun,
-  IconX,
-} from './icons';
+  NAV_ITEMS,
+  NOW_IDLE_SNAP_MS,
+  VALID_VIEWS,
+  buildSearchString,
+  formatLastSynced,
+  getThemeServerSnapshot,
+  getThemeSnapshot,
+  parseUrlParams,
+  renderNavIcon,
+  subscribeThemeChange,
+  type AppView,
+  type ThemeMode,
+  type UrlParamsState,
+} from './shell/shell-nav-config';
+import { ShortcutsHelpDialog } from './shell/shortcuts-help-dialog';
+import { SignupRecoveryCodesDialog } from './shell/signup-recovery-codes-dialog';
+import { TopBarHeader } from './shell/top-bar-header';
+import { useGlobalShortcuts } from './shell/use-global-shortcuts';
+import { WorkspaceBanners } from './shell/workspace-banners';
 import { Tooltip } from './tooltip';
+import { ViewErrorBoundary } from './view-error-boundary';
 import { NowView } from './views/now-view';
 
 const ViewChunkLoading = () => (
@@ -110,177 +110,6 @@ const SettingsView = dynamic(
   () => import('./views/settings-view').then((m) => m.SettingsView),
   { loading: ViewChunkLoading },
 );
-
-type AppView = 'now' | 'week' | 'qadaa' | 'analytics' | 'settings';
-type ThemeMode = 'light' | 'dark';
-
-interface UrlParamsState {
-  view: AppView;
-  period: string | null;
-  date: string | null;
-  tab: string | null;
-  section: string | null;
-}
-
-const VALID_VIEWS = new Set<AppView>([
-  'now',
-  'week',
-  'qadaa',
-  'analytics',
-  'settings',
-]);
-
-const NOW_IDLE_SNAP_MS = 20 * 60 * 1000;
-
-function parseUrlParams(search: string): UrlParamsState {
-  const params = new URLSearchParams(search);
-  const rawView = params.get('view');
-  const view: AppView =
-    rawView && VALID_VIEWS.has(rawView as AppView)
-      ? (rawView as AppView)
-      : 'now';
-  const rawDate = params.get('date');
-  const date =
-    rawDate && isValidCalendarIsoDate(rawDate) ? rawDate : null;
-  return {
-    view,
-    period: params.get('period'),
-    date,
-    tab: params.get('tab'),
-    section: params.get('section'),
-  };
-}
-
-function buildSearchString(state: UrlParamsState): string {
-  const params = new URLSearchParams();
-  if (state.view !== 'now') {
-    params.set('view', state.view);
-  }
-  if (state.view === 'now') {
-    if (state.period) params.set('period', state.period);
-    if (state.date) params.set('date', state.date);
-  } else if (state.view === 'qadaa' && state.tab) {
-    params.set('tab', state.tab);
-  } else if (state.view === 'settings' && state.section) {
-    params.set('section', state.section);
-  }
-  const qs = params.toString();
-  return qs ? `?${qs}` : '/';
-}
-
-const NAV_ITEMS: ReadonlyArray<{
-  id: AppView;
-  shortcutId: 'nav_now' | 'nav_week' | 'nav_qadaa' | 'nav_analytics' | 'nav_settings';
-  mobileLabel: string;
-  desktopLabel: string;
-}> = [
-  {
-    id: 'now',
-    shortcutId: 'nav_now',
-    mobileLabel: AR_STRINGS.nav.now,
-    desktopLabel: AR_STRINGS.nav.now,
-  },
-  {
-    id: 'week',
-    shortcutId: 'nav_week',
-    mobileLabel: 'الجدول',
-    desktopLabel: AR_STRINGS.nav.week,
-  },
-  {
-    id: 'qadaa',
-    shortcutId: 'nav_qadaa',
-    mobileLabel: AR_STRINGS.nav.qadaa,
-    desktopLabel: AR_STRINGS.nav.qadaa,
-  },
-  {
-    id: 'analytics',
-    shortcutId: 'nav_analytics',
-    mobileLabel: AR_STRINGS.nav.analytics,
-    desktopLabel: AR_STRINGS.nav.analytics,
-  },
-  {
-    id: 'settings',
-    shortcutId: 'nav_settings',
-    mobileLabel: AR_STRINGS.nav.settings,
-    desktopLabel: AR_STRINGS.nav.settings,
-  },
-];
-
-function renderNavIcon(id: AppView) {
-  switch (id) {
-    case 'now':
-      return <IconNow />;
-    case 'week':
-      return <IconMatrix />;
-    case 'qadaa':
-      return <IconQadaa />;
-    case 'analytics':
-      return <IconAnalytics />;
-    case 'settings':
-      return <IconSettings />;
-  }
-}
-
-function formatLastSynced(iso: string | null): string {
-  if (!iso) return 'لم تتم المزامنة بعد';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return 'لم تتم المزامنة بعد';
-  const timeText = date.toLocaleTimeString('ar-EG-u-nu-latn', {
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  });
-  const now = new Date();
-  const isSameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (isSameDay) {
-    return `اليوم ${timeText}`;
-  }
-  const dateText = date.toLocaleDateString('ar-EG-u-nu-latn', {
-    month: 'short',
-    day: 'numeric',
-  });
-  return `${dateText} ${timeText}`;
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-    return true;
-  }
-  return target.isContentEditable;
-}
-
-function subscribeThemeChange(callback: () => void): () => void {
-  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
-    return () => {};
-  }
-  const observer = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      if (m.attributeName === 'data-theme') {
-        callback();
-        break;
-      }
-    }
-  });
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-theme'],
-  });
-  return () => observer.disconnect();
-}
-
-function getThemeSnapshot(): ThemeMode {
-  if (typeof document === 'undefined') return 'light';
-  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-}
-
-function getThemeServerSnapshot(): ThemeMode {
-  return 'light';
-}
 
 export function MohasbaAppShell() {
   const {
@@ -346,7 +175,9 @@ export function MohasbaAppShell() {
   const [sessionSidebarOverride, setSessionSidebarOverride] = useState<
     boolean | null
   >(null);
-  const [oneGlanceOverride, setOneGlanceOverride] = useState<boolean | null>(null);
+  const [oneGlanceOverride, setOneGlanceOverride] = useState<boolean | null>(
+    null,
+  );
   const [userNavigated, setUserNavigated] = useState(false);
   const [hasExplicitInitialUrl, setHasExplicitInitialUrl] = useState(false);
   const [syncPopoverOpen, setSyncPopoverOpen] = useState(false);
@@ -357,7 +188,6 @@ export function MohasbaAppShell() {
   >(null);
   const [tutorialOverlayOpen, setTutorialOverlayOpen] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
-  const [recoveryCodesCopied, setRecoveryCodesCopied] = useState(false);
   const [iosNoticeDismissed, setIosNoticeDismissed] = useState(false);
 
   const [onboardingBusy, setOnboardingBusy] = useState(false);
@@ -401,8 +231,6 @@ export function MohasbaAppShell() {
     };
   }, []);
 
-  const syncWrapRef = useRef<HTMLDivElement | null>(null);
-  const syncBadgeBtnRef = useRef<HTMLButtonElement | null>(null);
   const topBarRef = useRef<HTMLElement | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
   const fontScalePrefs = useFontScalePrefs();
@@ -507,7 +335,6 @@ export function MohasbaAppShell() {
     userNavigated,
   ]);
 
-  // Sync URL from window.location.search on mount & popstate (zero useSearchParams!)
   useEffect(() => {
     const syncFromLocation = () => {
       const params = new URLSearchParams(window.location.search);
@@ -569,7 +396,6 @@ export function MohasbaAppShell() {
     [],
   );
 
-  // Sync browser URL quietly when default_home_view activates on bare root '/'
   useEffect(() => {
     if (
       !userNavigated &&
@@ -798,148 +624,30 @@ export function MohasbaAppShell() {
     ],
   );
 
-  // Global physical keyboard shortcuts (ignores editable elements & open dialogs)
-  useEffect(() => {
-    if (!showWorkspaceViews) return;
+  const handleOpenShortcutsHelp = useCallback(() => {
+    setShortcutsHelpOpen(true);
+  }, []);
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.isComposing) return;
-      if (isEditableElement(e.target)) return;
-      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !== null) return;
-
-      if (matchesShortcutEvent(e, effectiveShortcuts.toggle_sidebar)) {
-        e.preventDefault();
-        setSidebarCollapsed(!sidebarCollapsed);
-        return;
-      }
-
-      if (matchesShortcutEvent(e, effectiveShortcuts.toggle_theme)) {
-        e.preventDefault();
-        toggleTheme();
-        return;
-      }
-
-      if (matchesShortcutEvent(e, effectiveShortcuts.sync_now)) {
-        e.preventDefault();
-        void triggerManualSync(true);
-        return;
-      }
-
-      if (
-        effectiveUrlState.view === 'now' &&
-        matchesShortcutEvent(e, effectiveShortcuts.toggle_now_mode)
-      ) {
-        e.preventDefault();
-        window.dispatchEvent(new CustomEvent('mohasba:toggle-now-mode'));
-        return;
-      }
-
-      if (
-        effectiveUrlState.view === 'week' &&
-        matchesShortcutEvent(e, effectiveShortcuts.toggle_one_glance)
-      ) {
-        e.preventDefault();
-        handleSetOneGlance(!oneGlanceMode);
-        return;
-      }
-
-      if (matchesShortcutEvent(e, effectiveShortcuts.nav_now)) {
-        e.preventDefault();
-        handleNavigate('now');
-        return;
-      }
-      if (matchesShortcutEvent(e, effectiveShortcuts.nav_week)) {
-        e.preventDefault();
-        handleNavigate('week');
-        return;
-      }
-      if (matchesShortcutEvent(e, effectiveShortcuts.nav_qadaa)) {
-        e.preventDefault();
-        handleNavigate('qadaa');
-        return;
-      }
-      if (matchesShortcutEvent(e, effectiveShortcuts.nav_analytics)) {
-        e.preventDefault();
-        handleNavigate('analytics');
-        return;
-      }
-      if (matchesShortcutEvent(e, effectiveShortcuts.nav_settings)) {
-        e.preventDefault();
-        handleNavigate('settings');
-        return;
-      }
-
-      if (matchesShortcutEvent(e, effectiveShortcuts.jump_today)) {
-        if (effectiveUrlState.view === 'now' && todayIslamicDate) {
-          e.preventDefault();
-          updateUrlState(
-            {
-              ...effectiveUrlState,
-              view: 'now',
-              date: null,
-              period: null,
-              section: null,
-            },
-            'replace',
-          );
-        } else if (effectiveUrlState.view === 'week') {
-          e.preventDefault();
-          window.dispatchEvent(new CustomEvent('mohasba:jump-today'));
-        }
-        return;
-      }
-
-      if (matchesShortcutEvent(e, effectiveShortcuts.undo)) {
-        e.preventDefault();
-        if (activeUndoToast) {
-          void handleUndoClick();
-        } else {
-          void undoLastAction();
-        }
-        return;
-      }
-
-      if (matchesShortcutEvent(e, effectiveShortcuts.open_shortcuts_help)) {
-        e.preventDefault();
-        setShortcutsHelpOpen(true);
-        return;
-      }
-
-      if (
-        !isCtrlCommaBoundElsewhere &&
-        e.code === 'Comma' &&
-        (e.ctrlKey || e.metaKey) &&
-        !e.altKey &&
-        !e.shiftKey
-      ) {
-        e.preventDefault();
-        handleNavigate('settings');
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    activeUndoToast,
-    effectiveShortcuts,
-    effectiveUrlState,
-    handleNavigate,
-    handleSetOneGlance,
-    handleUndoClick,
-    isCtrlCommaBoundElsewhere,
-    oneGlanceMode,
-    setSidebarCollapsed,
+  useGlobalShortcuts({
     showWorkspaceViews,
+    effectiveShortcuts,
+    isCtrlCommaBoundElsewhere,
+    effectiveUrlState,
     sidebarCollapsed,
+    oneGlanceMode,
     todayIslamicDate,
+    hasActiveUndoToast: Boolean(activeUndoToast),
+    setSidebarCollapsed,
     toggleTheme,
     triggerManualSync,
-    undoLastAction,
+    handleSetOneGlance,
+    handleNavigate,
     updateUrlState,
-  ]);
+    handleUndoClick,
+    undoLastAction,
+    onOpenShortcutsHelp: handleOpenShortcutsHelp,
+  });
 
-  // Auto-snap Now view back to today & live prayer window after >20 min backgrounded
   useEffect(() => {
     if (!showWorkspaceViews) return;
     const handleVisibilityChange = () => {
@@ -976,34 +684,6 @@ export function MohasbaAppShell() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [effectiveUrlState, showWorkspaceViews, updateUrlState]);
-
-  // Close sync popover on outside pointerdown or Escape (restoring focus to trigger)
-  useEffect(() => {
-    if (!syncPopoverOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (
-        syncWrapRef.current &&
-        !syncWrapRef.current.contains(e.target as Node)
-      ) {
-        setSyncPopoverOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setSyncPopoverOpen(false);
-        syncBadgeBtnRef.current?.focus();
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [syncPopoverOpen]);
-
-  // Sync popover outside click/Escape handled above
 
   const handleOnboardingInit = async (payload: InitOnboardingPayload) => {
     if (onboardingBusy) return;
@@ -1072,13 +752,39 @@ export function MohasbaAppShell() {
     }
   };
 
-  const handleExportAndDiscard = async (mutationId: string) => {
-    const res = await exportAndDiscardAttentionItem(mutationId);
-    downloadJsonBlob(
-      res.emergencySnapshot,
-      `mohasba-attention-${mutationId.slice(0, 8)}.json`,
-    );
-  };
+  const handleExportAndDiscard = useCallback(
+    async (mutationId: string) => {
+      const res = await exportAndDiscardAttentionItem(mutationId);
+      downloadJsonBlob(
+        res.emergencySnapshot,
+        `mohasba-attention-${mutationId.slice(0, 8)}.json`,
+      );
+    },
+    [exportAndDiscardAttentionItem],
+  );
+
+  const handleRailSignOut = useCallback(() => {
+    if (signingOut) return;
+    setSigningOut(true);
+    void signOut()
+      .then((res) => {
+        if (res.ok) {
+          setSignedOutNotice(true);
+          setShellMessage('تم تسجيل الخروج بنجاح.');
+        } else if (res.errorMessage) {
+          recordDebugEvent({
+            level: 'error',
+            kind: 'api',
+            name: 'signOut',
+            detail: res.errorMessage,
+          });
+          setShellMessage(res.errorMessage);
+        }
+      })
+      .finally(() => {
+        setSigningOut(false);
+      });
+  }, [signOut, signingOut]);
 
   const attentionItems = useMemo(
     () => outbox.filter((item) => item.state === 'attention_needed'),
@@ -1108,9 +814,7 @@ export function MohasbaAppShell() {
   const qadaaCount = openQadaaQueue.length;
   const isOverviewActive =
     showWorkspaceViews && effectiveUrlState.view === 'week' && oneGlanceMode;
-  // Under MIDNIGHT rollover between 00:00 and Fajr, an active overnight window (e.g. Isha -> Fajr)
-  // belongs to yesterday's date; keep overnightLiveDate independent of period selection so
-  // navigating back to (today, null) never snaps unexpectedly to yesterday (REL-06).
+
   const overnightLiveDate =
     settings?.rollover_mode === 'MIDNIGHT' &&
     activeWindowResolution?.primaryWindow?.islamicDate
@@ -1131,7 +835,6 @@ export function MohasbaAppShell() {
     [lastSyncedAt],
   );
 
-  // Modal Priority Queue: EpochMismatchDialog > Onboarding/Tutorial > AnnouncementModal > WhatsNewModal
   const tutorialDismissedLocal =
     typeof window !== 'undefined' &&
     (() => {
@@ -1173,7 +876,6 @@ export function MohasbaAppShell() {
     }
     const modals = bellAnnouncements.filter((item) => {
       if (item.display_mode !== 'modal' || item.dismissed_at) return false;
-      // Suppress Day-1 modal announcements published before the user created their account (NEW-03)
       if (accountCreatedMs !== null) {
         const annCreatedMs = Date.parse(item.created_at);
         if (Number.isFinite(annCreatedMs) && annCreatedMs < accountCreatedMs) {
@@ -1217,519 +919,90 @@ export function MohasbaAppShell() {
         isOverviewActive ? 'overview-active' : ''
       } ${!showWorkspaceViews ? 'no-chrome' : ''}`}
     >
-      {/* Desktop RTL Inline-Start Navigation Rail (Hidden while locked/onboarding) */}
       {showWorkspaceViews && (
-        <aside className="desktop-rail" aria-label="التنقل الرئيسي">
-          <div className="brand-block">
-            <div>
-              <span className="brand-title">{AR_STRINGS.app.name}</span>
-              <p className="brand-note">محاسبة يومية وأسبوعية</p>
-            </div>
-            <Tooltip
-              content="طي القائمة"
-              description="إخفاء الشريط الجانبي لتوسيع مساحة العرض"
-              shortcutId="toggle_sidebar"
-            >
-              <button
-                type="button"
-                className="btn btn-icon"
-                aria-label="طي القائمة الجانبية"
-                onClick={() => setSidebarCollapsed(true)}
-              >
-                <IconSidebar />
-              </button>
-            </Tooltip>
-          </div>
-
-          <nav className="rail-nav" data-tour="nav-main">
-            {NAV_ITEMS.map((item) => {
-              const isCurrent = effectiveUrlState.view === item.id;
-              const shortcutDef = getShortcutDefinition(item.shortcutId);
-              return (
-                <Tooltip
-                  key={item.id}
-                  content={item.desktopLabel}
-                  description={shortcutDef?.descriptionAr}
-                  shortcutId={item.shortcutId}
-                  placement="inline-end"
-                >
-                  <button
-                    type="button"
-                    className="nav-btn"
-                    aria-current={isCurrent ? 'page' : undefined}
-                    onClick={() => handleNavigate(item.id)}
-                  >
-                    <span className="nav-btn-label">
-                      {renderNavIcon(item.id)}
-                      <span>{item.desktopLabel}</span>
-                    </span>
-                    {item.id === 'qadaa' && qadaaCount > 0 && (
-                      <span className="count-chip alert nums">{qadaaCount}</span>
-                    )}
-                  </button>
-                </Tooltip>
-              );
-            })}
-          </nav>
-
-          <div className="rail-footer">
-            {currentUser && (
-              <div
-                className="auth-user-pill"
-                data-testid="sidebar-user-badge"
-              >
-                <span className="panel-meta">الحساب</span>
-                <bdi dir="ltr" className="nums font-semibold">
-                  @{currentUser.username}
-                </bdi>
-              </div>
-            )}
-            <Tooltip
-              content="خريطة الاختصارات"
-              description="عرض جميع اختصارات لوحة المفاتيح الحالية والمخصصة"
-              shortcutId="open_shortcuts_help"
-              placement="inline-end"
-            >
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setShortcutsHelpOpen(true)}
-              >
-                <IconKeyboard size="sm" />
-                <span>خريطة الاختصارات</span>
-              </button>
-            </Tooltip>
-            <button
-              type="button"
-              className="btn"
-              disabled={signingOut}
-              aria-busy={signingOut}
-              onClick={() => {
-                if (signingOut) return;
-                setSigningOut(true);
-                void signOut()
-                  .then((res) => {
-                    if (res.ok) {
-                      setSignedOutNotice(true);
-                      setShellMessage('تم تسجيل الخروج بنجاح.');
-                    } else if (res.errorMessage) {
-                      recordDebugEvent({
-                        level: 'error',
-                        kind: 'api',
-                        name: 'signOut',
-                        detail: res.errorMessage,
-                      });
-                      setShellMessage(res.errorMessage);
-                    }
-                  })
-                  .finally(() => {
-                    setSigningOut(false);
-                  });
-              }}
-            >
-              {signingOut ? (
-                <span className="btn-spinner" aria-hidden="true" />
-              ) : (
-                <IconLogOut size="sm" />
-              )}
-              <span>
-                {signingOut
-                  ? 'جاري الخروج...'
-                  : AR_STRINGS.settings.signOutButton}
-              </span>
-            </button>
-          </div>
-        </aside>
+        <DesktopSidebarRail
+          activeView={effectiveUrlState.view}
+          qadaaCount={qadaaCount}
+          currentUser={currentUser}
+          signingOut={signingOut}
+          onCollapseSidebar={() => setSidebarCollapsed(true)}
+          onNavigate={(view) => handleNavigate(view)}
+          onOpenShortcutsHelp={() => setShortcutsHelpOpen(true)}
+          onSignOut={handleRailSignOut}
+        />
       )}
 
-      {/* Main Column */}
       <div className="main-col">
-        <header className="top-bar" ref={topBarRef}>
-          <div className="top-bar-inner">
-            <div className="top-bar-start">
-              {showWorkspaceViews && (
-                <Tooltip
-                  content="فتح القائمة"
-                  description="إظهار الشريط الجانبي للتنقل السريع"
-                  shortcutId="toggle_sidebar"
-                >
-                  <button
-                    type="button"
-                    className="btn btn-icon desktop-sidebar-trigger"
-                    aria-label="فتح القائمة الجانبية"
-                    onClick={() => setSidebarCollapsed(false)}
-                  >
-                    <IconSidebar />
-                  </button>
-                </Tooltip>
-              )}
-              <h1 className="page-heading">
-                {showWorkspaceViews
-                  ? activeNavMeta.desktopLabel
-                  : AR_STRINGS.app.name}
-              </h1>
-            </div>
-
-            <div className="top-bar-end" ref={syncWrapRef}>
-              {(authStatus === 'unlocked' || outbox.length > 0) && (
-              <Tooltip
-                content={syncLabel}
-                description={`آخر مزامنة: ${lastSyncedLabel} — ${isOnline ? 'متصل — اضغط للتفاصيل أو المزامنة' : 'غير متصل بالإنترنت'}`}
-                shortcutId="sync_now"
-              >
-                <button
-                  ref={syncBadgeBtnRef}
-                  type="button"
-                  className="sync-btn sync-btn-compact"
-                  data-testid="sync-badge-btn"
-                  data-sync={syncBadge.state}
-                  aria-label={syncLabel}
-                  aria-expanded={syncPopoverOpen}
-                  aria-controls="sync-popover-panel"
-                  onClick={() => {
-                    setBellOpen(false);
-                    setSyncPopoverOpen((prev) => !prev);
-                  }}
-                >
-                  {syncBadge.state === 'syncing' ? (
-                    <span className="sync-spinner" aria-hidden="true" />
-                  ) : (
-                    <span className="sync-dot" aria-hidden="true" />
-                  )}
-                  {syncBadge.state === 'offline_pending' &&
-                    syncBadge.activeCount > 0 && (
-                      <span className="sync-count-badge nums" aria-hidden="true">
-                        {syncBadge.activeCount}
-                      </span>
-                    )}
-                  {syncBadge.state === 'attention_needed' && (
-                    <span className="sync-count-badge nums" aria-hidden="true">
-                      {syncBadge.attentionCount > 0
-                        ? syncBadge.attentionCount
-                        : '!'}
-                    </span>
-                  )}
-                </button>
-              </Tooltip>
-              )}
-
-              {showWorkspaceViews && (
-                <BellInbox
-                  open={bellOpen}
-                  activeTab={bellTab}
-                  onOpenChange={(next) => {
-                    setBellOpen(next);
-                    if (next) {
-                      setSyncPopoverOpen(false);
-                    }
-                  }}
-                  onTabChange={setBellTab}
-                  onNavigateHref={navigateInternalHref}
-                />
-              )}
-
-              <Tooltip
-                content={themeTooltipLabel}
-                description="التبديل بين الوضع النهاري الفاتح والوضع الليلي الداكن"
-                shortcutId="toggle_theme"
-              >
-                <button
-                  type="button"
-                  className="btn btn-icon"
-                  data-testid="theme-toggle-btn"
-                  aria-label={themeTooltipLabel}
-                  onClick={toggleTheme}
-                >
-                  {theme === 'light' ? <IconMoon /> : <IconSun />}
-                </button>
-              </Tooltip>
-
-              {syncPopoverOpen && (
-                <div
-                  id="sync-popover-panel"
-                  className="sync-popover"
-                >
-                  <div className="sync-popover-head">
-                    <div className="flex flex-col gap-0.5">
-                      <strong className="text-sm">حالة المزامنة المحلية</strong>
-                      {currentUser && (
-                        <span className="panel-meta">
-                          <bdi dir="ltr" className="nums">
-                            @{currentUser.username}
-                          </bdi>
-                        </span>
-                      )}
-                    </div>
-                    <Tooltip
-                      content="إغلاق"
-                      description="إغلاق نافذة تفاصيل المزامنة"
-                      shortcut="Esc"
-                    >
-                      <button
-                        type="button"
-                        className="btn btn-icon"
-                        aria-label="إغلاق"
-                        onClick={() => {
-                          setSyncPopoverOpen(false);
-                          syncBadgeBtnRef.current?.focus();
-                        }}
-                      >
-                        <IconCross size="sm" />
-                      </button>
-                    </Tooltip>
-                  </div>
-
-                  <div className="sync-popover-body">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex flex-col gap-0.5">
-                        <span className="panel-meta nums">
-                          الحالة: {syncLabel}
-                        </span>
-                        <span className="panel-meta nums">
-                          آخر مزامنة: {lastSyncedLabel}
-                        </span>
-                      </div>
-                      <Tooltip
-                        content="مزامنة الآن"
-                        description="إرسال التعديلات المحلية المعلّقة وجلب أحدث البيانات"
-                        shortcutId="sync_now"
-                      >
-                        <button
-                          type="button"
-                          className="btn"
-                          aria-busy={isSyncing || manualSyncing}
-                          disabled={
-                            !isOnline ||
-                            isSyncing ||
-                            manualSyncing ||
-                            authStatus !== 'unlocked'
-                          }
-                          onClick={() => {
-                            void triggerManualSync(false);
-                          }}
-                        >
-                          {isSyncing || manualSyncing ? (
-                            <span className="btn-spinner" aria-hidden="true" />
-                          ) : (
-                            <IconRefresh size="sm" />
-                          )}
-                          <span>
-                            {isSyncing || manualSyncing
-                              ? 'جاري المزامنة...'
-                              : 'مزامنة الآن'}
-                          </span>
-                        </button>
-                      </Tooltip>
-                    </div>
-
-                    {attentionItems.length === 0 ? (
-                      <span className="panel-meta">
-                        لا توجد عناصر متعثرة في طابور المزامنة.
-                      </span>
-                    ) : (
-                      attentionItems.map((item) => {
-                        const act = actionsById.get(item.action_id);
-                        return (
-                          <div
-                            key={item.mutation_id}
-                            className="attention-card"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <strong>{act?.title ?? item.action_id}</strong>
-                              <span className="nums">{item.log_date}</span>
-                            </div>
-                            {item.last_error && (
-                              <span className="text-xs">{item.last_error}</span>
-                            )}
-                            <div className="flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                className="btn"
-                                onClick={() => {
-                                  void retryAttentionItem(item.mutation_id);
-                                }}
-                              >
-                                {AR_STRINGS.sync.retryItem}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn"
-                                onClick={() => {
-                                  void handleExportAndDiscard(item.mutation_id);
-                                }}
-                              >
-                                {AR_STRINGS.sync.exportAndDiscardItem}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger"
-                                onClick={() => {
-                                  void discardAttentionItem(item.mutation_id);
-                                }}
-                              >
-                                {AR_STRINGS.sync.discardItem}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </header>
+        <TopBarHeader
+          topBarRef={topBarRef}
+          showWorkspaceViews={showWorkspaceViews}
+          pageTitle={
+            showWorkspaceViews ? activeNavMeta.desktopLabel : AR_STRINGS.app.name
+          }
+          authStatus={authStatus}
+          currentUser={currentUser}
+          isOnline={isOnline}
+          isSyncing={isSyncing}
+          manualSyncing={manualSyncing}
+          outboxLength={outbox.length}
+          syncBadge={syncBadge}
+          syncLabel={syncLabel}
+          lastSyncedLabel={lastSyncedLabel}
+          syncPopoverOpen={syncPopoverOpen}
+          setSyncPopoverOpen={setSyncPopoverOpen}
+          bellOpen={bellOpen}
+          bellTab={bellTab}
+          setBellOpen={setBellOpen}
+          setBellTab={setBellTab}
+          theme={theme}
+          themeTooltipLabel={themeTooltipLabel}
+          attentionItems={attentionItems}
+          actionsById={actionsById}
+          onOpenSidebar={() => setSidebarCollapsed(false)}
+          onToggleTheme={toggleTheme}
+          onNavigateHref={navigateInternalHref}
+          onTriggerManualSync={() => {
+            void triggerManualSync(false);
+          }}
+          onRetryAttentionItem={(id) => {
+            void retryAttentionItem(id);
+          }}
+          onExportAndDiscardItem={(id) => {
+            void handleExportAndDiscard(id);
+          }}
+          onDiscardAttentionItem={(id) => {
+            void discardAttentionItem(id);
+          }}
+        />
 
         <main
           className={`workspace ${isOverviewActive ? 'overview-wide' : ''}`}
         >
-          {swUpdateAvailable && (
-            <div className="notice-bar" role="status">
-              <span>{AR_STRINGS.app.updateAvailable}</span>
-              <button
-                type="button"
-                className="btn btn-live"
-                onClick={applySwUpdate}
-              >
-                تحديث الآن
-              </button>
-            </div>
-          )}
+          <WorkspaceBanners
+            swUpdateAvailable={swUpdateAvailable}
+            onApplySwUpdate={applySwUpdate}
+            showIosNotice={isIosA2hsPromptVisible && !iosNoticeDismissed}
+            onDismissIosNotice={() => setIosNoticeDismissed(true)}
+            schemaSyncNotice={schemaSyncNotice}
+            onDismissSchemaSyncNotice={dismissSchemaSyncNotice}
+            shellMessage={shellMessage}
+            signedOutNotice={signedOutNotice}
+            onDismissShellMessage={() => {
+              setShellMessage(null);
+              setShellMessageAutoClear(false);
+              setSignedOutNotice(false);
+            }}
+            authStatus={authStatus}
+            hydrated={hydrated}
+            hasSettings={settings !== null}
+            isOnline={isOnline}
+            storageErrorMessage={storageErrorMessage}
+            onRetryBoot={retryBoot}
+            onRefreshBootstrap={() => {
+              void refreshBootstrap({ full: true });
+            }}
+          />
 
-          {isIosA2hsPromptVisible && !iosNoticeDismissed && (
-            <div className="notice-bar" role="note">
-              <div className="flex flex-col gap-1">
-                <strong>{AR_STRINGS.sync.iosAddToHomeTitle}</strong>
-                <span className="panel-meta">
-                  {AR_STRINGS.sync.iosAddToHomeBody}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setIosNoticeDismissed(true)}
-              >
-                إخفاء
-              </button>
-            </div>
-          )}
-
-          {schemaSyncNotice && (
-            <div
-              className={`notice-bar ${schemaSyncNotice.isError ? 'notice-bar-error' : ''}`}
-              data-testid="schema-sync-notice"
-              role={schemaSyncNotice.isError ? 'alert' : 'status'}
-            >
-              <span>{schemaSyncNotice.text}</span>
-              <Tooltip
-                content="إغلاق التنبيه"
-                description="إخفاء إشعار المزامنة"
-              >
-                <button
-                  type="button"
-                  className="btn btn-icon notice-dismiss-btn"
-                  aria-label="إغلاق التنبيه"
-                  onClick={dismissSchemaSyncNotice}
-                >
-                  <IconX size="sm" />
-                </button>
-              </Tooltip>
-            </div>
-          )}
-
-          {shellMessage && (
-            <div
-              className="notice-bar"
-              data-testid="status-message"
-              role="status"
-            >
-              <span>
-                {shellMessage}
-                {signedOutNotice && (
-                  <span className="sr-only"> signed_out</span>
-                )}
-              </span>
-              <Tooltip
-                content="إغلاق التنبيه"
-                description="إخفاء رسالة الحالة الحالية"
-                shortcut="Esc"
-              >
-                <button
-                  type="button"
-                  className="btn btn-icon notice-dismiss-btn"
-                  aria-label="إغلاق التنبيه"
-                  onClick={() => {
-                    setShellMessage(null);
-                    setShellMessageAutoClear(false);
-                    setSignedOutNotice(false);
-                  }}
-                >
-                  <IconX size="sm" />
-                </button>
-              </Tooltip>
-            </div>
-          )}
-
-          {/* Storage Error Recovery (REL-04) */}
-          {authStatus === 'storage_error' && (
-            <section className="panel auth-gate-wrap" role="alert">
-              <div className="panel-header">
-                <h2 className="panel-title">تعذر فتح التخزين المحلي في المتصفح</h2>
-              </div>
-              <div className="p-4 flex flex-col gap-3 text-sm">
-                <p className="m-0 text-[var(--ink-secondary)] leading-relaxed">
-                  يحتاج جدول المحاسبة إلى IndexedDB للعمل بدون إنترنت. قد يحدث
-                  هذا في وضع التصفح الخاص (Incognito) أو عند امتلاء مساحة
-                  التخزين.
-                </p>
-                {storageErrorMessage && (
-                  <p className="m-0 text-xs text-[var(--ink-muted)]" dir="ltr">
-                    {storageErrorMessage}
-                  </p>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={retryBoot}
-                  >
-                    إعادة المحاولة
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => window.location.reload()}
-                  >
-                    تحديث الصفحة
-                  </button>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Setup Incomplete */}
-          {authStatus === 'setup_incomplete' && (
-            <section className="panel auth-gate-wrap">
-              <div className="panel-header">
-                <h2 className="panel-title">إعداد الخادم غير مكتمل</h2>
-              </div>
-              <div className="p-4 flex flex-col gap-3 text-sm">
-                <p className="m-0">{AR_STRINGS.errors.setupIncomplete}</p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    void refreshBootstrap({ full: true });
-                  }}
-                >
-                  إعادة الفحص
-                </button>
-              </div>
-            </section>
-          )}
-
-          {/* Multi-User Login / Register Auth Gate */}
           {authStatus === 'locked' && (
             <AuthGate
               isOnline={isOnline}
@@ -1746,7 +1019,6 @@ export function MohasbaAppShell() {
             />
           )}
 
-          {/* First-Run Onboarding (2-Step 3-Level Wizard) */}
           {showOnboarding && (
             <OnboardingWizard
               busy={onboardingBusy}
@@ -1756,32 +1028,10 @@ export function MohasbaAppShell() {
             />
           )}
 
-          {/* Hydrating / Offline Empty State */}
-          {authStatus === 'checking' && !hydrated && (
-            <section className="panel">
-              <div className="empty-state">
-                <span>جاري تهيئة جدول المحاسبة...</span>
-              </div>
-            </section>
-          )}
-
-          {authStatus === 'unlocked' && settings === null && hydrated && (
-            <section className="panel">
-              <div className="empty-state">
-                <span>
-                  {isOnline
-                    ? 'جاري تحميل بيانات الجدول...'
-                    : 'أنت غير متصل بالإنترنت ولا توجد بيانات محفوظة محلياً بعد.'}
-                </span>
-              </div>
-            </section>
-          )}
-
           {showWorkspaceViews && (
             <AnnouncementBanner onNavigateHref={navigateInternalHref} />
           )}
 
-          {/* 5 Core Views wrapped in Arabic RTL ViewErrorBoundary (REL-03, OPS-06) */}
           {showWorkspaceViews && (
             <ViewErrorBoundary viewName={effectiveUrlState.view}>
               {effectiveUrlState.view === 'now' && (
@@ -1868,7 +1118,12 @@ export function MohasbaAppShell() {
                   activeTab={effectiveUrlState.tab}
                   onSelectTab={(tab) =>
                     updateUrlState(
-                      { ...effectiveUrlState, view: 'qadaa', tab, section: null },
+                      {
+                        ...effectiveUrlState,
+                        view: 'qadaa',
+                        tab,
+                        section: null,
+                      },
                       'replace',
                     )
                   }
@@ -1904,9 +1159,12 @@ export function MohasbaAppShell() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (< 1024px, hidden while locked/onboarding) */}
       {showWorkspaceViews && (
-        <nav className="mobile-nav" data-tour="mobile-nav" aria-label="التنقل السفلي">
+        <nav
+          className="mobile-nav"
+          data-tour="mobile-nav"
+          aria-label="التنقل السفلي"
+        >
           {NAV_ITEMS.map((item) => {
             const isCurrent = effectiveUrlState.view === item.id;
             return (
@@ -1928,97 +1186,14 @@ export function MohasbaAppShell() {
         </nav>
       )}
 
-      {/* Subtle Architectural Completion Milestones Layer */}
       <CelebrationLayer activeView={effectiveUrlState.view} />
 
-      {/* One-Time Registration Recovery Codes Dialog (M-08 Q1) */}
-      <AppDialog
-        open={Boolean(pendingRecoveryCodes && pendingRecoveryCodes.length > 0)}
-        onRequestClose={() => {}}
-        canDismiss={false}
-        className="app-dialog"
-        aria-labelledby="signup-recovery-codes-title"
-        data-testid="signup-recovery-codes-dialog"
-      >
-        <div className="dialog-head">
-          <h2 className="dialog-title" id="signup-recovery-codes-title">
-            احفظ أكواد استرداد حسابك الآن
-          </h2>
-        </div>
-        <div className="dialog-body dialog-body-scroll">
-          <p className="m-0">
-            هذه الأكواد الثمانية تُعرض <strong>مرة واحدة فقط</strong> وتُستخدم
-            لاسترداد حسابك إذا نسيت كلمة المرور (بدون الحاجة لبريد إلكتروني).
-          </p>
-          <div
-            dir="ltr"
-            className="grid grid-cols-2 gap-2 p-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] font-mono text-sm text-center nums"
-            data-testid="signup-recovery-codes-list"
-          >
-            {(pendingRecoveryCodes ?? []).map((code) => (
-              <span key={code}>{code}</span>
-            ))}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="btn"
-              data-testid="signup-recovery-codes-copy-btn"
-              onClick={() => {
-                if (!pendingRecoveryCodes) return;
-                void navigator.clipboard
-                  ?.writeText(pendingRecoveryCodes.join('\n'))
-                  .then(() => {
-                    setRecoveryCodesCopied(true);
-                    setTimeout(() => setRecoveryCodesCopied(false), 2500);
-                  })
-                  .catch(() => {});
-              }}
-            >
-              {recoveryCodesCopied ? 'تم النسخ ✓' : 'نسخ جميع الأكواد'}
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                if (!pendingRecoveryCodes) return;
-                const blob = new Blob(
-                  [
-                    `Mohasba Tracker Recovery Codes (@${currentUser?.username ?? ''})\n` +
-                      `Keep these single-use codes in a safe place:\n\n` +
-                      pendingRecoveryCodes.join('\n') +
-                      '\n',
-                  ],
-                  { type: 'text/plain;charset=utf-8' },
-                );
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `mohasba-recovery-codes-${currentUser?.username ?? 'account'}.txt`;
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-              }}
-            >
-              تنزيل ملف نصي (.txt)
-            </button>
-          </div>
-        </div>
-        <div className="dialog-foot">
-          <button
-            type="button"
-            className="btn btn-live"
-            data-testid="signup-recovery-codes-done-btn"
-            onClick={() => {
-              setRecoveryCodesCopied(false);
-              dismissPendingRecoveryCodes();
-            }}
-          >
-            حفظت الأكواد — المتابعة للتطبيق
-          </button>
-        </div>
-      </AppDialog>
+      <SignupRecoveryCodesDialog
+        pendingRecoveryCodes={pendingRecoveryCodes}
+        username={currentUser?.username}
+        onDismiss={dismissPendingRecoveryCodes}
+      />
 
-      {/* Live Spotlight Onboarding Tutorial (Suppressed while EpochMismatchDialog is active) */}
       {!isEpochModalActive && (
         <OnboardingTutorial
           activeView={effectiveUrlState.view}
@@ -2026,7 +1201,6 @@ export function MohasbaAppShell() {
         />
       )}
 
-      {/* Live 5-Second Undo Toast */}
       {activeUndoToast && (
         <div
           key={activeUndoToast.id}
@@ -2073,7 +1247,6 @@ export function MohasbaAppShell() {
         </div>
       )}
 
-      {/* Native <dialog> Cell Editor (lazy chunk loads only on open) */}
       {cellEditorTarget !== null && (
         <CellEditorDialog
           target={cellEditorTarget}
@@ -2082,194 +1255,19 @@ export function MohasbaAppShell() {
         />
       )}
 
-      {/* Keyboard Shortcuts Quick Reference <dialog> */}
-      <AppDialog
+      <ShortcutsHelpDialog
         open={shortcutsHelpOpen}
-        onRequestClose={() => setShortcutsHelpOpen(false)}
-        className="app-dialog dialog-wide"
-        aria-labelledby="shortcuts-help-title"
-      >
-        <div className="dialog-head">
-          <h2 className="dialog-title flex items-center gap-2" id="shortcuts-help-title">
-            <IconKeyboard size="sm" />
-            <span>خريطة اختصارات لوحة المفاتيح</span>
-          </h2>
-          <Tooltip
-            content="إغلاق"
-            description="إغلاق نافذة خريطة الاختصارات"
-            shortcut="Esc"
-            placement="top"
-          >
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label="إغلاق"
-              onClick={() => setShortcutsHelpOpen(false)}
-            >
-              <IconCross size="sm" />
-            </button>
-          </Tooltip>
-        </div>
-        <div className="dialog-body dialog-body-scroll">
-          <div className="shortcuts-help-list">
-            {SHORTCUT_DEFINITIONS.map((def) => {
-              const binding = effectiveShortcuts[def.id];
-              const caps = formatShortcutKeycaps(binding);
-              const customized = isShortcutCustomized(
-                def.id,
-                settings?.keyboard_shortcuts,
-              );
-              const showSettingsCtrlComma =
-                def.id === 'nav_settings' && !isCtrlCommaBoundElsewhere;
-              return (
-                <div key={def.id} className="shortcut-help-row">
-                  <div className="flex flex-col gap-0.5">
-                    <span className="flex items-center gap-1.5">
-                      <span>{def.labelAr}</span>
-                      {customized && (
-                        <span className="target-tag">مخصص</span>
-                      )}
-                    </span>
-                    <span className="panel-meta">{def.descriptionAr}</span>
-                  </div>
-                  <span className="kbd-group" dir="ltr">
-                    {caps.map((cap, idx) => (
-                      <kbd key={`${def.id}-${idx}`} className="kbd-cap nums">
-                        {cap}
-                      </kbd>
-                    ))}
-                    {showSettingsCtrlComma && (
-                      <>
-                        <span className="panel-meta">/</span>
-                        <kbd className="kbd-cap nums">Ctrl</kbd>
-                        <kbd className="kbd-cap nums">, / و</kbd>
-                      </>
-                    )}
-                  </span>
-                </div>
-              );
-            })}
-            <div className="shortcut-help-row">
-              <span>الانتقال بين الفترات (شاشة «الآن»)</span>
-              <span className="kbd-group" dir="ltr">
-                <kbd className="kbd-cap nums">←</kbd>
-                <span className="panel-meta">/</span>
-                <kbd className="kbd-cap nums">→</kbd>
-              </span>
-            </div>
-            <div className="shortcut-help-row">
-              <span>الانتقال بين أيام الأسبوع (شاشة «الآن»)</span>
-              <span className="kbd-group" dir="ltr">
-                <kbd className="kbd-cap nums">Ctrl</kbd>
-                <kbd className="kbd-cap nums">←</kbd>
-                <span className="panel-meta">/</span>
-                <kbd className="kbd-cap nums">→</kbd>
-              </span>
-            </div>
-            <div className="shortcut-help-row">
-              <span>إلغاء التحديد وإغلاق القوائم (دون مسح أي خانة)</span>
-              <span className="kbd-group" dir="ltr">
-                <kbd className="kbd-cap nums">Esc</kbd>
-              </span>
-            </div>
-            <div
-              className="shortcut-help-section-heading"
-              style={{
-                marginTop: 12,
-                fontWeight: 600,
-                fontSize: '0.82rem',
-                color: 'var(--ink-secondary)',
-              }}
-            >
-              اختصارات خلايا الجدول الأسبوعي
-            </div>
-            {MATRIX_GRID_SHORTCUTS.map((item) => (
-              <div key={item.id} className="shortcut-help-row">
-                <div className="flex flex-col gap-0.5">
-                  <span>{item.labelAr}</span>
-                  <span className="panel-meta">{item.descriptionAr}</span>
-                </div>
-                <span className="kbd-group" dir="ltr">
-                  {item.keycaps.map((cap, idx) => (
-                    <kbd key={`${item.id}-${idx}`} className="kbd-cap nums">
-                      {cap}
-                    </kbd>
-                  ))}
-                </span>
-              </div>
-            ))}
-            <div className="shortcut-help-row">
-              <span>إعادة ترتيب صف العمل لأعلى أو لأسفل (الجدول الأسبوعي)</span>
-              <span className="kbd-group" dir="ltr">
-                <kbd className="kbd-cap nums">Alt</kbd>
-                <kbd className="kbd-cap nums">↑</kbd>
-                <span className="panel-meta">/</span>
-                <kbd className="kbd-cap nums">↓</kbd>
-              </span>
-            </div>
-            <div className="shortcut-help-row">
-              <span>إعادة تسمية العمل أو الفترة (الجدول الأسبوعي)</span>
-              <span className="panel-meta">نقرتان على الاسم</span>
-            </div>
-            <div className="shortcut-help-row">
-              <span>التعديل السريع للخانة أو العمل أو الفترة</span>
-              <span className="panel-meta">كليك يمين</span>
-            </div>
-          </div>
-        </div>
-        <div className="dialog-foot shortcuts-dialog-foot">
-          <button
-            type="button"
-            className="btn"
-            data-testid="shortcuts-replay-tutorial-btn"
-            onClick={() => {
-              setShortcutsHelpOpen(false);
-              window.dispatchEvent(new CustomEvent('mohasba:start-tutorial'));
-            }}
-          >
-            إعادة الجولة التعريفية
-          </button>
-          <div className="shortcuts-dialog-foot-end">
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                setShortcutsHelpOpen(false);
-                try {
-                  window.localStorage.setItem(
-                    'mohasba.ui.settings-active-section',
-                    'shortcuts',
-                  );
-                } catch {
-                  // ignore storage errors
-                }
-                handleNavigate('settings');
-                window.dispatchEvent(
-                  new CustomEvent('mohasba:open-settings-section', {
-                    detail: 'shortcuts',
-                  }),
-                );
-              }}
-            >
-              تخصيص الاختصارات
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => setShortcutsHelpOpen(false)}
-            >
-              إغلاق
-            </button>
-          </div>
-        </div>
-      </AppDialog>
+        onClose={() => setShortcutsHelpOpen(false)}
+        effectiveShortcuts={effectiveShortcuts}
+        savedShortcuts={settings?.keyboard_shortcuts}
+        isCtrlCommaBoundElsewhere={isCtrlCommaBoundElsewhere}
+        onNavigateSettings={() => handleNavigate('settings')}
+      />
 
-      {/* Priority 1: Non-Destructive Workspace Epoch Mismatch Dialog */}
       {authStatus === 'unlocked' && epochMismatch !== null && (
         <EpochMismatchDialog />
       )}
 
-      {/* Priority 3: Owner Modal Announcement */}
       <AnnouncementModal
         open={showAnnouncementModal}
         announcement={activeModalAnnouncement}
@@ -2279,7 +1277,6 @@ export function MohasbaAppShell() {
         }}
       />
 
-      {/* Priority 4: One-Time What's New Modal (lazy chunk loads only when shown) */}
       {showWhatsNewModal && (
         <WhatsNewModal
           open={showWhatsNewModal}
