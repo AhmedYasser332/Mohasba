@@ -30,7 +30,7 @@ export function GoogleGlyph() {
   );
 }
 
-export function mapGoogleLinkErrorToArabic(code: string): string {
+function mapGoogleLinkErrorToArabic(code: string): string {
   switch (code) {
     case 'google_cancelled':
       return 'تم إلغاء عملية ربط حساب Google.';

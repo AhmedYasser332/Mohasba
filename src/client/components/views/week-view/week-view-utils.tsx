@@ -53,7 +53,7 @@ export interface VisibleGridRow {
   side: 'TIME_BOUND' | 'DAILY_GROUP';
 }
 
-export type ClipboardCellKind =
+type ClipboardCellKind =
   | 'DONE'
   | 'MISSED'
   | 'QADAA_DONE'
@@ -428,7 +428,7 @@ export function serializeClipboardToTsv(matrix: ClipboardMatrix): string {
     .join('\n');
 }
 
-export function parseTsvCellToken(raw: string): ClipboardCellSnapshot | null {
+function parseTsvCellToken(raw: string): ClipboardCellSnapshot | null {
   const token = raw.trim();
   if (!token) {
     return { kind: 'EMPTY', percentValue: null };

@@ -39,8 +39,7 @@ interface UseWeekGridKeyboardParams {
   effectiveShortcuts: Record<KnownShortcutActionId, KeyboardShortcutBinding>;
   isCtrlYBoundElsewhere: boolean;
   inlineRename: InlineRenameState | null;
-  hasQuickEditModal: boolean;
-  normalDialogOpen: boolean;
+  hasOpenModal: boolean;
   hasEntityContextMenu: boolean;
   contextMenu: ContextMenuState | null;
   copiedRect: GridRect | null;
@@ -117,8 +116,7 @@ export function useWeekGridKeyboard(params: UseWeekGridKeyboardParams) {
     effectiveShortcuts,
     isCtrlYBoundElsewhere,
     inlineRename,
-    hasQuickEditModal,
-    normalDialogOpen,
+    hasOpenModal,
     hasEntityContextMenu,
     contextMenu,
     copiedRect,
@@ -246,8 +244,7 @@ export function useWeekGridKeyboard(params: UseWeekGridKeyboardParams) {
       return;
     }
     if (
-      hasQuickEditModal ||
-      normalDialogOpen ||
+      hasOpenModal ||
       document.querySelector(
         'dialog[open], [role="dialog"][aria-modal="true"]',
       ) !== null ||
@@ -419,8 +416,7 @@ export function useWeekGridKeyboard(params: UseWeekGridKeyboardParams) {
   ) => {
     if (
       inlineRename !== null ||
-      hasQuickEditModal ||
-      normalDialogOpen ||
+      hasOpenModal ||
       isEditableTarget(event.target)
     ) {
       return;

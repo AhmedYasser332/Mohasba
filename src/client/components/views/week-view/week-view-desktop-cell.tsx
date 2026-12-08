@@ -99,7 +99,7 @@ export interface DesktopMatrixCellSharedProps {
   ) => void;
 }
 
-export interface DesktopMatrixCellProps extends DesktopMatrixCellSharedProps {
+interface DesktopMatrixCellProps extends DesktopMatrixCellSharedProps {
   action: Action;
   logDate: string;
   rowIndex: number;

@@ -188,3 +188,51 @@ export function getThemeSnapshot(): ThemeMode {
 export function getThemeServerSnapshot(): ThemeMode {
   return 'light';
 }
+
+export function selectActiveModalAnnouncement<
+  TAnn extends {
+    display_mode: string;
+    dismissed_at?: string | null;
+    created_at: string;
+  },
+>(params: {
+  showWorkspaceViews: boolean;
+  settingsCreatedAt?: string | null;
+  actions: ReadonlyArray<{ created_at?: string | null }>;
+  bellAnnouncements: readonly TAnn[];
+}): TAnn | null {
+  const { showWorkspaceViews, settingsCreatedAt, actions, bellAnnouncements } =
+    params;
+  if (!showWorkspaceViews) return null;
+  let accountCreatedMs: number | null =
+    settingsCreatedAt && Number.isFinite(Date.parse(settingsCreatedAt))
+      ? Date.parse(settingsCreatedAt)
+      : null;
+  if (accountCreatedMs === null) {
+    for (const act of actions) {
+      if (!act.created_at) continue;
+      const parsed = Date.parse(act.created_at);
+      if (
+        Number.isFinite(parsed) &&
+        (accountCreatedMs === null || parsed < accountCreatedMs)
+      ) {
+        accountCreatedMs = parsed;
+      }
+    }
+  }
+  const modals = bellAnnouncements.filter((item) => {
+    if (item.display_mode !== 'modal' || item.dismissed_at) return false;
+    if (accountCreatedMs !== null) {
+      const annCreatedMs = Date.parse(item.created_at);
+      if (Number.isFinite(annCreatedMs) && annCreatedMs < accountCreatedMs) {
+        return false;
+      }
+    }
+    return true;
+  });
+  if (modals.length === 0) return null;
+  return (
+    [...modals].sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ??
+    null
+  );
+}

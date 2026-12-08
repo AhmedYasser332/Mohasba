@@ -18,7 +18,6 @@ import {
   resolveCellDisplay,
   type CellDisplayInfo,
 } from '../cell-display';
-import type { CellEditorTarget } from '../cell-editor-dialog';
 import { createCrosshairCoordinator } from './table-crosshair-stage';
 import { useWeekBulkAndEntityActions } from './week-view/use-week-bulk-and-entity-actions';
 import { useWeekClipboardFill } from './week-view/use-week-clipboard-fill';
@@ -59,15 +58,8 @@ import {
   type FillDragState,
   type GridCoord,
   type GridSelection,
+  type WeekViewProps,
 } from './week-view/week-view-utils';
-
-interface WeekViewProps {
-  oneGlanceMode: boolean;
-  onSetOneGlanceMode: (enabled: boolean) => void;
-  onNavigateToSettings?: (section: 'periods' | 'backup') => void;
-  onOpenCellEditor: (target: CellEditorTarget) => void;
-  onActionFeedback: (message: string, options?: { isError?: boolean }) => void;
-}
 
 export function WeekView({
   oneGlanceMode,
@@ -286,9 +278,10 @@ export function WeekView({
     onActionFeedback,
   });
 
+  // Keep latest fill-commit closure available to the window pointerup listener without re-binding.
   useEffect(() => {
     fillCommitHandlerRef.current = clipboardFill.handleFillCommit;
-  }, [clipboardFill.handleFillCommit]);
+  });
 
   const { setCopiedRect } = clipboardFill;
   const { setEntityContextMenu } = bulkEntity;
@@ -442,9 +435,12 @@ export function WeekView({
     effectiveShortcuts: model.effectiveShortcuts,
     isCtrlYBoundElsewhere: model.isCtrlYBoundElsewhere,
     inlineRename: bulkEntity.inlineRename,
-    hasQuickEditModal:
-      bulkEntity.quickEditAction !== null || bulkEntity.quickEditPeriod !== null,
-    normalDialogOpen: bulkEntity.normalDialogOpen,
+    hasOpenModal:
+      bulkEntity.quickEditAction !== null ||
+      bulkEntity.quickEditPeriod !== null ||
+      bulkEntity.createActionPeriod !== null ||
+      bulkEntity.normalDialogOpen ||
+      bulkEntity.excuseDialogOpen,
     hasEntityContextMenu: bulkEntity.entityContextMenu !== null,
     contextMenu,
     copiedRect: clipboardFill.copiedRect,
