@@ -64,11 +64,12 @@ TMP_FILE="$(mktemp "${BACKUP_DIR}/.mohasba-${DATE_STAMP}.XXXXXX")"
 
 send_failure_alert() {
   if [[ -n "${OPS_ALERT_NTFY_URL:-}" ]] && command -v curl >/dev/null 2>&1; then
-    curl -fsS --max-time 5 -X POST \
-      -H "Title: Mohasba Backup FAILED" \
-      -H "Priority: high" \
-      -d "backup-supabase.sh failed on $(hostname) at $(date -u +%FT%TZ)" \
-      "$OPS_ALERT_NTFY_URL" >/dev/null 2>&1 || true
+    printf 'url = "%s"\n' "$OPS_ALERT_NTFY_URL" \
+      | curl -fsS --max-time 5 -X POST \
+        -H "Title: Mohasba Backup FAILED" \
+        -H "Priority: high" \
+        -d "backup-supabase.sh failed on $(hostname) at $(date -u +%FT%TZ)" \
+        -K - >/dev/null 2>&1 || true
   fi
 }
 
@@ -97,7 +98,10 @@ echo "[$(date -u +%FT%TZ)] Starting verified pg_dump backup (schema=public)..."
 #   3. Strip Supabase-managed `public.rls_auto_enable()` function & its ACLs.
 #   4. Strip `ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin ...`.
 #   5. Never modify anything inside `COPY ... FROM stdin;` ... `\.` data blocks.
-pg_dump --schema=public --clean --if-exists --no-owner --format=plain "$SUPABASE_DB_BACKUP_URL" \
+# Pass the connection URI via PGDATABASE env var (supported by libpq) so DB credentials
+# never appear in /proc/<pid>/cmdline.
+PGDATABASE="$SUPABASE_DB_BACKUP_URL" \
+  pg_dump --schema=public --clean --if-exists --no-owner --format=plain \
   | awk '
       /^COPY .* FROM stdin;$/ { in_copy = 1; print; next }
       in_copy && /^\\\.$/ { in_copy = 0; print; next }

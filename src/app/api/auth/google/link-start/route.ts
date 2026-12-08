@@ -1,6 +1,13 @@
+import { z } from 'zod';
 import { isGoogleOAuthConfigured } from '@/server/config';
-import { jsonError, jsonOk } from '@/server/http/response';
+import {
+  MAX_AUTH_BODY_BYTES,
+  jsonError,
+  jsonOk,
+  parseJsonBody,
+} from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
+import { verifyCurrentPasswordForGoogleLink } from '@/server/services/auth-service';
 import {
   GOOGLE_OAUTH_COOKIE_MAX_AGE_SECONDS,
   buildGoogleAuthorizeUrl,
@@ -12,15 +19,19 @@ import {
 
 export const dynamic = 'force-dynamic';
 
+const GoogleLinkStartBodySchema = z.object({
+  current_password: z.string().min(1).max(256),
+});
+
 export async function POST(req: Request): Promise<Response> {
   return handleAuthedAppRoute(
     req,
     {
       route: '/api/auth/google/link-start',
       requireCsrf: true,
-      requireJsonContentType: false,
+      requireJsonContentType: true,
     },
-    async ({ req: request, requestId, config, user }) => {
+    async ({ req: request, requestId, config, supabase, user }) => {
       if (!isGoogleOAuthConfigured(config)) {
         return jsonError({
           status: 503,
@@ -36,6 +47,37 @@ export async function POST(req: Request): Promise<Response> {
           code: 'GOOGLE_ALREADY_LINKED',
           message: 'Your account is already linked to a Google account.',
           requestId,
+        });
+      }
+
+      const body = await parseJsonBody(
+        request,
+        GoogleLinkStartBodySchema,
+        requestId,
+        { maxBytes: MAX_AUTH_BODY_BYTES },
+      );
+      if (!body.ok) {
+        return body.response;
+      }
+
+      const pwCheck = await verifyCurrentPasswordForGoogleLink({
+        supabase,
+        user,
+        currentPassword: body.data.current_password,
+        requestId,
+      });
+      if (!pwCheck.ok) {
+        return jsonError({
+          status: pwCheck.status,
+          code: pwCheck.code,
+          message: pwCheck.message,
+          requestId,
+          ...(pwCheck.retryAfterSec
+            ? {
+                details: { retry_after_sec: pwCheck.retryAfterSec },
+                headers: { 'Retry-After': String(pwCheck.retryAfterSec) },
+              }
+            : {}),
         });
       }
 

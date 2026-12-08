@@ -4100,6 +4100,172 @@ export function WeekView({
       crosshairCoord.col === colIndex &&
       (!oneGlanceMode || crosshairCoord.side === rowSide);
 
+    const cellButton = (
+      <button
+        ref={getCellButtonRef(coordKey)}
+        type="button"
+        role="gridcell"
+        tabIndex={isTabStop ? 0 : -1}
+        disabled={nonInteractive}
+        aria-selected={isSelected}
+        aria-label={`${action.title} ${dayLabel}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
+        data-testid={`week-cell-${action.id}-${logDate}`}
+        data-grid-row={rowIndex}
+        data-grid-col={colIndex}
+        className={`m-cell nums ${getCellStateClass(display.state)} ${
+          longPress.pressingKey === desktopCellKey ? 'is-pressing' : ''
+        } ${isFocused ? 'is-grid-focused' : ''} ${
+          isSelected ? 'is-grid-selected' : ''
+        } ${isSelTop ? 'is-sel-top' : ''} ${
+          isSelBottom ? 'is-sel-bottom' : ''
+        } ${isSelStart ? 'is-sel-start' : ''} ${
+          isSelEnd ? 'is-sel-end' : ''
+        } ${isCopied ? 'is-grid-copied' : ''} ${
+          isCopyTop ? 'is-copy-top' : ''
+        } ${isCopyBottom ? 'is-copy-bottom' : ''} ${
+          isCopyStart ? 'is-copy-start' : ''
+        } ${isCopyEnd ? 'is-copy-end' : ''} ${
+          isFillSource ? 'is-fill-source' : ''
+        } ${isFillPreview ? 'is-fill-preview' : ''}`}
+        onFocus={() => {
+          if (!nonInteractive) {
+            setFocusedCell({ row: rowIndex, col: colIndex });
+          }
+        }}
+        onPointerDown={(e) => {
+          if (nonInteractive) return;
+          lastPointerTypeRef.current = e.pointerType || 'mouse';
+          if (e.pointerType !== 'mouse') {
+            longPress.handlePointerDown(
+              e,
+              desktopCellKey,
+              nonInteractive,
+              () => {
+                clearSelection();
+                setFocusedCell({ row: rowIndex, col: colIndex });
+                onOpenCellEditor({ action, logDate });
+              },
+            );
+            return;
+          }
+          if (e.button !== 0) return;
+          suppressNextClickRef.current = false;
+
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            suppressNextClickRef.current = true;
+            toggleCoordsInSelection([{ row: rowIndex, col: colIndex }]);
+            focusGridCell(rowIndex, colIndex);
+            return;
+          }
+
+          if (e.shiftKey) {
+            e.preventDefault();
+            suppressNextClickRef.current = true;
+            const anchor =
+              selection?.anchor ??
+              effectiveFocusedCell ?? { row: rowIndex, col: colIndex };
+            let extent: GridCoord = { row: rowIndex, col: colIndex };
+            if (oneGlanceMode) {
+              const anchorSide =
+                visibleGridRows[anchor.row]?.side ?? 'TIME_BOUND';
+              const minRow =
+                anchorSide === 'TIME_BOUND' ? 0 : rightRowCount;
+              const maxRow =
+                anchorSide === 'TIME_BOUND'
+                  ? Math.max(0, rightRowCount - 1)
+                  : Math.max(rightRowCount, visibleGridRows.length - 1);
+              extent = {
+                row: Math.min(Math.max(rowIndex, minRow), maxRow),
+                col: colIndex,
+              };
+            }
+            setExtraCoords([]);
+            setSelection({ anchor, extent });
+            focusGridCell(extent.row, extent.col);
+            return;
+          }
+
+          const rowMeta = visibleGridRows[rowIndex];
+          dragSelectRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            anchor: { row: rowIndex, col: colIndex },
+            lastExtent: { row: rowIndex, col: colIndex },
+            anchorSide: rowMeta?.side ?? 'TIME_BOUND',
+            active: false,
+          };
+        }}
+        onPointerMove={longPress.handlePointerMove}
+        onPointerUp={longPress.handlePointerUp}
+        onPointerCancel={longPress.handlePointerCancel}
+        onClick={(event) => {
+          if (nonInteractive) return;
+          if (longPress.shouldSuppressClick(event, desktopCellKey)) return;
+          if (
+            suppressNextClickRef.current ||
+            event.shiftKey ||
+            event.ctrlKey ||
+            event.metaKey
+          ) {
+            suppressNextClickRef.current = false;
+            lastCellTapRef.current = null;
+            return;
+          }
+          // Google-Sheets-style select-first: a plain click only selects/focuses
+          // (keeping any copy marquee for paste). Repeat clicks on the same cell
+          // within MULTI_TAP_WINDOW_MS cycle the state (2 clicks = DONE, 3 = MISSED...).
+          const tapAt = performance.now();
+          const prevTap = lastCellTapRef.current;
+          const isRepeatTap =
+            prevTap !== null &&
+            prevTap.key === coordKey &&
+            tapAt - prevTap.at <= MULTI_TAP_WINDOW_MS;
+          lastCellTapRef.current = { key: coordKey, at: tapAt };
+          clearSelection();
+          setFocusedCell({ row: rowIndex, col: colIndex });
+          if (!isRepeatTap) return;
+          // If React has not re-rendered since the previous cycle click, continue
+          // from the state that click planned (prevents DONE->DONE on fast triple-clicks).
+          const staleOverride =
+            prevTap?.plannedFrom === display.state && prevTap.plannedTo
+              ? (prevTap.plannedTo as CellDisplayInfo['state'])
+              : undefined;
+          void handleCellPrimaryCycle(action, logDate, display, {
+            stateOverride: staleOverride,
+            onPlanned: (fromState, toState) => {
+              if (lastCellTapRef.current?.key === coordKey) {
+                lastCellTapRef.current.plannedFrom = display.state;
+                lastCellTapRef.current.plannedTo = toState;
+              }
+              void fromState;
+            },
+          });
+        }}
+        onContextMenu={(e) => {
+          if (nonInteractive) return;
+          if (longPress.shouldSuppressContextMenu(e, desktopCellKey)) {
+            return;
+          }
+          e.preventDefault();
+          if (selectedCellCount >= 2 && selectedCoordSet.has(coordKey)) {
+            setFocusedCell({ row: rowIndex, col: colIndex });
+            setContextMenu({ x: e.clientX, y: e.clientY });
+            return;
+          }
+          setContextMenu(null);
+          setFocusedCell({ row: rowIndex, col: colIndex });
+          onOpenCellEditor({ action, logDate });
+        }}
+        onKeyDown={(e) =>
+          handleGridCellKeyDown(e, rowIndex, colIndex, action, logDate, display)
+        }
+      >
+        {renderCellGlyph(display.state, display.percentValue)}
+        {hasNote && <span className="m-cell-note-dot" aria-hidden="true" />}
+      </button>
+    );
+
     return (
       <td
         key={logDate}
@@ -4120,175 +4286,17 @@ export function WeekView({
             isCopyStart ? 'is-copy-start' : ''
           } ${isCopyEnd ? 'is-copy-end' : ''}`}
         >
-          <Tooltip
-            content={`${action.title} — ${formatArabicDateFull(logDate)}`}
-            description={formatCellTooltipDescription(display)}
-            disabled={isGridDragging || nonInteractive || !hasNote}
-          >
-            <button
-              ref={getCellButtonRef(coordKey)}
-              type="button"
-              role="gridcell"
-              tabIndex={isTabStop ? 0 : -1}
-              disabled={nonInteractive}
-              aria-selected={isSelected}
-              aria-label={`${action.title} ${dayLabel}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
-              data-testid={`week-cell-${action.id}-${logDate}`}
-              data-grid-row={rowIndex}
-              data-grid-col={colIndex}
-              className={`m-cell nums ${getCellStateClass(display.state)} ${
-                longPress.pressingKey === desktopCellKey ? 'is-pressing' : ''
-              } ${isFocused ? 'is-grid-focused' : ''} ${
-                isSelected ? 'is-grid-selected' : ''
-              } ${isSelTop ? 'is-sel-top' : ''} ${
-                isSelBottom ? 'is-sel-bottom' : ''
-              } ${isSelStart ? 'is-sel-start' : ''} ${
-                isSelEnd ? 'is-sel-end' : ''
-              } ${isCopied ? 'is-grid-copied' : ''} ${
-                isCopyTop ? 'is-copy-top' : ''
-              } ${isCopyBottom ? 'is-copy-bottom' : ''} ${
-                isCopyStart ? 'is-copy-start' : ''
-              } ${isCopyEnd ? 'is-copy-end' : ''} ${
-                isFillSource ? 'is-fill-source' : ''
-              } ${isFillPreview ? 'is-fill-preview' : ''}`}
-              onFocus={() => {
-                if (!nonInteractive) {
-                  setFocusedCell({ row: rowIndex, col: colIndex });
-                }
-              }}
-              onPointerDown={(e) => {
-                if (nonInteractive) return;
-                lastPointerTypeRef.current = e.pointerType || 'mouse';
-                if (e.pointerType !== 'mouse') {
-                  longPress.handlePointerDown(
-                    e,
-                    desktopCellKey,
-                    nonInteractive,
-                    () => {
-                      clearSelection();
-                      setFocusedCell({ row: rowIndex, col: colIndex });
-                      onOpenCellEditor({ action, logDate });
-                    },
-                  );
-                  return;
-                }
-                if (e.button !== 0) return;
-                suppressNextClickRef.current = false;
-
-                if (e.ctrlKey || e.metaKey) {
-                  e.preventDefault();
-                  suppressNextClickRef.current = true;
-                  toggleCoordsInSelection([{ row: rowIndex, col: colIndex }]);
-                  focusGridCell(rowIndex, colIndex);
-                  return;
-                }
-
-                if (e.shiftKey) {
-                  e.preventDefault();
-                  suppressNextClickRef.current = true;
-                  const anchor =
-                    selection?.anchor ??
-                    effectiveFocusedCell ?? { row: rowIndex, col: colIndex };
-                  let extent: GridCoord = { row: rowIndex, col: colIndex };
-                  if (oneGlanceMode) {
-                    const anchorSide =
-                      visibleGridRows[anchor.row]?.side ?? 'TIME_BOUND';
-                    const minRow =
-                      anchorSide === 'TIME_BOUND' ? 0 : rightRowCount;
-                    const maxRow =
-                      anchorSide === 'TIME_BOUND'
-                        ? Math.max(0, rightRowCount - 1)
-                        : Math.max(rightRowCount, visibleGridRows.length - 1);
-                    extent = {
-                      row: Math.min(Math.max(rowIndex, minRow), maxRow),
-                      col: colIndex,
-                    };
-                  }
-                  setExtraCoords([]);
-                  setSelection({ anchor, extent });
-                  focusGridCell(extent.row, extent.col);
-                  return;
-                }
-
-                const rowMeta = visibleGridRows[rowIndex];
-                dragSelectRef.current = {
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  anchor: { row: rowIndex, col: colIndex },
-                  lastExtent: { row: rowIndex, col: colIndex },
-                  anchorSide: rowMeta?.side ?? 'TIME_BOUND',
-                  active: false,
-                };
-              }}
-              onPointerMove={longPress.handlePointerMove}
-              onPointerUp={longPress.handlePointerUp}
-              onPointerCancel={longPress.handlePointerCancel}
-              onClick={(event) => {
-                if (nonInteractive) return;
-                if (longPress.shouldSuppressClick(event, desktopCellKey)) return;
-                if (
-                  suppressNextClickRef.current ||
-                  event.shiftKey ||
-                  event.ctrlKey ||
-                  event.metaKey
-                ) {
-                  suppressNextClickRef.current = false;
-                  lastCellTapRef.current = null;
-                  return;
-                }
-                // Google-Sheets-style select-first: a plain click only selects/focuses
-                // (keeping any copy marquee for paste). Repeat clicks on the same cell
-                // within MULTI_TAP_WINDOW_MS cycle the state (2 clicks = DONE, 3 = MISSED...).
-                const tapAt = performance.now();
-                const prevTap = lastCellTapRef.current;
-                const isRepeatTap =
-                  prevTap !== null &&
-                  prevTap.key === coordKey &&
-                  tapAt - prevTap.at <= MULTI_TAP_WINDOW_MS;
-                lastCellTapRef.current = { key: coordKey, at: tapAt };
-                clearSelection();
-                setFocusedCell({ row: rowIndex, col: colIndex });
-                if (!isRepeatTap) return;
-                // If React has not re-rendered since the previous cycle click, continue
-                // from the state that click planned (prevents DONE->DONE on fast triple-clicks).
-                const staleOverride =
-                  prevTap?.plannedFrom === display.state && prevTap.plannedTo
-                    ? (prevTap.plannedTo as CellDisplayInfo['state'])
-                    : undefined;
-                void handleCellPrimaryCycle(action, logDate, display, {
-                  stateOverride: staleOverride,
-                  onPlanned: (fromState, toState) => {
-                    if (lastCellTapRef.current?.key === coordKey) {
-                      lastCellTapRef.current.plannedFrom = display.state;
-                      lastCellTapRef.current.plannedTo = toState;
-                    }
-                    void fromState;
-                  },
-                });
-              }}
-              onContextMenu={(e) => {
-                if (nonInteractive) return;
-                if (longPress.shouldSuppressContextMenu(e, desktopCellKey)) {
-                  return;
-                }
-                e.preventDefault();
-                if (selectedCellCount >= 2 && selectedCoordSet.has(coordKey)) {
-                  setFocusedCell({ row: rowIndex, col: colIndex });
-                  setContextMenu({ x: e.clientX, y: e.clientY });
-                  return;
-                }
-                setContextMenu(null);
-                setFocusedCell({ row: rowIndex, col: colIndex });
-                onOpenCellEditor({ action, logDate });
-              }}
-              onKeyDown={(e) =>
-                handleGridCellKeyDown(e, rowIndex, colIndex, action, logDate, display)
-              }
+          {hasNote ? (
+            <Tooltip
+              content={`${action.title} — ${formatArabicDateFull(logDate)}`}
+              description={formatCellTooltipDescription(display)}
+              disabled={isGridDragging || nonInteractive}
             >
-              {renderCellGlyph(display.state, display.percentValue)}
-              {hasNote && <span className="m-cell-note-dot" aria-hidden="true" />}
-            </button>
-          </Tooltip>
+              {cellButton}
+            </Tooltip>
+          ) : (
+            cellButton
+          )}
 
           {!nonInteractive && (
             <span

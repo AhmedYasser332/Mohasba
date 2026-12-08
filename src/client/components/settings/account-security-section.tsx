@@ -182,6 +182,8 @@ export function AccountSecuritySection({
     isError: boolean;
   } | null>(null);
 
+  const [confirmLinkGoogle, setConfirmLinkGoogle] = useState(false);
+  const [linkPassword, setLinkPassword] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteConfirmUsername, setDeleteConfirmUsername] = useState('');
@@ -247,8 +249,10 @@ export function AccountSecuritySection({
     return () => controller.abort();
   }, [isOnline]);
 
+  const currentUserId = currentUser?.id ?? null;
+
   useEffect(() => {
-    if (!isOnline || !currentUser) return;
+    if (!isOnline || !currentUserId) return;
     let cancelled = false;
     void apiFetchJson<{
       ok: true;
@@ -262,13 +266,13 @@ export function AccountSecuritySection({
     return () => {
       cancelled = true;
     };
-  }, [currentUser, isOnline]);
+  }, [currentUserId, isOnline]);
 
   const effectiveGoogleConfigLoaded = !isOnline || googleConfigLoaded;
   const hasPassword = currentUser?.has_password !== false;
   const googleLinked = Boolean(currentUser?.google_linked);
   const needsGoogleReauth = !hasPassword && googleLinked && !googleReauthActive;
-  const canSkipCurrentPassword = googleLinked && googleReauthActive;
+  const canSkipCurrentPassword = !hasPassword && googleLinked && googleReauthActive;
 
   const handleStartGoogleReauth = async () => {
     if (!isOnline || reauthBusy) return;
@@ -336,20 +340,44 @@ export function AccountSecuritySection({
     }
   };
 
-  const handleStartGoogleLink = async () => {
+  const handleStartGoogleLink = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!isOnline || googleBusy) return;
+    if (!linkPassword) {
+      setGoogleFeedback({
+        text: 'أدخل كلمة المرور الحالية لتأكيد ربط حساب Google.',
+        isError: true,
+      });
+      return;
+    }
     setGoogleBusy(true);
     setGoogleFeedback(null);
     try {
-      const res = await startGoogleLink();
+      const res = await startGoogleLink(linkPassword);
       if (res.ok && res.data?.authorize_url) {
+        setLinkPassword('');
+        setConfirmLinkGoogle(false);
         window.location.assign(res.data.authorize_url);
         return;
       }
-      setGoogleFeedback({
-        text: res.errorMessage ?? 'تعذر بدء ربط حساب Google.',
-        isError: true,
-      });
+      if (res.errorCode === 'INVALID_CURRENT_PASSWORD') {
+        setGoogleFeedback({
+          text: 'كلمة المرور الحالية غير صحيحة.',
+          isError: true,
+        });
+      } else if (res.errorCode === 'RATE_LIMITED') {
+        setGoogleFeedback({
+          text: res.retryAfterSec
+            ? `محاولات متكررة — انتظر ${res.retryAfterSec} ثانية.`
+            : 'محاولات متكررة — انتظر قليلاً قبل المحاولة مجدداً.',
+          isError: true,
+        });
+      } else {
+        setGoogleFeedback({
+          text: res.errorMessage ?? 'تعذر بدء ربط حساب Google.',
+          isError: true,
+        });
+      }
       setGoogleBusy(false);
     } catch {
       setGoogleFeedback({
@@ -559,7 +587,7 @@ export function AccountSecuritySection({
       });
       return;
     }
-    const requiresPassword = hasPassword && !(googleLinked && googleReauthActive);
+    const requiresPassword = hasPassword;
     if (requiresPassword && !deletePassword) {
       setDeleteFeedback({
         text: 'أدخل كلمة المرور الحالية لتأكيد حذف الحساب نهائياً.',
@@ -877,39 +905,91 @@ export function AccountSecuritySection({
               )}
             </div>
           ) : (
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <span className="settings-row-title flex items-center gap-2">
-                  <GoogleGlyph />
-                  <span>تسجيل الدخول عبر Google</span>
-                </span>
-                <span className="settings-row-desc">
-                  {googleEnabled
-                    ? 'اربط حسابك في Google لتسجيل الدخول السريع من أي جهاز.'
-                    : effectiveGoogleConfigLoaded
-                      ? 'ربط Google غير مفعّل في إعدادات الخادم حالياً.'
-                      : 'جاري التحقق من إعدادات Google...'}
-                </span>
-              </div>
-              <div className="settings-row-control">
-                {googleEnabled && (
-                  <button
-                    type="button"
-                    className="btn btn-live"
-                    data-testid="google-link-start-btn"
-                    disabled={!isOnline || googleBusy}
-                    aria-busy={googleBusy}
-                    onClick={() => {
-                      void handleStartGoogleLink();
-                    }}
-                  >
+            <div className="settings-row is-vertical">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="settings-row-info">
+                  <span className="settings-row-title flex items-center gap-2">
                     <GoogleGlyph />
-                    <span>
-                      {googleBusy ? 'جاري التحويل...' : 'ربط حساب Google'}
-                    </span>
-                  </button>
-                )}
+                    <span>تسجيل الدخول عبر Google</span>
+                  </span>
+                  <span className="settings-row-desc">
+                    {googleEnabled
+                      ? 'اربط حسابك في Google لتسجيل الدخول السريع من أي جهاز.'
+                      : effectiveGoogleConfigLoaded
+                        ? 'ربط Google غير مفعّل في إعدادات الخادم حالياً.'
+                        : 'جاري التحقق من إعدادات Google...'}
+                  </span>
+                </div>
+                <div className="settings-row-control">
+                  {googleEnabled && !confirmLinkGoogle && (
+                    <button
+                      type="button"
+                      className="btn btn-live"
+                      data-testid="google-link-start-btn"
+                      disabled={!isOnline || googleBusy}
+                      aria-busy={googleBusy}
+                      onClick={() => {
+                        setGoogleFeedback(null);
+                        setConfirmLinkGoogle(true);
+                      }}
+                    >
+                      <GoogleGlyph />
+                      <span>ربط حساب Google</span>
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {googleEnabled && confirmLinkGoogle && (
+                <form
+                  className="confirm-banner flex flex-col gap-2"
+                  data-testid="google-link-confirm-form"
+                  onSubmit={(e) => {
+                    void handleStartGoogleLink(e);
+                  }}
+                >
+                  <span>
+                    أدخل كلمة مرورك الحالية لتأكيد هويتك قبل التحويل لربط حساب Google.
+                  </span>
+                  <input
+                    type="password"
+                    className="field-input max-w-xs"
+                    dir="ltr"
+                    autoComplete="current-password"
+                    data-testid="google-link-password-input"
+                    placeholder="كلمة المرور الحالية"
+                    value={linkPassword}
+                    disabled={googleBusy}
+                    onChange={(e) => setLinkPassword(e.target.value)}
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      className="btn btn-live"
+                      data-testid="google-link-confirm-btn"
+                      disabled={!isOnline || googleBusy || !linkPassword}
+                      aria-busy={googleBusy}
+                    >
+                      <GoogleGlyph />
+                      <span>
+                        {googleBusy ? 'جاري التحويل...' : 'تأكيد والمتابعة إلى Google'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={googleBusy}
+                      onClick={() => {
+                        setConfirmLinkGoogle(false);
+                        setLinkPassword('');
+                        setGoogleFeedback(null);
+                      }}
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
         </div>
@@ -1541,7 +1621,7 @@ export function AccountSecuritySection({
                       </button>
                     </div>
                   </div>
-                ) : hasPassword && !(googleLinked && googleReauthActive) ? (
+                ) : hasPassword ? (
                   <label className="field-label max-w-sm">
                     <span>أدخل كلمة المرور الحالية للتأكيد</span>
                     <input

@@ -29,6 +29,7 @@ import {
   useMohasba,
   type InitOnboardingPayload,
 } from '../store/mohasba-provider';
+import { runChunkedBackupImport } from '../sync/import-runner';
 import {
   installGlobalDebugErrorHandlers,
   recordDebugEvent,
@@ -1045,75 +1046,18 @@ export function MohasbaAppShell() {
         return;
       }
 
-      const logs = Array.isArray(parsed.daily_logs) ? parsed.daily_logs : [];
-      const totalChunks = Math.max(1, Math.ceil(logs.length / 200));
-      const firstBatch = logs.slice(0, 200);
       let anyChunkCommitted = false;
-
-      const sendChunkWithRetry = async (
-        payload: Record<string, unknown>,
-        isFinal: boolean,
-      ) => {
-        const res = await importBackupChunk(payload, {
-          bumpWorkspaceEpoch: isFinal,
-          skipRefresh: true,
-        });
-        if (res.ok || (res.errorCode && res.errorCode !== 'NETWORK_ERROR')) {
-          return res;
-        }
-        return importBackupChunk(payload, {
-          bumpWorkspaceEpoch: isFinal,
-          skipRefresh: true,
-        });
-      };
-
       try {
-        const firstRes = await sendChunkWithRetry(
-          {
-            schema_version: 1,
-            settings: {
-              ...parsed.settings,
-              onboarding_completed: true,
-            },
-            periods: parsed.periods ?? [],
-            actions: parsed.actions ?? [],
-            target_versions: parsed.target_versions ?? [],
-            daily_logs: firstBatch,
-          },
-          totalChunks === 1,
-        );
-
-        if (!firstRes.ok) {
+        const importOutcome = await runChunkedBackupImport({
+          snapshot: parsed,
+          importBackupChunk,
+        });
+        anyChunkCommitted = importOutcome.anyChunkCommitted;
+        if (!importOutcome.ok) {
           setOnboardingError(
-            firstRes.errorMessage ?? AR_STRINGS.errors.genericError,
+            importOutcome.errorMessage || AR_STRINGS.errors.genericError,
           );
           return;
-        }
-        anyChunkCommitted = true;
-
-        const remapMode = firstRes.data?.remap_mode;
-        const targetIdRemap = firstRes.data?.target_id_remap;
-
-        for (let i = 200; i < logs.length; i += 200) {
-          const chunk = logs.slice(i, i + 200);
-          const isFinal = i + 200 >= logs.length;
-          const chunkRes = await sendChunkWithRetry(
-            {
-              schema_version: 1,
-              ...(remapMode ? { remap_mode: remapMode } : {}),
-              ...(targetIdRemap && Object.keys(targetIdRemap).length > 0
-                ? { target_id_remap: targetIdRemap }
-                : {}),
-              daily_logs: chunk,
-            },
-            isFinal,
-          );
-          if (!chunkRes.ok) {
-            setOnboardingError(
-              chunkRes.errorMessage ?? AR_STRINGS.errors.genericError,
-            );
-            return;
-          }
         }
       } finally {
         if (anyChunkCommitted) {

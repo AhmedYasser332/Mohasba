@@ -57,16 +57,77 @@ if (!buildId) {
 }
 
 const nextStaticAssets = walkFiles(nextStaticDir, '/_next/static');
+const nextStaticSet = new Set(nextStaticAssets);
 const hasPreloadedWoff2 = nextStaticAssets.some(
   (url) => url.endsWith('.woff2') && url.includes('.p.'),
 );
-// Exclude unused non-preloaded font subsets (e.g. Vietnamese / Latin-ext) when Next.js
-// emits `.p.` preloaded Arabic/Latin woff2 files so SW install downloads less data.
-const filteredNextStaticAssets = hasPreloadedWoff2
-  ? nextStaticAssets.filter(
-      (url) => !url.endsWith('.woff2') || url.includes('.p.'),
-    )
-  : nextStaticAssets;
+
+// Extract strictly the core app-shell assets required to boot `/`, `/privacy`, and `/terms`
+// offline so SW `install` stays lightweight & reliable on Slow 3G (lazy route/settings chunks
+// are cached at runtime on first use via CacheFirst + runtime put in sw.template.js).
+const coreNextAssets = new Set();
+
+const buildManifestPath = path.join(rootDir, '.next', 'build-manifest.json');
+if (fs.existsSync(buildManifestPath)) {
+  try {
+    const buildManifest = JSON.parse(fs.readFileSync(buildManifestPath, 'utf8'));
+    for (const rel of [
+      ...(Array.isArray(buildManifest.polyfillFiles) ? buildManifest.polyfillFiles : []),
+      ...(Array.isArray(buildManifest.rootMainFiles) ? buildManifest.rootMainFiles : []),
+    ]) {
+      const url = `/_next/${String(rel).replace(/^\/+/, '')}`;
+      if (nextStaticSet.has(url)) {
+        coreNextAssets.add(url);
+      }
+    }
+  } catch {
+    // fallback handled below
+  }
+}
+
+for (const htmlRel of [
+  path.join('.next', 'server', 'app', 'index.html'),
+  path.join('.next', 'server', 'app', 'privacy.html'),
+  path.join('.next', 'server', 'app', 'terms.html'),
+]) {
+  const htmlPath = path.join(rootDir, htmlRel);
+  if (!fs.existsSync(htmlPath)) continue;
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  const matches = html.match(/\/_next\/static\/[^"'\s<>\\]+/g) ?? [];
+  for (const rawUrl of matches) {
+    const cleanUrl = rawUrl.split('?')[0];
+    if (nextStaticSet.has(cleanUrl)) {
+      coreNextAssets.add(cleanUrl);
+    }
+  }
+}
+
+// Always include preloaded Arabic/Latin font subsets
+for (const asset of nextStaticAssets) {
+  if (asset.endsWith('.woff2') && (!hasPreloadedWoff2 || asset.includes('.p.'))) {
+    coreNextAssets.add(asset);
+  }
+}
+
+// Safety fallback: if HTML extraction yielded nothing (unexpected Next.js output structure),
+// fall back to all filtered static assets rather than shipping an empty shell cache.
+const selectedCoreStaticAssets =
+  coreNextAssets.size > 0
+    ? Array.from(coreNextAssets)
+    : hasPreloadedWoff2
+      ? nextStaticAssets.filter(
+          (url) => !url.endsWith('.woff2') || url.includes('.p.'),
+        )
+      : nextStaticAssets;
+
+const allPublicIcons = walkFiles(publicIconsDir, '/icons');
+const coreIcons = allPublicIcons.filter((iconUrl) =>
+  [
+    '/icons/icon-192.png',
+    '/icons/badge-96.png',
+    '/icons/apple-touch-icon.png',
+  ].includes(iconUrl),
+);
 
 const assets = Array.from(
   new Set([
@@ -74,8 +135,8 @@ const assets = Array.from(
     '/privacy',
     '/terms',
     '/manifest.webmanifest',
-    ...filteredNextStaticAssets,
-    ...walkFiles(publicIconsDir, '/icons'),
+    ...selectedCoreStaticAssets,
+    ...(coreIcons.length > 0 ? coreIcons : allPublicIcons),
   ]),
 ).sort();
 

@@ -41,6 +41,7 @@ import {
   type BellNotificationItem,
   type CatchUpItem,
   type DailyLog,
+  type KeyboardShortcutsMap,
   type NtfySource,
   type Period,
   type QadaaQueueItem,
@@ -92,7 +93,7 @@ const UNDO_MEMORY_WINDOW_MS = 30_000;
 const MAX_DELTA_BOOTSTRAP_AGE_MS = 6 * 60 * 60 * 1000;
 const VISIBILITY_PULL_THROTTLE_MS = 30_000;
 const WAKE_BOOTSTRAP_RETRY_MS = 1_500;
-const SCHEMA_OPTIMISTIC_TIMEOUT_MS = 4_000;
+const SCHEMA_OPTIMISTIC_TIMEOUT_MS = 15_000;
 
 interface UndoMemorySnapshot {
   action: Action;
@@ -279,7 +280,9 @@ export interface MohasbaContextValue {
     displayName: string | null,
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   signOutAllDevices: () => Promise<CrudResponse<{ ok: true }>>;
-  startGoogleLink: () => Promise<CrudResponse<{ authorize_url: string }>>;
+  startGoogleLink: (
+    currentPassword: string,
+  ) => Promise<CrudResponse<{ authorize_url: string }>>;
   unlinkGoogle: (
     currentPassword: string,
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
@@ -361,6 +364,19 @@ export interface MohasbaContextValue {
 }
 
 const MohasbaContext = createContext<MohasbaContextValue | null>(null);
+const KeyboardShortcutsContext = createContext<KeyboardShortcutsMap | undefined>(
+  undefined,
+);
+
+function isJsonEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a == null || b == null) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
 
 interface ApiErrorPayload {
   error?: {
@@ -656,16 +672,26 @@ export function MohasbaProvider({
       const state = await engine.readHydrationState();
       if (!mountedRef.current) return state;
 
-      setCurrentUser(state.currentUser);
+      setCurrentUser((prev) =>
+        isJsonEqual(prev, state.currentUser) ? prev : state.currentUser,
+      );
       const canHydrateSchema =
         schemaPendingCountRef.current === 0 &&
         (!schemaPostSyncInFlightRef.current ||
           Boolean(options?.allowDuringPostSync));
       if (canHydrateSchema) {
-        setSettings(state.settings);
-        setPeriods(state.periods);
-        setActions(state.actions);
-        setTargetVersions(state.targetVersions);
+        setSettings((prev) =>
+          isJsonEqual(prev, state.settings) ? prev : state.settings,
+        );
+        setPeriods((prev) =>
+          isJsonEqual(prev, state.periods) ? prev : state.periods,
+        );
+        setActions((prev) =>
+          isJsonEqual(prev, state.actions) ? prev : state.actions,
+        );
+        setTargetVersions((prev) =>
+          isJsonEqual(prev, state.targetVersions) ? prev : state.targetVersions,
+        );
       }
       setLogs(state.logs);
       setOutbox(state.outbox);
@@ -2061,6 +2087,7 @@ export function MohasbaProvider({
             errorCode: err.code,
             errorMessage: err.message,
             errorDetails: err.details,
+            retryAfterSec: parseRetryAfterHeader(res),
           };
         }
 
@@ -2534,41 +2561,49 @@ export function MohasbaProvider({
     }
   }, [engine]);
 
-  const startGoogleLink = useCallback(async (): Promise<
-    CrudResponse<{ authorize_url: string }>
-  > => {
-    try {
-      const res = await fetchWithTimeout('/api/auth/google/link-start', {
-        method: 'POST',
-        headers: { 'X-Requested-With': 'fetch' },
-        credentials: 'same-origin',
-      });
-      if (!res.ok) {
-        const err = await parseApiError(res);
-        if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
-          await engine.markAuthRequired('AUTH_REQUIRED');
-          if (mountedRef.current) {
-            setEpochMismatch(null);
-            setAuthStatus('locked');
+  const startGoogleLink = useCallback(
+    async (
+      currentPassword: string,
+    ): Promise<CrudResponse<{ authorize_url: string }>> => {
+      try {
+        const res = await fetchWithTimeout('/api/auth/google/link-start', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'fetch',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify({ current_password: currentPassword }),
+        });
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          if (res.status === 401 && err.code === 'AUTH_REQUIRED') {
+            await engine.markAuthRequired('AUTH_REQUIRED');
+            if (mountedRef.current) {
+              setEpochMismatch(null);
+              setAuthStatus('locked');
+            }
           }
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            errorDetails: err.details,
+            retryAfterSec: parseRetryAfterHeader(res),
+          };
         }
+        const data = (await res.json()) as { authorize_url: string };
+        return { ok: true, data };
+      } catch {
         return {
           ok: false,
-          errorCode: err.code,
-          errorMessage: err.message,
-          errorDetails: err.details,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
         };
       }
-      const data = (await res.json()) as { authorize_url: string };
-      return { ok: true, data };
-    } catch {
-      return {
-        ok: false,
-        errorCode: 'NETWORK_ERROR',
-        errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
-      };
-    }
-  }, [engine]);
+    },
+    [engine],
+  );
 
   const unlinkGoogle = useCallback(
     async (
@@ -3328,12 +3363,22 @@ export function MohasbaProvider({
 
   const deletePeriod = useCallback(
     (id: string, options?: { force?: boolean }) =>
-      executeOnlineCrud(
+      executeOnlineCrud<{ ok: true; workspace_epoch?: number }>(
         `/api/periods/${encodeURIComponent(id)}${options?.force ? '?force=true' : ''}`,
         'DELETE',
         options?.force ? { force: true } : undefined,
+        {
+          onSuccessBeforeRefresh: async (data) => {
+            if (typeof data?.workspace_epoch === 'number') {
+              await setLocalWorkspaceEpoch(data.workspace_epoch, engine.dbName);
+              if (mountedRef.current) {
+                setEpochMismatch(null);
+              }
+            }
+          },
+        },
       ),
-    [executeOnlineCrud],
+    [engine.dbName, executeOnlineCrud],
   );
 
   const createAction = useCallback(
@@ -3457,12 +3502,22 @@ export function MohasbaProvider({
 
   const deleteAction = useCallback(
     (id: string, options?: { force?: boolean }) =>
-      executeOnlineCrud(
+      executeOnlineCrud<{ ok: true; workspace_epoch?: number }>(
         `/api/actions/${encodeURIComponent(id)}${options?.force ? '?force=true' : ''}`,
         'DELETE',
         options?.force ? { force: true } : undefined,
+        {
+          onSuccessBeforeRefresh: async (data) => {
+            if (typeof data?.workspace_epoch === 'number') {
+              await setLocalWorkspaceEpoch(data.workspace_epoch, engine.dbName);
+              if (mountedRef.current) {
+                setEpochMismatch(null);
+              }
+            }
+          },
+        },
       ),
-    [executeOnlineCrud],
+    [engine.dbName, executeOnlineCrud],
   );
 
   const createTargetVersion = useCallback(
@@ -4266,8 +4321,14 @@ export function MohasbaProvider({
   );
 
   return (
-    <MohasbaContext.Provider value={value}>{children}</MohasbaContext.Provider>
+    <KeyboardShortcutsContext.Provider value={settings?.keyboard_shortcuts}>
+      <MohasbaContext.Provider value={value}>{children}</MohasbaContext.Provider>
+    </KeyboardShortcutsContext.Provider>
   );
+}
+
+export function useKeyboardShortcuts(): KeyboardShortcutsMap | undefined {
+  return useContext(KeyboardShortcutsContext);
 }
 
 export function useOptionalMohasba(): MohasbaContextValue | null {

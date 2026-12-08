@@ -165,7 +165,7 @@ export function NtfySection() {
 
   const fetchPushSubscriptionsSnapshot = useCallback(async () => {
     const [subsRes, browserSub] = await Promise.all([
-      fetch('/api/push/subscriptions', {
+      fetchWithTimeout('/api/push/subscriptions', {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -459,7 +459,7 @@ export function NtfySection() {
     setPushDeletingId(sub.id);
     setPushFeedback(null);
     try {
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `/api/push/subscriptions/${encodeURIComponent(sub.id)}`,
         {
           method: 'DELETE',
@@ -499,6 +499,11 @@ export function NtfySection() {
         text: `تمت إزالة جهاز «${sub.device_label}» من قائمة الإشعارات.`,
         isError: false,
       });
+    } catch {
+      setPushFeedback({
+        text: 'تعذر الاتصال بالخادم أثناء إزالة الجهاز — تحقق من الإنترنت وحاول مجدداً.',
+        isError: true,
+      });
     } finally {
       setPushDeletingId(null);
     }
@@ -509,7 +514,7 @@ export function NtfySection() {
     setPushTestBusy(true);
     setPushFeedback(null);
     try {
-      const res = await fetch('/api/push/test', {
+      const res = await fetchWithTimeout('/api/push/test', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'X-Requested-With': 'fetch' },
@@ -579,6 +584,11 @@ export function NtfySection() {
           isError: true,
         });
       }
+    } catch {
+      setPushFeedback({
+        text: 'تعذر الاتصال بالخادم لإرسال الإشعار التجريبي — حاول مجدداً.',
+        isError: true,
+      });
     } finally {
       setPushTestBusy(false);
     }
@@ -889,7 +899,11 @@ export function NtfySection() {
     try {
       const results = await Promise.allSettled(
         targets.map((period) =>
-          updatePeriod(period.id, { ntfy_enabled: enabled }, { skipRefresh: true }),
+          updatePeriod(
+            period.id,
+            { ntfy_enabled: enabled },
+            { skipRefresh: true, optimistic: false },
+          ),
         ),
       );
       await refreshBootstrap({ full: true });

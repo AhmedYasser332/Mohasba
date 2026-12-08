@@ -18,7 +18,7 @@ import {
   type KeyboardShortcutsMap,
   type KnownShortcutActionId,
 } from '@/domain';
-import { useMohasba } from '../store/mohasba-provider';
+import { useKeyboardShortcuts } from '../store/mohasba-provider';
 
 type TooltipChildProps = React.HTMLAttributes<HTMLElement> & {
   ref?: React.Ref<HTMLElement>;
@@ -85,11 +85,7 @@ function assignRef(
 }
 
 function useOptionalKeyboardShortcuts(): KeyboardShortcutsMap | undefined {
-  try {
-    return useMohasba().settings?.keyboard_shortcuts;
-  } catch {
-    return undefined;
-  }
+  return useKeyboardShortcuts();
 }
 
 function parseExplicitShortcut(

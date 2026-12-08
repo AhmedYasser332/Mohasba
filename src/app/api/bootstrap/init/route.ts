@@ -1,8 +1,16 @@
 import { z } from 'zod';
 import { TemplateLevelIdSchema } from '@/domain/templates';
 import { IsoDateSchema } from '@/domain/types';
-import { jsonOk, parseJsonBody } from '@/server/http/response';
+import {
+  RATE_LIMIT_POLICIES,
+  checkRateLimitBucket,
+  getEffectiveSessionSecret,
+  hashRateLimitInput,
+  recordRateLimitFailure,
+} from '@/server/access/guard';
+import { jsonError, jsonOk, parseJsonBody } from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
+import { validateNtfyTopicUrl } from '@/server/security/ntfy-url';
 import { initStarterPack } from '@/server/services/bootstrap-service';
 import { SettingsPatchSchema } from '@/server/services/crud-service';
 
@@ -43,10 +51,43 @@ export async function POST(req: Request): Promise<Response> {
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase, user }) => {
+    async ({ req: request, requestId, config, supabase, user }) => {
       const body = await parseJsonBody(request, BootstrapInitSchema, requestId);
       if (!body.ok) {
         return body.response;
+      }
+
+      const rawNtfyUrl = body.data.settings_patch?.ntfy_topic_url;
+      if (typeof rawNtfyUrl === 'string' && rawNtfyUrl.trim().length > 0) {
+        const staticUrlCheck = validateNtfyTopicUrl(rawNtfyUrl);
+        if (!staticUrlCheck.ok) {
+          return jsonError({
+            status: 400,
+            code: 'VALIDATION_ERROR',
+            message: staticUrlCheck.reason,
+            requestId,
+          });
+        }
+        const bucketKey = await hashRateLimitInput(
+          `settings_ntfy:${user.id}`,
+          getEffectiveSessionSecret(config),
+        );
+        const rateState = await checkRateLimitBucket(supabase, bucketKey);
+        if (rateState.locked) {
+          return jsonError({
+            status: 429,
+            code: 'RATE_LIMITED',
+            message: 'Too many ntfy URL updates. Please wait a few minutes.',
+            requestId,
+            details: { retry_after_sec: rateState.retryAfterSec },
+            headers: { 'Retry-After': String(rateState.retryAfterSec) },
+          });
+        }
+        await recordRateLimitFailure(
+          supabase,
+          bucketKey,
+          RATE_LIMIT_POLICIES.settingsNtfyUser,
+        );
       }
 
       const result = await initStarterPack({

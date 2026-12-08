@@ -39,6 +39,16 @@ export async function POST(req: Request): Promise<Response> {
         });
       }
 
+      if (user.hasPassword) {
+        return jsonError({
+          status: 400,
+          code: 'PASSWORD_REAUTH_REQUIRED',
+          message:
+            'Accounts with a password must confirm sensitive actions using their current password.',
+          requestId,
+        });
+      }
+
       const state = generateOAuthState();
       const { codeVerifier, codeChallenge } = await generatePkcePair();
       const exp =

@@ -123,6 +123,16 @@ export const RATE_LIMIT_POLICIES = {
     lockMs: 15 * 60_000,
     windowMs: 15 * 60_000,
   },
+  importContinueUser: {
+    maxAttempts: 600,
+    lockMs: 5 * 60_000,
+    windowMs: 15 * 60_000,
+  },
+  settingsNtfyUser: {
+    maxAttempts: 15,
+    lockMs: 5 * 60_000,
+    windowMs: 15 * 60_000,
+  },
   googleAuthIp: {
     maxAttempts: 20,
     lockMs: 15 * 60_000,

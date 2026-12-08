@@ -35,6 +35,10 @@ import { buildPushEndpointCandidates } from './web-push-service';
 
 export const GOOGLE_ONLY_HASH = '!GOOGLE_ONLY!';
 
+function getPasswordCheckBucketKey(userId: string): string {
+  return `pwchange:user:${userId}`;
+}
+
 export type AuthServiceResult =
   | {
       ok: true;
@@ -1044,7 +1048,7 @@ export async function changeUserPassword(params: {
     requestId,
   } = params;
 
-  const pwBucket = `pwchange:user:${user.id}`;
+  const pwBucket = getPasswordCheckBucketKey(user.id);
   const rateState = await checkRateLimitBucket(supabase, pwBucket);
   if (rateState.locked) {
     return {
@@ -1077,10 +1081,12 @@ export async function changeUserPassword(params: {
     };
   }
 
-  // Require fresh Google re-auth proof for Google-only accounts (preventing hijacked
-  // 180-day session cookies from setting a password without proving Google ownership).
+  // Require fresh Google re-auth proof strictly for Google-only accounts (`!hasPassword`).
+  // Accounts that have a password MUST always prove `current_password`, preventing stolen
+  // 180-day session cookies from bypassing password verification via Google re-auth.
   const isGoogleOnly = String(userRow.password_hash) === GOOGLE_ONLY_HASH;
-  const hasFreshGoogleReauth = allowGoogleReauthBypass && user.googleLinked;
+  const hasFreshGoogleReauth =
+    isGoogleOnly && allowGoogleReauthBypass && user.googleLinked;
 
   if (isGoogleOnly) {
     if (!hasFreshGoogleReauth) {
@@ -1595,7 +1601,7 @@ export async function unlinkGoogleAccount(params: {
 }): Promise<AuthProfileResult> {
   const { supabase, config, user, currentPassword, requestId } = params;
 
-  const pwBucket = `pwchange:user:${user.id}`;
+  const pwBucket = getPasswordCheckBucketKey(user.id);
   const rateState = await checkRateLimitBucket(supabase, pwBucket);
   if (rateState.locked) {
     return {
@@ -1704,6 +1710,103 @@ export async function unlinkGoogleAccount(params: {
     ok: true,
     user: buildAuthUserFromRow(updated, config),
   };
+}
+
+export async function verifyCurrentPasswordForGoogleLink(params: {
+  supabase: SupabaseClient;
+  user: AuthenticatedUser;
+  currentPassword: string | null | undefined;
+  requestId: string;
+}): Promise<
+  | { ok: true }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      message: string;
+      retryAfterSec?: number;
+    }
+> {
+  const { supabase, user, currentPassword, requestId } = params;
+
+  const pwBucket = getPasswordCheckBucketKey(user.id);
+  const rateState = await checkRateLimitBucket(supabase, pwBucket);
+  if (rateState.locked) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many failed password attempts. Please wait before retrying.',
+      retryAfterSec: rateState.retryAfterSec,
+    };
+  }
+
+  const { data: userRow, error: userErr } = await supabase
+    .from('users')
+    .select('id, password_hash, is_active')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (userErr) {
+    throw new Error(`Failed loading user for Google link: ${userErr.message}`);
+  }
+  if (!userRow || userRow.is_active !== true) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      message: 'Session is invalid or account is inactive.',
+    };
+  }
+
+  const storedHash = String(userRow.password_hash ?? '');
+  if (storedHash === GOOGLE_ONLY_HASH) {
+    return { ok: true };
+  }
+
+  if (!currentPassword) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'CURRENT_PASSWORD_REQUIRED',
+      message: 'Current password is required to link a Google account.',
+    };
+  }
+
+  const valid = await verifyPassword(currentPassword, storedHash);
+  if (!valid) {
+    const failure = await recordRateLimitFailure(
+      supabase,
+      pwBucket,
+      RATE_LIMIT_POLICIES.pwChangeUser,
+    );
+    if (failure.nowLocked) {
+      await writeAuditLog(supabase, {
+        user_id: user.id,
+        level: 'WARN',
+        category: 'AUTH',
+        event_name: 'google_link_rate_limited',
+        request_id: requestId,
+        summary: `Rate-limited Google link password checks for @${user.username}.`,
+      });
+      return {
+        ok: false,
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: 'Too many failed password attempts. Please wait before retrying.',
+        retryAfterSec: failure.retryAfterSec,
+      };
+    }
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_CURRENT_PASSWORD',
+      message: 'Current password is incorrect.',
+    };
+  }
+
+  await clearRateLimitBucket(supabase, pwBucket);
+  return { ok: true };
 }
 
 export async function resetPasswordWithRecoveryCode(params: {
@@ -1919,7 +2022,7 @@ export async function regenerateUserRecoveryCodes(params: {
     requestId,
   } = params;
 
-  const pwBucket = `pwchange:user:${user.id}`;
+  const pwBucket = getPasswordCheckBucketKey(user.id);
   const rateState = await checkRateLimitBucket(supabase, pwBucket);
   if (rateState.locked) {
     return {
@@ -1951,7 +2054,8 @@ export async function regenerateUserRecoveryCodes(params: {
 
   const storedHash = String(userRow.password_hash ?? '');
   const isGoogleOnly = storedHash === GOOGLE_ONLY_HASH;
-  const hasFreshGoogleReauth = allowGoogleReauthBypass && user.googleLinked;
+  const hasFreshGoogleReauth =
+    isGoogleOnly && allowGoogleReauthBypass && user.googleLinked;
 
   if (isGoogleOnly) {
     if (!hasFreshGoogleReauth) {
@@ -1963,7 +2067,7 @@ export async function regenerateUserRecoveryCodes(params: {
           'Please confirm your identity with Google before regenerating recovery codes.',
       };
     }
-  } else if (!hasFreshGoogleReauth) {
+  } else {
     if (!currentPassword) {
       return {
         ok: false,
@@ -2055,7 +2159,7 @@ export async function deleteOwnUserAccount(params: {
     };
   }
 
-  const pwBucket = `pwchange:user:${user.id}`;
+  const pwBucket = getPasswordCheckBucketKey(user.id);
   const rateState = await checkRateLimitBucket(supabase, pwBucket);
   if (rateState.locked) {
     return {
@@ -2087,7 +2191,8 @@ export async function deleteOwnUserAccount(params: {
 
   const storedHash = String(userRow.password_hash ?? '');
   const isGoogleOnly = storedHash === GOOGLE_ONLY_HASH;
-  const hasFreshGoogleReauth = allowGoogleReauthBypass && user.googleLinked;
+  const hasFreshGoogleReauth =
+    isGoogleOnly && allowGoogleReauthBypass && user.googleLinked;
 
   if (isGoogleOnly && !hasFreshGoogleReauth) {
     return {
@@ -2099,7 +2204,7 @@ export async function deleteOwnUserAccount(params: {
     };
   }
 
-  if (!isGoogleOnly && !hasFreshGoogleReauth) {
+  if (!isGoogleOnly) {
     if (!currentPassword) {
       return {
         ok: false,

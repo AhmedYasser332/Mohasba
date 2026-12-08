@@ -46,7 +46,7 @@ import {
   normalizePeriodRow,
   normalizeTargetVersionRow,
 } from '../db/normalizers';
-import { fetchAllDailyLogsKeyset } from '../db/pagination';
+import { chunkArray, fetchAllDailyLogsKeyset } from '../db/pagination';
 import { ServiceError } from '../errors';
 import { writeAuditLog } from '../observability/logger';
 import {
@@ -55,9 +55,9 @@ import {
 } from '../security/ntfy-url';
 import { assertValidIanaTimezone } from '../validation';
 
-const MAX_PERIODS_PER_USER = 50;
-const MAX_ACTIONS_PER_USER = 250;
-const MAX_TARGET_VERSIONS_PER_USER = 1000;
+export const MAX_PERIODS_PER_USER = 50;
+export const MAX_ACTIONS_PER_USER = 250;
+export const MAX_TARGET_VERSIONS_PER_USER = 1000;
 
 function validateCalendarIsoDate(iso: string, fieldName: string): void {
   try {
@@ -235,11 +235,10 @@ export async function createPeriod(params: {
     .from('periods')
     .select('id', { count: 'exact', head: true })
     .eq('user_id', userId);
-  if (
-    !periodCountErr &&
-    typeof periodCount === 'number' &&
-    periodCount >= MAX_PERIODS_PER_USER
-  ) {
+  if (periodCountErr) {
+    throw new Error(`Failed counting user periods: ${periodCountErr.message}`);
+  }
+  if (typeof periodCount === 'number' && periodCount >= MAX_PERIODS_PER_USER) {
     throw new ServiceError(
       409,
       'ENTITY_LIMIT_REACHED',
@@ -490,11 +489,10 @@ export async function createAction(params: {
     .from('actions')
     .select('id', { count: 'exact', head: true })
     .eq('user_id', userId);
-  if (
-    !actionCountErr &&
-    typeof actionCount === 'number' &&
-    actionCount >= MAX_ACTIONS_PER_USER
-  ) {
+  if (actionCountErr) {
+    throw new Error(`Failed counting user actions: ${actionCountErr.message}`);
+  }
+  if (typeof actionCount === 'number' && actionCount >= MAX_ACTIONS_PER_USER) {
     throw new ServiceError(
       409,
       'ENTITY_LIMIT_REACHED',
@@ -1003,8 +1001,12 @@ export async function createTargetVersion(params: {
     .from('target_versions')
     .select('id', { count: 'exact', head: true })
     .eq('user_id', userId);
+  if (tvCountErr) {
+    throw new Error(
+      `Failed counting user target_versions: ${tvCountErr.message}`,
+    );
+  }
   if (
-    !tvCountErr &&
     typeof tvCount === 'number' &&
     tvCount >= MAX_TARGET_VERSIONS_PER_USER
   ) {
@@ -1290,7 +1292,12 @@ export async function deleteAction(params: {
   id: string;
   force?: boolean;
   requestId: string;
-}): Promise<{ ok: true; id: string; deleted_logs_count: number }> {
+}): Promise<{
+  ok: true;
+  id: string;
+  deleted_logs_count: number;
+  workspace_epoch?: number;
+}> {
   const { supabase, userId, id, force = false, requestId } = params;
 
   const { data: rpcRaw, error: rpcErr } = await supabase.rpc(
@@ -1314,6 +1321,7 @@ export async function deleteAction(params: {
     deleted_logs_count?: number;
     title?: string;
     period_id?: string;
+    workspace_epoch?: number | null;
   };
 
   if (rpc.outcome === 'not_found') {
@@ -1335,6 +1343,10 @@ export async function deleteAction(params: {
   }
 
   const deletedLogsCount = Number(rpc.deleted_logs_count ?? 0);
+  const workspaceEpoch =
+    typeof rpc.workspace_epoch === 'number' && Number.isFinite(rpc.workspace_epoch)
+      ? rpc.workspace_epoch
+      : null;
 
   await writeAuditLog(supabase, {
     user_id: userId,
@@ -1349,10 +1361,16 @@ export async function deleteAction(params: {
       forced: force,
       deleted_logs_count: deletedLogsCount,
       period_id: rpc.period_id ?? null,
+      ...(workspaceEpoch !== null ? { workspace_epoch: workspaceEpoch } : {}),
     },
   });
 
-  return { ok: true, id, deleted_logs_count: deletedLogsCount };
+  return {
+    ok: true,
+    id,
+    deleted_logs_count: deletedLogsCount,
+    ...(workspaceEpoch !== null ? { workspace_epoch: workspaceEpoch } : {}),
+  };
 }
 
 export async function deletePeriod(params: {
@@ -1367,6 +1385,7 @@ export async function deletePeriod(params: {
   deleted_actions_count: number;
   deleted_logs_count: number;
   unbound_actions_count: number;
+  workspace_epoch?: number;
 }> {
   const { supabase, userId, id, force = false, requestId } = params;
 
@@ -1395,6 +1414,7 @@ export async function deletePeriod(params: {
     unbound_actions_count?: number;
     title?: string;
     side?: string;
+    workspace_epoch?: number | null;
   };
 
   if (rpc.outcome === 'not_found') {
@@ -1425,6 +1445,10 @@ export async function deletePeriod(params: {
   const deletedActionsCount = Number(rpc.deleted_actions_count ?? 0);
   const deletedLogsCount = Number(rpc.deleted_logs_count ?? 0);
   const unboundActionsCount = Number(rpc.unbound_actions_count ?? 0);
+  const workspaceEpoch =
+    typeof rpc.workspace_epoch === 'number' && Number.isFinite(rpc.workspace_epoch)
+      ? rpc.workspace_epoch
+      : null;
 
   await writeAuditLog(supabase, {
     user_id: userId,
@@ -1441,6 +1465,7 @@ export async function deletePeriod(params: {
       deleted_actions_count: deletedActionsCount,
       deleted_logs_count: deletedLogsCount,
       unbound_actions_count: unboundActionsCount,
+      ...(workspaceEpoch !== null ? { workspace_epoch: workspaceEpoch } : {}),
     },
   });
 
@@ -1450,6 +1475,7 @@ export async function deletePeriod(params: {
     deleted_actions_count: deletedActionsCount,
     deleted_logs_count: deletedLogsCount,
     unbound_actions_count: unboundActionsCount,
+    ...(workspaceEpoch !== null ? { workspace_epoch: workspaceEpoch } : {}),
   };
 }
 
@@ -1490,18 +1516,20 @@ export async function reorderSchema(params: {
       ),
     );
     if (distinctPeriodIds.length > 0) {
-      const { data: periodRows, error: periodErr } = await supabase
-        .from('periods')
-        .select('id, side')
-        .eq('user_id', userId)
-        .in('id', distinctPeriodIds);
-      if (periodErr) {
-        throw new Error(
-          `Failed verifying target period_ids: ${periodErr.message}`,
-        );
-      }
-      for (const row of periodRows ?? []) {
-        periodSideById.set(String(row.id), row.side as Period['side']);
+      for (const idChunk of chunkArray(distinctPeriodIds, 100)) {
+        const { data: periodRows, error: periodErr } = await supabase
+          .from('periods')
+          .select('id, side')
+          .eq('user_id', userId)
+          .in('id', idChunk);
+        if (periodErr) {
+          throw new Error(
+            `Failed verifying target period_ids: ${periodErr.message}`,
+          );
+        }
+        for (const row of periodRows ?? []) {
+          periodSideById.set(String(row.id), row.side as Period['side']);
+        }
       }
       for (const pid of distinctPeriodIds) {
         if (!periodSideById.has(pid)) {

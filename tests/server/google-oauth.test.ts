@@ -9,6 +9,7 @@ import {
   SESSION_COOKIE_NAME,
   createSessionToken,
 } from '@/server/access/guard';
+import { hashPassword } from '@/server/access/password';
 import type { RuntimeConfig } from '@/server/config';
 import * as supabaseDb from '@/server/db/supabase';
 import {
@@ -534,56 +535,108 @@ describe('Google OAuth & Logout route-level contracts', () => {
     expect(verified?.inviteCode).toBe('MYCODE');
   });
 
-  it('POST /api/auth/google/link-start requires CSRF + auth and binds expectedUserId + expectedSessionVersion', async () => {
+  it('POST /api/auth/google/link-start requires CSRF + auth + valid current_password and binds expectedUserId + expectedSessionVersion', async () => {
     const cfg = setTestRouteEnv();
     const sessionToken = await createSessionToken(cfg, {
       id: USER_ID,
       sessionVersion: 3,
     });
+    const realHash = await hashPassword('CorrectPass123!');
     const mockSupabase = {
-      from: () => ({
-        select: () => ({
-          eq: () => ({
-            maybeSingle: async () => ({
-              data: {
-                id: USER_ID,
-                username: 'ahmed',
-                session_version: 3,
-                is_active: true,
-                display_name: 'أحمد',
-                google_sub: null,
-                google_email: null,
-                password_hash: 'pbkdf2_sha256$100000$abc$def',
-              },
-              error: null,
+      from: (table: string) => {
+        if (table === 'unlock_rate_limits') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: null, error: null }),
+              }),
+            }),
+            upsert: async () => ({ error: null }),
+            delete: () => ({
+              eq: async () => ({ error: null }),
+            }),
+          };
+        }
+        if (table === 'audit_logs') {
+          return { insert: async () => ({ error: null }) };
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: USER_ID,
+                  username: 'ahmed',
+                  session_version: 3,
+                  is_active: true,
+                  display_name: 'أحمد',
+                  google_sub: null,
+                  google_email: null,
+                  password_hash: realHash,
+                },
+                error: null,
+              }),
             }),
           }),
-        }),
-      }),
+        };
+      },
+      rpc: async () => ({ data: { now_locked: false, attempts: 1 }, error: null }),
     } as unknown as SupabaseClient;
     vi.spyOn(supabaseDb, 'createServerSupabaseClient').mockReturnValue(
       mockSupabase,
     );
 
-    // Missing Origin/Sec-Fetch-Site -> 403 CSRF_REJECTED
+    // 1. Missing Origin/Sec-Fetch-Site -> 403 CSRF_REJECTED
     const csrfBlocked = await googleLinkStartPost(
       new Request('http://localhost:3000/api/auth/google/link-start', {
         method: 'POST',
         headers: {
+          'content-type': 'application/json',
           cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken)}`,
         },
+        body: JSON.stringify({ current_password: 'CorrectPass123!' }),
       }),
     );
     expect(csrfBlocked.status).toBe(403);
 
-    // Valid Origin + authed -> 200 { authorize_url } + intent=link cookie
+    // 2. Passwordless link-start attempt (stolen session cookie ATO vector) -> 400/415 rejected
+    const noPwRes = await googleLinkStartPost(
+      new Request('http://localhost:3000/api/auth/google/link-start', {
+        method: 'POST',
+        headers: {
+          origin: 'https://mohasba.example.com',
+          'content-type': 'application/json',
+          cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken)}`,
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(noPwRes.status).toBe(400);
+
+    // 3. Wrong current_password -> 401 INVALID_CURRENT_PASSWORD
+    const wrongPwRes = await googleLinkStartPost(
+      new Request('http://localhost:3000/api/auth/google/link-start', {
+        method: 'POST',
+        headers: {
+          origin: 'https://mohasba.example.com',
+          'content-type': 'application/json',
+          cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken)}`,
+        },
+        body: JSON.stringify({ current_password: 'WrongPassword!' }),
+      }),
+    );
+    expect(wrongPwRes.status).toBe(401);
+
+    // 4. Valid Origin + authed + valid current_password -> 200 { authorize_url } + intent=link cookie
     const okRes = await googleLinkStartPost(
       new Request('http://localhost:3000/api/auth/google/link-start', {
         method: 'POST',
         headers: {
           origin: 'https://mohasba.example.com',
+          'content-type': 'application/json',
           cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken)}`,
         },
+        body: JSON.stringify({ current_password: 'CorrectPass123!' }),
       }),
     );
     expect(okRes.status).toBe(200);

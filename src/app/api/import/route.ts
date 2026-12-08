@@ -37,34 +37,34 @@ export async function POST(req: Request): Promise<Response> {
         return body.response;
       }
 
-      // Rate-limit only Chunk 1 (schema/settings import) so large multi-chunk restores
-      // (200 logs/chunk) aren't throttled mid-restore while preventing abuse.
+      // Rate-limit initial/schema chunks strictly and continuation chunks with a generous
+      // ceiling so multi-chunk restores succeed while preventing unthrottled spam.
       const isInitialChunk = Boolean(
         body.data.settings ||
           (body.data.periods && body.data.periods.length > 0) ||
-          (body.data.actions && body.data.actions.length > 0),
+          (body.data.actions && body.data.actions.length > 0) ||
+          (body.data.target_versions && body.data.target_versions.length > 0),
       );
-      if (isInitialChunk) {
-        const bucketKey = await hashRateLimitInput(
-          `import:${user.id}`,
-          config.sessionSecret,
-        );
-        const rateState = await checkRateLimitBucket(supabase, bucketKey);
-        if (rateState.locked) {
-          return jsonError({
-            status: 429,
-            code: 'RATE_LIMITED',
-            message: 'Too many backup imports. Please wait a few minutes.',
-            requestId,
-            headers: { 'Retry-After': String(rateState.retryAfterSec) },
-          });
-        }
-        await recordRateLimitFailure(
-          supabase,
-          bucketKey,
-          RATE_LIMIT_POLICIES.importUser,
-        );
+      const bucketPrefix = isInitialChunk ? 'import' : 'import_cont';
+      const policy = isInitialChunk
+        ? RATE_LIMIT_POLICIES.importUser
+        : RATE_LIMIT_POLICIES.importContinueUser;
+      const bucketKey = await hashRateLimitInput(
+        `${bucketPrefix}:${user.id}`,
+        config.sessionSecret,
+      );
+      const rateState = await checkRateLimitBucket(supabase, bucketKey);
+      if (rateState.locked) {
+        return jsonError({
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: 'Too many backup imports. Please wait a few minutes.',
+          requestId,
+          details: { retry_after_sec: rateState.retryAfterSec },
+          headers: { 'Retry-After': String(rateState.retryAfterSec) },
+        });
       }
+      await recordRateLimitFailure(supabase, bucketKey, policy);
 
       const result = await processImportChunk({
         supabase,

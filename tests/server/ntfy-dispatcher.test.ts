@@ -368,9 +368,15 @@ function makeCronSupabase(fixtures: MockCronOptions) {
       throw new Error(`Unexpected table access in mock: ${table}`);
     },
     rpc: async (fn: string) => {
+      if (fn === 'claim_cron_lease_atomic') {
+        return { data: { acquired: true }, error: null };
+      }
+      if (fn === 'release_cron_lease_atomic') {
+        return { data: { released: true }, error: null };
+      }
       if (fn === 'trim_audit_logs_if_needed') {
         prunedTables.push('trim_audit_logs_if_needed');
-        return { error: null };
+        return { data: { deleted_count: 0 }, error: null };
       }
       throw new Error(`Unexpected rpc: ${fn}`);
     },

@@ -1,6 +1,7 @@
 import { verifyCronSecret } from '@/server/access/guard';
 import { loadRuntimeConfig, type RuntimeConfig } from '@/server/config';
 import { createServerSupabaseClient } from '@/server/db/supabase';
+import { ServiceError } from '@/server/errors';
 import { getRequestId, jsonError, jsonOk } from '@/server/http/response';
 import { logAccess, writeAuditLog } from '@/server/observability/logger';
 import { runCronTick } from '@/server/services/ntfy-dispatcher';
@@ -101,23 +102,28 @@ export async function POST(req: Request): Promise<Response> {
       error: err,
     });
 
+    const status = err instanceof ServiceError ? err.status : 500;
+    const code = err instanceof ServiceError ? err.code : 'INTERNAL_ERROR';
+    const message =
+      err instanceof ServiceError ? err.message : 'Cron tick failed.';
+
     const totalMs = performance.now() - startMs;
     logAccess({
       level: 'ERROR',
       requestId,
       route: '/api/cron/tick',
       method: 'POST',
-      status: 500,
+      status,
       ms: totalMs,
       dbMs,
       dbCalls,
-      code: 'INTERNAL_ERROR',
+      code,
     });
 
     return jsonError({
-      status: 500,
-      code: 'INTERNAL_ERROR',
-      message: 'Cron tick failed.',
+      status,
+      code,
+      message,
       requestId,
     });
   }

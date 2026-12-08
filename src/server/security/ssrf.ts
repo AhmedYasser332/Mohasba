@@ -27,9 +27,33 @@ export type SafeHttpsUrlValidationResult =
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024; // 16 KiB cap against response-bomb OOM
 const DNS_CACHE_TTL_MS = 60_000;
+const DNS_NEGATIVE_CACHE_TTL_MS = 60_000;
 const DNS_CACHE_MAX_ENTRIES = 256;
+const DNS_RESOLVE_TIMEOUT_MS = 2_500;
+const DNS_HARD_DEADLINE_MS = 3_000;
 
 const dnsCache = new Map<string, { expiresAt: number; records: DnsLookupAddress[] }>();
+const negativeDnsCache = new Map<string, { expiresAt: number }>();
+
+export function clearDnsCachesForTests(): void {
+  dnsCache.clear();
+  negativeDnsCache.clear();
+}
+
+function setBoundedCache<T>(
+  map: Map<string, T>,
+  key: string,
+  value: T,
+  maxEntries: number,
+): void {
+  if (map.size >= maxEntries) {
+    const firstKey = map.keys().next().value;
+    if (firstKey !== undefined) {
+      map.delete(firstKey);
+    }
+  }
+  map.set(key, value);
+}
 
 export const BLOCKED_EXACT_HOSTS = new Set([
   'localhost',
@@ -259,22 +283,103 @@ export function isBlockedResolvedIp(address: string): boolean {
 
 export async function cachedDefaultDnsLookup(
   hostname: string,
-  options: { all: true },
+  _options: { all: true },
 ): Promise<DnsLookupAddress[]> {
-  const key = hostname.toLowerCase();
+  void _options;
+  const trimmed = hostname.trim();
+  const literalFamily = isIP(trimmed);
+  if (literalFamily === 4 || literalFamily === 6) {
+    return [{ address: trimmed, family: literalFamily }];
+  }
+
+  const key = trimmed.toLowerCase();
   const now = Date.now();
   const hit = dnsCache.get(key);
   if (hit && hit.expiresAt > now) {
     return hit.records;
   }
-  const records = await dns.lookup(hostname, options);
-  if (dnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
-    const firstKey = dnsCache.keys().next().value;
-    if (firstKey !== undefined) {
-      dnsCache.delete(firstKey);
-    }
+
+  const negHit = negativeDnsCache.get(key);
+  if (negHit && negHit.expiresAt > now) {
+    const cachedErr = new Error(
+      `Negative DNS cache hit for ${hostname}`,
+    ) as NodeJS.ErrnoException;
+    cachedErr.code = 'ENOTFOUND';
+    throw cachedErr;
   }
-  dnsCache.set(key, { expiresAt: now + DNS_CACHE_TTL_MS, records });
+
+  // Use c-ares non-blocking Resolver instead of dns.lookup() so slow/tarpitted
+  // domains can NEVER starve Node's 4-thread libuv pool or block PBKDF2/DB work.
+  // Collect IPv4 & IPv6 into a shared array so a slow/dropped AAAA query NEVER
+  // discards already-resolved IPv4 records or poisons negativeDnsCache.
+  const resolver = new dns.Resolver({
+    timeout: DNS_RESOLVE_TIMEOUT_MS,
+    tries: 1,
+  });
+
+  const records: DnsLookupAddress[] = [];
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const v4Task = resolver
+    .resolve4(trimmed)
+    .then((addrs) => {
+      for (const addr of addrs) {
+        records.push({ address: addr, family: 4 });
+      }
+    })
+    .catch(() => {});
+
+  const v6Task = resolver
+    .resolve6(trimmed)
+    .then((addrs) => {
+      for (const addr of addrs) {
+        records.push({ address: addr, family: 6 });
+      }
+    })
+    .catch(() => {});
+
+  const deadlinePromise = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        resolver.cancel();
+      } catch {
+        // ignore cancel errors
+      }
+      resolve();
+    }, DNS_HARD_DEADLINE_MS);
+  });
+
+  try {
+    await Promise.race([Promise.all([v4Task, v6Task]), deadlinePromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  if (records.length === 0) {
+    setBoundedCache(
+      negativeDnsCache,
+      key,
+      { expiresAt: Date.now() + DNS_NEGATIVE_CACHE_TTL_MS },
+      DNS_CACHE_MAX_ENTRIES,
+    );
+    const err = new Error(
+      timedOut
+        ? `DNS resolution timed out for ${hostname}`
+        : `No A or AAAA DNS records found for ${hostname}`,
+    ) as NodeJS.ErrnoException;
+    err.code = timedOut ? 'ETIMEOUT' : 'ENOTFOUND';
+    throw err;
+  }
+
+  negativeDnsCache.delete(key);
+  setBoundedCache(
+    dnsCache,
+    key,
+    { expiresAt: Date.now() + DNS_CACHE_TTL_MS, records },
+    DNS_CACHE_MAX_ENTRIES,
+  );
   return records;
 }
 

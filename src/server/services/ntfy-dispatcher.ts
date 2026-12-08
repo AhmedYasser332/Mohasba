@@ -1067,14 +1067,41 @@ export async function runCronTick(
   const leaseHolder = `cron-${crypto.randomUUID()}`;
   let leaseAcquired = false;
 
-  // 0. Claim atomic DB lease to prevent overlapping cron storms across ticks/restarts
-  try {
-    const leaseRes = await supabase.rpc('claim_cron_lease_atomic', {
-      p_holder: leaseHolder,
-      p_ttl_seconds: 540,
-    });
+  // 0. Claim atomic DB lease to prevent overlapping cron storms across ticks/restarts.
+  // Fail-closed in production (and on any real RPC error) so DB hiccups NEVER trigger double fan-out.
+  if (typeof (supabase as { rpc?: unknown }).rpc !== 'function') {
+    if (config.isProduction) {
+      throw new ServiceError(
+        503,
+        'CRON_LEASE_UNAVAILABLE',
+        'Cron lease RPC client is unavailable in production.',
+      );
+    }
+  } else {
+    let leaseRes: { data: unknown; error: { message?: string } | null };
+    try {
+      leaseRes = await supabase.rpc('claim_cron_lease_atomic', {
+        p_holder: leaseHolder,
+        p_ttl_seconds: 540,
+      });
+    } catch (err) {
+      throw new ServiceError(
+        503,
+        'CRON_LEASE_UNAVAILABLE',
+        `Cron lease acquisition failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    if (leaseRes.error) {
+      throw new ServiceError(
+        503,
+        'CRON_LEASE_UNAVAILABLE',
+        `Cron lease RPC error: ${leaseRes.error.message ?? 'unknown error'}`,
+      );
+    }
+
     const leaseData = leaseRes.data as { acquired?: boolean } | null;
-    if (!leaseRes.error && leaseData && leaseData.acquired === false) {
+    if (leaseData && leaseData.acquired === false) {
       return {
         ok: true,
         utc_date: todayUtcDate,
@@ -1086,11 +1113,15 @@ export async function runCronTick(
         failed_users_count: 0,
       };
     }
-    if (!leaseRes.error && leaseData?.acquired === true) {
+    if (leaseData?.acquired === true) {
       leaseAcquired = true;
+    } else if (config.isProduction) {
+      throw new ServiceError(
+        503,
+        'CRON_LEASE_UNAVAILABLE',
+        'Cron lease RPC returned an unexpected empty payload.',
+      );
     }
-  } catch {
-    // Allow graceful fallback on unit test mocks without claim_cron_lease_atomic
   }
 
   try {

@@ -20,6 +20,7 @@ import {
   useMohasba,
   type MergeTemplatePayload,
 } from '../../store/mohasba-provider';
+import { runChunkedBackupImport } from '../../sync/import-runner';
 import { downloadBlobFile, downloadJsonBlob } from '../../utils/download';
 import { fetchWithTimeout } from '../../utils/fetch-with-timeout';
 import { AppDialog } from '../app-dialog';
@@ -306,91 +307,25 @@ export function BackupAuditSection({
     setImportBusy(true);
     setBackupFeedback(null);
 
-    const logsToImport = Array.isArray(parsed.daily_logs)
-      ? parsed.daily_logs
-      : [];
-    const totalChunks = Math.max(1, Math.ceil(logsToImport.length / 200));
-    const firstBatch = logsToImport.slice(0, 200);
     let anyChunkCommitted = false;
-
-    const sendChunkWithRetry = async (
-      payload: Record<string, unknown>,
-      isFinal: boolean,
-    ) => {
-      const res = await importBackupChunk(payload, {
-        bumpWorkspaceEpoch: isFinal,
-        skipRefresh: true,
-      });
-      if (res.ok || (res.errorCode && res.errorCode !== 'NETWORK_ERROR')) {
-        return res;
-      }
-      return importBackupChunk(payload, {
-        bumpWorkspaceEpoch: isFinal,
-        skipRefresh: true,
-      });
-    };
-
     try {
-      setImportProgress(
-        `جاري استيراد البيانات الأساسية (${firstBatch.length} من ${logsToImport.length} سجل)...`,
-      );
+      const importOutcome = await runChunkedBackupImport({
+        snapshot: parsed,
+        importBackupChunk,
+        onProgress: (text) => setImportProgress(text),
+      });
+      anyChunkCommitted = importOutcome.anyChunkCommitted;
 
-      const firstRes = await sendChunkWithRetry(
-        {
-          schema_version: 1,
-          settings: {
-            ...parsed.settings,
-            onboarding_completed: true,
-          },
-          periods: parsed.periods ?? [],
-          actions: parsed.actions ?? [],
-          target_versions: parsed.target_versions ?? [],
-          daily_logs: firstBatch,
-        },
-        totalChunks === 1,
-      );
-
-      if (!firstRes.ok) {
+      if (!importOutcome.ok) {
         setBackupFeedback({
-          text: firstRes.errorMessage ?? 'تعذر استيراد الدفعة الأولى.',
+          text: importOutcome.errorMessage,
           isError: true,
         });
         return;
       }
-      anyChunkCommitted = true;
-
-      const remapMode = firstRes.data?.remap_mode;
-      const targetIdRemap = firstRes.data?.target_id_remap;
-
-      for (let i = 200; i < logsToImport.length; i += 200) {
-        const chunk = logsToImport.slice(i, i + 200);
-        const isFinal = i + 200 >= logsToImport.length;
-        setImportProgress(
-          `جاري استيراد السجلات (${Math.min(i + chunk.length, logsToImport.length)} من ${logsToImport.length})...`,
-        );
-        const chunkRes = await sendChunkWithRetry(
-          {
-            schema_version: 1,
-            ...(remapMode ? { remap_mode: remapMode } : {}),
-            ...(targetIdRemap && Object.keys(targetIdRemap).length > 0
-              ? { target_id_remap: targetIdRemap }
-              : {}),
-            daily_logs: chunk,
-          },
-          isFinal,
-        );
-        if (!chunkRes.ok) {
-          setBackupFeedback({
-            text:
-              chunkRes.errorMessage ?? 'توقف الاستيراد أثناء معالجة الدفعات.',
-            isError: true,
-          });
-          return;
-        }
-      }
 
       setBackupFeedback({
-        text: `تم الاستيراد بنجاح (${logsToImport.length} سجل).`,
+        text: `تم الاستيراد بنجاح (${importOutcome.totalLogs} سجل).`,
         isError: false,
       });
     } catch {

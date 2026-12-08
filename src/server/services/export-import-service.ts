@@ -42,6 +42,11 @@ import {
 import { ServiceError } from '../errors';
 import { writeAuditLog } from '../observability/logger';
 import { assertValidIanaTimezone } from '../validation';
+import {
+  MAX_ACTIONS_PER_USER,
+  MAX_PERIODS_PER_USER,
+  MAX_TARGET_VERSIONS_PER_USER,
+} from './crud-service';
 
 export async function buildFullExport(params: {
   supabase: SupabaseClient;
@@ -256,6 +261,13 @@ const ImportSettingsSchema = z
     keyboard_shortcuts: KeyboardShortcutsMapSchema.optional(),
     web_push_enabled: z.boolean().optional(),
     app_badge_mode: AppBadgeModeSchema.optional(),
+    last_seen_changelog_version: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .nullable()
+      .optional(),
   })
   .optional();
 
@@ -285,9 +297,12 @@ export const ImportChunkInputSchema = z.object({
   bump_workspace_epoch: z.boolean().optional(),
   target_id_remap: z.record(z.string().uuid(), z.string().uuid()).optional(),
   settings: ImportSettingsSchema,
-  periods: z.array(PeriodSchema).max(100).optional(),
-  actions: z.array(ActionSchema).max(500).optional(),
-  target_versions: z.array(TargetVersionSchema).max(1000).optional(),
+  periods: z.array(PeriodSchema).max(MAX_PERIODS_PER_USER).optional(),
+  actions: z.array(ActionSchema).max(MAX_ACTIONS_PER_USER).optional(),
+  target_versions: z
+    .array(TargetVersionSchema)
+    .max(MAX_TARGET_VERSIONS_PER_USER)
+    .optional(),
   daily_logs: z.array(ImportDailyLogSchema).max(200).optional(),
 });
 
@@ -692,6 +707,82 @@ export async function processImportChunk(params: {
       }
     }
 
+    // Enforce cumulative per-user entity caps (keeping every account below PostgREST's
+    // 1,000-row unpaginated ceiling across multi-chunk imports).
+    if (effectivePeriods.length > 0) {
+      const { data: existingPeriodRows, error: existingPErr } = await supabase
+        .from('periods')
+        .select('id')
+        .eq('user_id', userId);
+      if (existingPErr) {
+        throw new Error(
+          `Import failed verifying periods limit: ${existingPErr.message}`,
+        );
+      }
+      const periodUnion = new Set<string>(
+        (existingPeriodRows ?? []).map((r) =>
+          String((r as Record<string, unknown>).id),
+        ),
+      );
+      for (const p of effectivePeriods) {
+        periodUnion.add(p.id);
+      }
+      if (periodUnion.size > MAX_PERIODS_PER_USER) {
+        throw new ServiceError(
+          409,
+          'ENTITY_LIMIT_REACHED',
+          `Import would exceed maximum of ${MAX_PERIODS_PER_USER} periods per account.`,
+        );
+      }
+    }
+
+    if (effectiveActions.length > 0) {
+      const { data: existingActionRows, error: existingAErr } = await supabase
+        .from('actions')
+        .select('id')
+        .eq('user_id', userId);
+      if (existingAErr) {
+        throw new Error(
+          `Import failed verifying actions limit: ${existingAErr.message}`,
+        );
+      }
+      const actionUnion = new Set<string>(
+        (existingActionRows ?? []).map((r) =>
+          String((r as Record<string, unknown>).id),
+        ),
+      );
+      for (const a of effectiveActions) {
+        actionUnion.add(a.id);
+      }
+      if (actionUnion.size > MAX_ACTIONS_PER_USER) {
+        throw new ServiceError(
+          409,
+          'ENTITY_LIMIT_REACHED',
+          `Import would exceed maximum of ${MAX_ACTIONS_PER_USER} actions per account.`,
+        );
+      }
+    }
+
+    if (tvsToPersist.length > 0) {
+      const { count: existingTvCount, error: existingTvCountErr } = await supabase
+        .from('target_versions')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId);
+      if (existingTvCountErr) {
+        throw new Error(
+          `Import failed verifying target_versions limit: ${existingTvCountErr.message}`,
+        );
+      }
+      const existingCount = typeof existingTvCount === 'number' ? existingTvCount : 0;
+      if (existingCount + tvsToPersist.length > MAX_TARGET_VERSIONS_PER_USER) {
+        throw new ServiceError(
+          409,
+          'ENTITY_LIMIT_REACHED',
+          `Import would exceed maximum of ${MAX_TARGET_VERSIONS_PER_USER} target versions per account.`,
+        );
+      }
+    }
+
     // 1 atomic DB roundtrip with SQL-level `WHERE <table>.user_id = p_user_id` ownership guard
     const { data: rpcCounts, error: rpcErr } = await supabase.rpc(
       'upsert_import_entities_atomic',
@@ -915,11 +1006,16 @@ export async function processImportChunk(params: {
     );
     if (unknownTvIds.length > 0) {
       for (const idChunk of chunkArray(unknownTvIds, 100)) {
-        const { data: extraTvRows } = await supabase
+        const { data: extraTvRows, error: extraTvErr } = await supabase
           .from('target_versions')
           .select('*')
           .eq('user_id', userId)
           .in('id', idChunk);
+        if (extraTvErr) {
+          throw new Error(
+            `Import failed reading referenced target_versions: ${extraTvErr.message}`,
+          );
+        }
         for (const r of extraTvRows ?? []) {
           const tv = normalizeTargetVersionRow(r as Record<string, unknown>);
           targetVersionsById.set(tv.id, tv);
@@ -928,9 +1024,12 @@ export async function processImportChunk(params: {
     }
 
     const existingByCell = new Map<string, DailyLog>();
+    const initialDbRowVersionByCell = new Map<string, number>();
     for (const row of existingLogRows) {
       const log = normalizeDailyLogRow(row);
-      existingByCell.set(makeCellKey(log.action_id, log.log_date), log);
+      const cellKey = makeCellKey(log.action_id, log.log_date);
+      existingByCell.set(cellKey, log);
+      initialDbRowVersionByCell.set(cellKey, log.row_version);
     }
 
     const rowsToUpsertByCell = new Map<string, Record<string, unknown>>();
@@ -1001,13 +1100,10 @@ export async function processImportChunk(params: {
       }
 
       const nextRowVersion = existingRow ? existingRow.row_version + 1 : 1;
+      const expectedRowVersion = initialDbRowVersionByCell.get(key) ?? null;
       rowsToUpsertByCell.set(key, {
         ...merged.row,
-        user_id: userId,
-        row_version: nextRowVersion,
-        last_mutation_id: null,
-        last_device_id: null,
-        updated_at: serverNow,
+        expected_row_version: expectedRowVersion,
       });
 
       existingByCell.set(key, {
@@ -1020,13 +1116,49 @@ export async function processImportChunk(params: {
 
     const rowsToUpsert = Array.from(rowsToUpsertByCell.values());
     if (rowsToUpsert.length > 0) {
-      const { error: upsertErr } = await supabase
-        .from('daily_logs')
-        .upsert(rowsToUpsert, { onConflict: 'action_id,log_date' });
+      const { data: rpcWriteRes, error: upsertErr } = await supabase.rpc(
+        'upsert_import_daily_logs_atomic',
+        {
+          p_user_id: userId,
+          p_rows: rowsToUpsert,
+        },
+      );
       if (upsertErr) {
+        if (upsertErr.code === '42501') {
+          throw new ServiceError(
+            409,
+            'TENANT_ID_CONFLICT',
+            'Imported daily log conflicts with another account.',
+          );
+        }
         throw new Error(
           `Import failed upserting daily_logs: ${upsertErr.message}`,
         );
+      }
+      const rpcWriteObj = rpcWriteRes as
+        | {
+            inserted_count?: number;
+            updated_count?: number;
+            skipped_concurrent?: number;
+          }
+        | null
+        | undefined;
+      const skippedConcurrent = Number(rpcWriteObj?.skipped_concurrent ?? 0);
+      if (
+        typeof rpcWriteObj?.inserted_count === 'number' &&
+        typeof rpcWriteObj?.updated_count === 'number'
+      ) {
+        const preSkipped = skipped;
+        created = rpcWriteObj.inserted_count;
+        updated = rpcWriteObj.updated_count;
+        skipped = preSkipped + skippedConcurrent;
+      } else if (skippedConcurrent > 0) {
+        // Fallback when mock RPC omits inserted_count/updated_count: deduct from updated/created
+        const deductUpdated = Math.min(updated, skippedConcurrent);
+        updated -= deductUpdated;
+        const remaining = skippedConcurrent - deductUpdated;
+        created = Math.max(0, created - remaining);
+        skipped += skippedConcurrent;
       }
     }
 

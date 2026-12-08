@@ -165,7 +165,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Precached static assets: CacheFirst
+  // Static assets: CacheFirst with runtime caching for lazy-loaded chunks & secondary icons
+  // so SW install stays minimal on Slow 3G while visited views still become offline-ready.
   if (
     url.pathname.startsWith('/_next/static/') ||
     url.pathname.startsWith('/icons/') ||
@@ -175,7 +176,23 @@ self.addEventListener('fetch', (event) => {
       (async () => {
         const cached = await matchPrecachedAsset(request);
         if (cached) return cached;
-        return fetch(request);
+        const networkResponse = await fetch(request);
+        if (
+          networkResponse &&
+          networkResponse.ok &&
+          networkResponse.type === 'basic'
+        ) {
+          try {
+            const targetCacheName = IS_STAMPED ? ACTIVE_CACHE_NAME : null;
+            if (targetCacheName) {
+              const cache = await caches.open(targetCacheName);
+              await cache.put(request, networkResponse.clone());
+            }
+          } catch {
+            // Best-effort runtime cache; ignore quota errors
+          }
+        }
+        return networkResponse;
       })(),
     );
   }

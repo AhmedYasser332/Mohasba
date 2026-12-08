@@ -36,7 +36,14 @@ import {
 import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 
 export const MAX_SYNC_BATCH_SIZE = 50;
+export const MAX_SYNC_BATCH_BYTES = 180 * 1024; // Safe UTF-8 budget below server's 256 KiB cap
 export const MAX_FLUSH_PASSES = 20;
+
+const utf8Encoder = new TextEncoder();
+
+export function measureUtf8JsonBytes(value: unknown): number {
+  return utf8Encoder.encode(JSON.stringify(value)).byteLength;
+}
 export const DEFAULT_UNDO_HOLD_MS = 5_000;
 const MAX_ALLOWED_HOLD_SKEW_MS = 60_000;
 export const SYNC_BROADCAST_CHANNEL = 'mohasba-sync';
@@ -1013,7 +1020,9 @@ export class OutboxEngine {
     );
   }
 
-  private async markNextBatchInFlight(): Promise<{
+  private async markNextBatchInFlight(
+    maxBatchBytes: number = MAX_SYNC_BATCH_BYTES,
+  ): Promise<{
     deviceId: string;
     userId: string | null;
     expectedWorkspaceEpoch: number | null;
@@ -1054,7 +1063,18 @@ export class OutboxEngine {
           };
         }
 
-        const batch = pending.slice(0, MAX_SYNC_BATCH_SIZE);
+        const batch: OutboxItem[] = [];
+        // Reserve ~512 bytes for the outer JSON envelope (`device_id`, `expected_user_id`, etc.)
+        let runningBytes = 512;
+        for (const candidate of pending) {
+          if (batch.length >= MAX_SYNC_BATCH_SIZE) break;
+          const itemBytes = measureUtf8JsonBytes(toSyncMutation(candidate)) + 2;
+          if (batch.length > 0 && runningBytes + itemBytes > maxBatchBytes) {
+            break;
+          }
+          batch.push(candidate);
+          runningBytes += itemBytes;
+        }
         if (
           !currentUserId ||
           batch.some((item) => item.user_id !== currentUserId)
@@ -1328,6 +1348,7 @@ export class OutboxEngine {
       let appliedCount = 0;
       let attentionCount = 0;
       let passes = 0;
+      let dynamicMaxBatchBytes = MAX_SYNC_BATCH_BYTES;
 
       const abortWithNetworkError = async (
         batchUserId: string,
@@ -1368,7 +1389,7 @@ export class OutboxEngine {
           expectedWorkspaceEpoch,
           userMismatch,
           batch,
-        } = await this.markNextBatchInFlight();
+        } = await this.markNextBatchInFlight(dynamicMaxBatchBytes);
         if (userMismatch) {
           const remaining = await this.getActiveOutboxCount();
           return {
@@ -1525,6 +1546,37 @@ export class OutboxEngine {
             };
           }
           return abortWithNetworkError(batchUserId, mutationIds);
+        }
+
+        if (response.status === 413) {
+          const errText = await response.text().catch(() => 'Payload too large');
+          recordDebugEvent({
+            level: 'warn',
+            kind: 'sync',
+            name: 'POST /api/sync',
+            status: 413,
+            netMs,
+            ...timing,
+            reqId,
+            detail: `batch=${batch.length} bytesBudget=${dynamicMaxBatchBytes} ${errText.slice(0, 120)}`,
+          });
+          if (batch.length > 1) {
+            await this.revertInFlightToPending(batchUserId, mutationIds);
+            dynamicMaxBatchBytes = Math.max(
+              16 * 1024,
+              Math.floor(dynamicMaxBatchBytes / 2),
+            );
+            continue;
+          }
+          await this.markBatchAttentionNeeded(
+            batchUserId,
+            mutationIds,
+            413,
+            'تجاوز حجم المزامنة الحد الأقصى المسموح به على الخادم.',
+          );
+          attentionCount += batch.length;
+          this.emitBroadcast('attention');
+          continue;
         }
 
         if (response.status === 400 || response.status === 422) {

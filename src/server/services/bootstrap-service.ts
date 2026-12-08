@@ -428,44 +428,22 @@ export async function initStarterPack(params: {
     seededPeriodsCount = preparedBundle.periods.length;
     seededActionsCount = preparedBundle.actions.length;
 
-    if (preparedBundle.periods.length > 0) {
-      const { error: pErr } = await supabase
-        .from('periods')
-        .upsert(
-          preparedBundle.periods.map((p) => ({ ...p, user_id: userId })),
-          { onConflict: 'id', ignoreDuplicates: true },
-        );
-      if (pErr) {
-        throw new Error(`Template periods seed failed: ${pErr.message}`);
-      }
-    }
-
-    if (preparedBundle.actions.length > 0) {
-      const { error: aErr } = await supabase
-        .from('actions')
-        .upsert(
-          preparedBundle.actions.map((a) => ({ ...a, user_id: userId })),
-          { onConflict: 'id', ignoreDuplicates: true },
-        );
-      if (aErr) {
-        throw new Error(`Template actions seed failed: ${aErr.message}`);
-      }
-    }
-
-    if (preparedBundle.targetVersions.length > 0) {
-      const { error: tErr } = await supabase
-        .from('target_versions')
-        .upsert(
-          preparedBundle.targetVersions.map((tv) => ({ ...tv, user_id: userId })),
-          {
-            onConflict: 'id',
-            ignoreDuplicates: true,
-          },
-        );
-      if (tErr) {
-        throw new Error(
-          `Template target_versions seed failed: ${tErr.message}`,
-        );
+    if (
+      preparedBundle.periods.length > 0 ||
+      preparedBundle.actions.length > 0 ||
+      preparedBundle.targetVersions.length > 0
+    ) {
+      const { error: rpcErr } = await supabase.rpc(
+        'upsert_import_entities_atomic',
+        {
+          p_user_id: userId,
+          p_periods: preparedBundle.periods,
+          p_actions: preparedBundle.actions,
+          p_target_versions: preparedBundle.targetVersions,
+        },
+      );
+      if (rpcErr) {
+        throw new Error(`Template atomic seed failed: ${rpcErr.message}`);
       }
     }
   }
@@ -624,56 +602,22 @@ export async function mergeTemplateIntoWorkspace(params: {
     userId,
   });
 
-  const insertedPeriodIds: string[] = [];
-  const insertedActionIds: string[] = [];
-
-  const rollbackPartialMerge = async (): Promise<void> => {
-    if (insertedActionIds.length > 0) {
-      await supabase
-        .from('actions')
-        .delete()
-        .eq('user_id', userId)
-        .in('id', insertedActionIds);
-    }
-    if (insertedPeriodIds.length > 0) {
-      await supabase
-        .from('periods')
-        .delete()
-        .eq('user_id', userId)
-        .in('id', insertedPeriodIds);
-    }
-  };
-
-  if (plan.newPeriods.length > 0) {
-    const { error: pErr } = await supabase
-      .from('periods')
-      .insert(plan.newPeriods.map((p) => ({ ...p, user_id: userId })));
-    if (pErr) {
-      throw new Error(`Template merge periods insert failed: ${pErr.message}`);
-    }
-    insertedPeriodIds.push(...plan.newPeriods.map((p) => p.id));
-  }
-
-  if (plan.newActions.length > 0) {
-    const { error: aErr } = await supabase
-      .from('actions')
-      .insert(plan.newActions.map((a) => ({ ...a, user_id: userId })));
-    if (aErr) {
-      await rollbackPartialMerge();
-      throw new Error(`Template merge actions insert failed: ${aErr.message}`);
-    }
-    insertedActionIds.push(...plan.newActions.map((a) => a.id));
-  }
-
-  if (plan.newTargetVersions.length > 0) {
-    const { error: tErr } = await supabase
-      .from('target_versions')
-      .insert(plan.newTargetVersions.map((tv) => ({ ...tv, user_id: userId })));
-    if (tErr) {
-      await rollbackPartialMerge();
-      throw new Error(
-        `Template merge target_versions insert failed: ${tErr.message}`,
-      );
+  if (
+    plan.newPeriods.length > 0 ||
+    plan.newActions.length > 0 ||
+    plan.newTargetVersions.length > 0
+  ) {
+    const { error: rpcErr } = await supabase.rpc(
+      'upsert_import_entities_atomic',
+      {
+        p_user_id: userId,
+        p_periods: plan.newPeriods,
+        p_actions: plan.newActions,
+        p_target_versions: plan.newTargetVersions,
+      },
+    );
+    if (rpcErr) {
+      throw new Error(`Template atomic merge failed: ${rpcErr.message}`);
     }
   }
 

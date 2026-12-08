@@ -28,8 +28,9 @@ coverage/
 *.tsbuildinfo
 next-env.d.ts
 
-# PWA build manifest & test artifacts
+# PWA build manifest, stamped SW & test artifacts
 public/sw-manifest.json
+public/sw.js
 playwright-report/
 test-results/
 
