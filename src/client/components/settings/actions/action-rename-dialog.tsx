@@ -1,0 +1,171 @@
+'use client';
+
+import React from 'react';
+import { AR_STRINGS, type Action } from '@/domain';
+import { AppDialog } from '../../app-dialog';
+import { IconChevronLeft, IconChevronRight, IconCross } from '../../icons';
+import { Tooltip } from '../../tooltip';
+import { formatUnsavedCountLabel } from './actions-form-utils';
+
+interface ActionRenameDialogProps {
+  renameTarget: Action | null;
+  renameTitle: string;
+  onRenameTitleChange: (value: string) => void;
+  renameNavIndex: number;
+  totalNavCount: number;
+  isOnline: boolean;
+  unsavedCount: number;
+  otherUnsavedCount: number;
+  onClose: () => void;
+  onNavigateBy: (delta: -1 | 1) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onDiscardAllDrafts: () => void;
+  onSaveAllDrafts: () => void;
+}
+
+export function ActionRenameDialog({
+  renameTarget,
+  renameTitle,
+  onRenameTitleChange,
+  renameNavIndex,
+  totalNavCount,
+  isOnline,
+  unsavedCount,
+  otherUnsavedCount,
+  onClose,
+  onNavigateBy,
+  onSubmit,
+  onDiscardAllDrafts,
+  onSaveAllDrafts,
+}: ActionRenameDialogProps) {
+  return (
+    <AppDialog
+      open={Boolean(renameTarget)}
+      onRequestClose={onClose}
+      className="app-dialog"
+      aria-labelledby="simple-rename-title"
+    >
+      {renameTarget && (
+        <form onSubmit={onSubmit}>
+          <div className="dialog-head">
+            <div className="dialog-head-main">
+              <h2 className="dialog-title" id="simple-rename-title">
+                {AR_STRINGS.settings.simpleRenameAction}
+              </h2>
+              {renameNavIndex >= 0 && (
+                <div
+                  className="dialog-nav-group"
+                  role="group"
+                  aria-label="التنقل بين الأعمال"
+                >
+                  <Tooltip content="العمل السابق" shortcut={['Alt', '→']}>
+                    <button
+                      type="button"
+                      className="btn btn-icon dialog-nav-btn"
+                      data-testid="dialog-nav-prev"
+                      aria-label="العمل السابق"
+                      disabled={renameNavIndex <= 0}
+                      onClick={() => onNavigateBy(-1)}
+                    >
+                      <IconChevronRight size="sm" />
+                    </button>
+                  </Tooltip>
+                  <span
+                    className="dialog-nav-counter nums"
+                    data-testid="dialog-nav-counter"
+                  >
+                    <bdi dir="ltr">
+                      {renameNavIndex + 1} / {totalNavCount}
+                    </bdi>
+                  </span>
+                  <Tooltip content="العمل التالي" shortcut={['Alt', '←']}>
+                    <button
+                      type="button"
+                      className="btn btn-icon dialog-nav-btn"
+                      data-testid="dialog-nav-next"
+                      aria-label="العمل التالي"
+                      disabled={renameNavIndex >= totalNavCount - 1}
+                      onClick={() => onNavigateBy(1)}
+                    >
+                      <IconChevronLeft size="sm" />
+                    </button>
+                  </Tooltip>
+                </div>
+              )}
+            </div>
+            <Tooltip content="إغلاق" shortcut={['Esc']}>
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="إغلاق"
+                onClick={onClose}
+              >
+                <IconCross size="sm" />
+              </button>
+            </Tooltip>
+          </div>
+          <div className="dialog-body">
+            <span className="panel-meta">
+              يغيّر الاسم الظاهر فقط دون إنشاء نسخة هدف جديدة أو فترة تكيّف.
+            </span>
+            <label className="field-label">
+              <span>الاسم الجديد</span>
+              <input
+                type="text"
+                className="field-input"
+                data-testid="action-rename-input"
+                required
+                maxLength={120}
+                value={renameTitle}
+                onChange={(e) => onRenameTitleChange(e.target.value)}
+              />
+            </label>
+          </div>
+          <div
+            className={`dialog-foot ${otherUnsavedCount > 0 ? 'has-unsaved-bar' : ''}`}
+          >
+            {otherUnsavedCount > 0 && (
+              <div className="dialog-unsaved-footer-bar">
+                <span className="actions-unsaved-bar-text nums">
+                  {formatUnsavedCountLabel(unsavedCount)}
+                </span>
+                <div className="actions-unsaved-bar-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    data-testid="actions-discard-all-btn"
+                    onClick={onDiscardAllDrafts}
+                  >
+                    تجاهل التعديلات
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-live nums"
+                    data-testid="actions-save-all-btn"
+                    disabled={!isOnline}
+                    onClick={onSaveAllDrafts}
+                  >
+                    حفظ الكل ({unsavedCount})
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="dialog-foot-actions-row">
+              <button type="button" className="btn" onClick={onClose}>
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="btn btn-live"
+                data-testid="action-rename-save"
+                disabled={!isOnline}
+              >
+                حفظ الاسم
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+    </AppDialog>
+  );
+}
