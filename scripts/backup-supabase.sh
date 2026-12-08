@@ -98,10 +98,24 @@ echo "[$(date -u +%FT%TZ)] Starting verified pg_dump backup (schema=public)..."
 #   3. Strip Supabase-managed `public.rls_auto_enable()` function & its ACLs.
 #   4. Strip `ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin ...`.
 #   5. Never modify anything inside `COPY ... FROM stdin;` ... `\.` data blocks.
-# Pass the connection URI via PGDATABASE env var (supported by libpq) so DB credentials
-# never appear in /proc/<pid>/cmdline.
-PGDATABASE="$SUPABASE_DB_BACKUP_URL" \
-  pg_dump --schema=public --clean --if-exists --no-owner --format=plain \
+# Strip password from URI into PGPASSWORD env var so credentials never appear in
+# /proc/<pid>/cmdline while preserving full libpq URI host, port, and query params.
+PG_URI_SCHEME="${SUPABASE_DB_BACKUP_URL%%://*}"
+PG_URI_REST="${SUPABASE_DB_BACKUP_URL#*://}"
+if [[ "$PG_URI_REST" == *@* && "${PG_URI_REST%%@*}" == *:* ]]; then
+  PG_URI_AUTH="${PG_URI_REST%%@*}"
+  PG_URI_HOSTPATH="${PG_URI_REST#*@}"
+  PG_URI_USER="${PG_URI_AUTH%%:*}"
+  PG_URI_PASS_RAW="${PG_URI_AUTH#*:}"
+  PG_URI_PASS_ESC="${PG_URI_PASS_RAW//\\/\\\\}"
+  printf -v PGPASSWORD '%b' "${PG_URI_PASS_ESC//%/\\x}"
+  export PGPASSWORD
+  SAFE_DB_BACKUP_URI="${PG_URI_SCHEME}://${PG_URI_USER}@${PG_URI_HOSTPATH}"
+else
+  SAFE_DB_BACKUP_URI="$SUPABASE_DB_BACKUP_URL"
+fi
+
+pg_dump --schema=public --clean --if-exists --no-owner --format=plain "$SAFE_DB_BACKUP_URI" \
   | awk '
       /^COPY .* FROM stdin;$/ { in_copy = 1; print; next }
       in_copy && /^\\\.$/ { in_copy = 0; print; next }
