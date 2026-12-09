@@ -1,234 +1,40 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildGroupBuckets,
+  buildReorderPayload,
+  computeKeyboardReorder,
+  computePointerHitTarget,
+} from './pointer-dnd/pointer-dnd-geometry';
+import {
+  EDGE_SCROLL_MAX_STEP_PX,
+  EDGE_SCROLL_ZONE_PX,
+  INITIAL_DRAG_STATE,
+  TOUCH_HOLD_DELAY_MS,
+  TOUCH_SCROLL_SLOP_PX,
+  type PendingSession,
+  type PointerDndDirection,
+  type PointerDndGroupDropProps,
+  type PointerDndHandleProps,
+  type PointerDndItemProps,
+  type PointerDragState,
+  type UsePointerDndOptions,
+} from './pointer-dnd/pointer-dnd-types';
 
-export type PointerDndDropPosition = 'before' | 'after' | 'into';
-export type PointerDndDirection = 'up' | 'down';
-
-export interface PointerDndReorderUpdate {
-  id: string;
-  groupId: string;
-  sortOrder: number;
-}
-
-export interface PointerDndReorderPayload {
-  activeId: string;
-  fromGroupId: string;
-  toGroupId: string;
-  /** Final ordered item IDs in the destination group. */
-  targetGroupItemIds: string[];
-  /** Final ordered item IDs in the source group (equals targetGroupItemIds when intra-group). */
-  sourceGroupItemIds: string[];
-  /** 0-based index of activeId inside targetGroupItemIds. */
-  toIndex: number;
-  /** Affected items with updated groupId and 1-based sortOrder ready for `reorderSchema`. */
-  updates: PointerDndReorderUpdate[];
-}
-
-export interface PointerDragState {
-  isDragging: boolean;
-  activeId: string | null;
-  activeLabel: string;
-  fromGroupId: string | null;
-  overItemId: string | null;
-  overGroupId: string | null;
-  dropPosition: PointerDndDropPosition | null;
-  pointerX: number;
-  pointerY: number;
-}
-
-export interface UsePointerDndOptions<TItem> {
-  items: readonly TItem[];
-  getId: (item: TItem) => string;
-  getGroupId: (item: TItem) => string;
-  /** Optional item title used for the floating ghost and Arabic aria-live announcements. */
-  getLabel?: (item: TItem) => string;
-  /** Ordered list of all group IDs (enables keyboard/pointer moves into empty or collapsed groups). */
-  groupOrder?: readonly string[];
-  /** Optional group title getter for Arabic aria-live announcements. */
-  getGroupLabel?: (groupId: string) => string;
-  /** Optional predicate identifying collapsed groups (triggers 400ms auto-expand on hover). */
-  isGroupCollapsed?: (groupId: string) => boolean;
-  /** Allow dragging/moving items across different groupIds. Default: true. */
-  allowCrossGroup?: boolean;
-  /** Disable pointer drag & keyboard reorder (e.g., offline or dense mode). Default: false. */
-  disabled?: boolean;
-  /** Pointer movement threshold in px before drag activates. Default: 6 (>5px). */
-  activationDistancePx?: number;
-  /** Hover delay in ms before auto-expanding a collapsed target group. Default: 400ms. */
-  autoExpandDelayMs?: number;
-  /** Invoked when a drag or Alt+Arrow keyboard move produces a real order/group change. */
-  onReorder: (payload: PointerDndReorderPayload) => void | Promise<void>;
-  /** Invoked after hovering over a collapsed group for `autoExpandDelayMs` during drag. */
-  onHoverCollapsedGroup?: (groupId: string) => void;
-}
-
-export interface PointerDndHandleProps {
-  onPointerDown: (event: React.PointerEvent<HTMLElement>) => void;
-  onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
-  disabled: boolean;
-  'aria-roledescription': string;
-  'aria-disabled': boolean;
-  'data-dnd-handle': 'true';
-  style: React.CSSProperties;
-}
-
-export interface PointerDndItemProps {
-  ref: (element: HTMLElement | null) => void;
-  'data-dnd-item-id': string;
-  'data-dnd-group-id': string;
-  'data-dnd-dragging'?: 'true';
-  'data-dnd-drop-position'?: 'before' | 'after';
-}
-
-export interface PointerDndGroupDropProps {
-  ref: (element: HTMLElement | null) => void;
-  'data-dnd-group-drop': string;
-  'data-dnd-group-over'?: 'true';
-}
-
-const INITIAL_DRAG_STATE: PointerDragState = {
-  isDragging: false,
-  activeId: null,
-  activeLabel: '',
-  fromGroupId: null,
-  overItemId: null,
-  overGroupId: null,
-  dropPosition: null,
-  pointerX: 0,
-  pointerY: 0,
-};
-
-const EDGE_SCROLL_ZONE_PX = 48;
-const EDGE_SCROLL_MAX_STEP_PX = 14;
-const GAP_SNAP_TOLERANCE_PX = 36;
-const TOUCH_HOLD_DELAY_MS = 180;
-const TOUCH_SCROLL_SLOP_PX = 10;
-
-interface PendingSession {
-  activeId: string;
-  activeLabel: string;
-  fromGroupId: string;
-  pointerId: number;
-  pointerType: string;
-  startX: number;
-  startY: number;
-  isDragging: boolean;
-  touchReady: boolean;
-  touchHoldTimer: ReturnType<typeof setTimeout> | null;
-  captureEl: HTMLElement | null;
-}
-
-function buildGroupBuckets<TItem>(
-  items: readonly TItem[],
-  getId: (item: TItem) => string,
-  getGroupId: (item: TItem) => string,
-  groupOrder?: readonly string[],
-): { buckets: Map<string, string[]>; orderedGroups: string[] } {
-  const buckets = new Map<string, string[]>();
-  const orderedGroups: string[] = [];
-
-  if (groupOrder) {
-    for (const gid of groupOrder) {
-      if (!buckets.has(gid)) {
-        buckets.set(gid, []);
-        orderedGroups.push(gid);
-      }
-    }
-  }
-
-  for (const item of items) {
-    const id = getId(item);
-    const gid = getGroupId(item);
-    let list = buckets.get(gid);
-    if (!list) {
-      list = [];
-      buckets.set(gid, list);
-      orderedGroups.push(gid);
-    }
-    list.push(id);
-  }
-
-  return { buckets, orderedGroups };
-}
-
-function buildReorderPayload(params: {
-  activeId: string;
-  fromGroupId: string;
-  toGroupId: string;
-  buckets: Map<string, string[]>;
-  insertIndex: number;
-}): PointerDndReorderPayload | null {
-  const { activeId, fromGroupId, toGroupId, buckets, insertIndex } = params;
-  const originalFrom = buckets.get(fromGroupId) ?? [];
-  const originalIdx = originalFrom.indexOf(activeId);
-  if (originalIdx === -1) return null;
-
-  if (fromGroupId === toGroupId) {
-    const remaining = originalFrom.filter((id) => id !== activeId);
-    const clampedIdx = Math.max(0, Math.min(insertIndex, remaining.length));
-    const nextOrder = [
-      ...remaining.slice(0, clampedIdx),
-      activeId,
-      ...remaining.slice(clampedIdx),
-    ];
-
-    const unchanged =
-      nextOrder.length === originalFrom.length &&
-      nextOrder.every((id, i) => id === originalFrom[i]);
-    if (unchanged) return null;
-
-    const updates: PointerDndReorderUpdate[] = nextOrder.map((id, i) => ({
-      id,
-      groupId: toGroupId,
-      sortOrder: i + 1,
-    }));
-
-    return {
-      activeId,
-      fromGroupId,
-      toGroupId,
-      targetGroupItemIds: nextOrder,
-      sourceGroupItemIds: nextOrder,
-      toIndex: clampedIdx,
-      updates,
-    };
-  }
-
-  const nextSource = originalFrom.filter((id) => id !== activeId);
-  const originalTarget = buckets.get(toGroupId) ?? [];
-  const cleanTarget = originalTarget.filter((id) => id !== activeId);
-  const clampedIdx = Math.max(0, Math.min(insertIndex, cleanTarget.length));
-  const nextTarget = [
-    ...cleanTarget.slice(0, clampedIdx),
-    activeId,
-    ...cleanTarget.slice(clampedIdx),
-  ];
-
-  const updates: PointerDndReorderUpdate[] = [
-    ...nextTarget.map((id, i) => ({
-      id,
-      groupId: toGroupId,
-      sortOrder: i + 1,
-    })),
-    ...nextSource.map((id, i) => ({
-      id,
-      groupId: fromGroupId,
-      sortOrder: i + 1,
-    })),
-  ];
-
-  return {
-    activeId,
-    fromGroupId,
-    toGroupId,
-    targetGroupItemIds: nextTarget,
-    sourceGroupItemIds: nextSource,
-    toIndex: clampedIdx,
-    updates,
-  };
-}
+export { PointerDragGhost } from './pointer-dnd/pointer-drag-ghost';
+export type {
+  PointerDndDirection,
+  PointerDndDropPosition,
+  PointerDndGroupDropProps,
+  PointerDndHandleProps,
+  PointerDndItemProps,
+  PointerDndReorderPayload,
+  PointerDndReorderUpdate,
+  PointerDragState,
+  UsePointerDndOptions,
+} from './pointer-dnd/pointer-dnd-types';
 
 /**
  * Zero-dependency Pointer Events + Keyboard (WCAG 2.5.7) drag-and-drop hook
@@ -394,144 +200,6 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
     [clearAutoExpandTimer],
   );
 
-  const computeHitTarget = useCallback(
-    (
-      clientX: number,
-      clientY: number,
-      activeId: string,
-      fromGroupId: string,
-    ): {
-      overItemId: string | null;
-      overGroupId: string | null;
-      dropPosition: PointerDndDropPosition | null;
-    } => {
-      const cfg = latestRef.current;
-      const groupByItemId = new Map<string, string>();
-      for (const item of cfg.items) {
-        groupByItemId.set(cfg.getId(item), cfg.getGroupId(item));
-      }
-
-      // 1. Direct hit or nearest visible item row
-      let bestItem: {
-        id: string;
-        groupId: string;
-        pos: 'before' | 'after';
-        dist: number;
-      } | null = null;
-
-      for (const [id, el] of itemElementsRef.current.entries()) {
-        const gid = groupByItemId.get(id);
-        if (!gid) continue;
-        if (!cfg.allowCrossGroup && gid !== fromGroupId) continue;
-
-        const rect = el.getBoundingClientRect();
-        if (rect.height === 0 || rect.width === 0) continue;
-
-        // Ignore items horizontally far away (e.g. separate side columns)
-        const horizPad = 64;
-        if (clientX < rect.left - horizPad || clientX > rect.right + horizPad) {
-          continue;
-        }
-
-        const midY = rect.top + rect.height / 2;
-        const insideY = clientY >= rect.top && clientY <= rect.bottom;
-        const dist = insideY
-          ? 0
-          : Math.min(Math.abs(clientY - rect.top), Math.abs(clientY - rect.bottom));
-
-        if (dist <= GAP_SNAP_TOLERANCE_PX) {
-          if (
-            !bestItem ||
-            dist < bestItem.dist ||
-            (dist === bestItem.dist &&
-              Math.abs(clientY - midY) <
-                Math.abs(
-                  clientY -
-                    (itemElementsRef.current
-                      .get(bestItem.id)!
-                      .getBoundingClientRect().top +
-                      itemElementsRef.current
-                        .get(bestItem.id)!
-                        .getBoundingClientRect().height /
-                        2),
-                ))
-          ) {
-            bestItem = {
-              id,
-              groupId: gid,
-              pos: clientY < midY ? 'before' : 'after',
-              dist,
-            };
-          }
-        }
-      }
-
-      if (bestItem && bestItem.dist === 0) {
-        return {
-          overItemId: bestItem.id,
-          overGroupId: bestItem.groupId,
-          dropPosition: bestItem.id === activeId ? null : bestItem.pos,
-        };
-      }
-
-      // 2. Direct hit on a group drop header/container (handles collapsed or empty groups)
-      let bestGroup: { gid: string; dist: number } | null = null;
-      for (const [gid, el] of groupElementsRef.current.entries()) {
-        if (!cfg.allowCrossGroup && gid !== fromGroupId) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.height === 0 || rect.width === 0) continue;
-
-        const horizPad = 64;
-        if (clientX < rect.left - horizPad || clientX > rect.right + horizPad) {
-          continue;
-        }
-
-        const insideY = clientY >= rect.top && clientY <= rect.bottom;
-        const dist = insideY
-          ? 0
-          : Math.min(Math.abs(clientY - rect.top), Math.abs(clientY - rect.bottom));
-
-        if (dist <= GAP_SNAP_TOLERANCE_PX) {
-          if (!bestGroup || dist < bestGroup.dist) {
-            bestGroup = { gid, dist };
-          }
-        }
-      }
-
-      if (bestGroup && bestGroup.dist === 0) {
-        return {
-          overItemId: null,
-          overGroupId: bestGroup.gid,
-          dropPosition: 'into',
-        };
-      }
-
-      // 3. Snap to closest item or group within gap tolerance
-      if (bestItem && (!bestGroup || bestItem.dist <= bestGroup.dist)) {
-        return {
-          overItemId: bestItem.id,
-          overGroupId: bestItem.groupId,
-          dropPosition: bestItem.id === activeId ? null : bestItem.pos,
-        };
-      }
-
-      if (bestGroup) {
-        return {
-          overItemId: null,
-          overGroupId: bestGroup.gid,
-          dropPosition: 'into',
-        };
-      }
-
-      return {
-        overItemId: null,
-        overGroupId: null,
-        dropPosition: null,
-      };
-    },
-    [],
-  );
-
   const cleanupSession = useCallback(() => {
     const detach = detachWindowListenersRef.current;
     if (detach) {
@@ -617,12 +285,19 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
       }
 
       event.preventDefault();
-      const hit = computeHitTarget(
-        event.clientX,
-        event.clientY,
-        sess.activeId,
-        sess.fromGroupId,
-      );
+      const cfg = latestRef.current;
+      const hit = computePointerHitTarget({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        activeId: sess.activeId,
+        fromGroupId: sess.fromGroupId,
+        items: cfg.items,
+        getId: cfg.getId,
+        getGroupId: cfg.getGroupId,
+        allowCrossGroup: cfg.allowCrossGroup,
+        itemElements: itemElementsRef.current,
+        groupElements: groupElementsRef.current,
+      });
 
       scheduleAutoExpandIfNeeded(hit.overGroupId);
 
@@ -724,7 +399,6 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
   }, [
     announceMove,
     cleanupSession,
-    computeHitTarget,
     scheduleAutoExpandIfNeeded,
     setSyncedDragState,
     startEdgeAutoScrollLoop,
@@ -752,62 +426,16 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
       const cfg = latestRef.current;
       if (cfg.disabled) return false;
 
-      const item = cfg.items.find((x) => cfg.getId(x) === id);
-      if (!item) return false;
-
-      const fromGroupId = cfg.getGroupId(item);
-      const { buckets, orderedGroups } = buildGroupBuckets(
-        cfg.items,
-        cfg.getId,
-        cfg.getGroupId,
-        cfg.groupOrder,
-      );
-
-      const currentList = buckets.get(fromGroupId) ?? [];
-      const currentIdx = currentList.indexOf(id);
-      if (currentIdx === -1) return false;
-
-      let toGroupId = fromGroupId;
-      let insertIndex = currentIdx;
-
-      if (direction === 'up') {
-        if (currentIdx > 0) {
-          insertIndex = currentIdx - 1;
-        } else if (cfg.allowCrossGroup) {
-          const groupIdx = orderedGroups.indexOf(fromGroupId);
-          if (groupIdx <= 0) return false;
-          toGroupId = orderedGroups[groupIdx - 1]!;
-          insertIndex = (buckets.get(toGroupId) ?? []).length;
-          if (cfg.isGroupCollapsed?.(toGroupId)) {
-            cfg.onHoverCollapsedGroup?.(toGroupId);
-          }
-        } else {
-          return false;
-        }
-      } else {
-        if (currentIdx < currentList.length - 1) {
-          insertIndex = currentIdx + 1;
-        } else if (cfg.allowCrossGroup) {
-          const groupIdx = orderedGroups.indexOf(fromGroupId);
-          if (groupIdx === -1 || groupIdx >= orderedGroups.length - 1) {
-            return false;
-          }
-          toGroupId = orderedGroups[groupIdx + 1]!;
-          insertIndex = 0;
-          if (cfg.isGroupCollapsed?.(toGroupId)) {
-            cfg.onHoverCollapsedGroup?.(toGroupId);
-          }
-        } else {
-          return false;
-        }
-      }
-
-      const payload = buildReorderPayload({
-        activeId: id,
-        fromGroupId,
-        toGroupId,
-        buckets,
-        insertIndex,
+      const payload = computeKeyboardReorder({
+        id,
+        direction,
+        items: cfg.items,
+        getId: cfg.getId,
+        getGroupId: cfg.getGroupId,
+        groupOrder: cfg.groupOrder,
+        allowCrossGroup: cfg.allowCrossGroup,
+        isGroupCollapsed: cfg.isGroupCollapsed,
+        onHoverCollapsedGroup: cfg.onHoverCollapsedGroup,
       });
 
       if (!payload) return false;
@@ -963,49 +591,4 @@ export function usePointerDnd<TItem>(options: UsePointerDndOptions<TItem>) {
     handleKeyboardMove,
     liveAnnouncement,
   };
-}
-
-/**
- * Compact portal floating drag ghost pill (zero wobble/tilt gimmicks, Al-Mizan Al-Ma'dani).
- */
-export function PointerDragGhost({
-  dragState,
-}: {
-  dragState: PointerDragState;
-}) {
-  if (
-    !dragState.isDragging ||
-    !dragState.activeLabel ||
-    typeof document === 'undefined'
-  ) {
-    return null;
-  }
-
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
-  const clampedX = Math.max(96, Math.min(vw - 96, Math.round(dragState.pointerX)));
-  const clampedY = Math.max(12, Math.min(vh - 48, Math.round(dragState.pointerY + 12)));
-
-  return createPortal(
-    React.createElement(
-      'div',
-      {
-        className: 'dnd-drag-ghost',
-        role: 'presentation',
-        'aria-hidden': 'true',
-        style: {
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          maxWidth: 'calc(100vw - 24px)',
-          transform: `translate3d(${clampedX}px, ${clampedY}px, 0) translateX(-50%)`,
-          willChange: 'transform',
-          pointerEvents: 'none',
-          zIndex: 80,
-        },
-      },
-      dragState.activeLabel,
-    ),
-    document.body,
-  );
 }
