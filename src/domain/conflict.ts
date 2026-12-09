@@ -5,6 +5,7 @@ import type {
   AvailabilityOverride,
   CellStatus,
   DailyLog,
+  Period,
   SyncCommitItem,
   SyncMutation,
   TargetVersion,
@@ -140,6 +141,7 @@ function prepareIncomingLog(params: {
     client_updated_at: string;
   };
   action: Action;
+  parentPeriod?: Pick<Period, 'active_from' | 'archived_at'> | null;
   targetVersions: readonly TargetVersion[];
   serverNow: string;
   allowBeforeActiveFrom?: boolean;
@@ -149,6 +151,7 @@ function prepareIncomingLog(params: {
   const {
     incoming,
     action,
+    parentPeriod = null,
     targetVersions,
     serverNow,
     allowBeforeActiveFrom = false,
@@ -176,6 +179,26 @@ function prepareIncomingLog(params: {
       code: 'LOG_DATE_AFTER_ARCHIVED_AT',
       error: `log_date ${incoming.log_date} is after action archived_at ${action.archived_at}.`,
     };
+  }
+
+  if (parentPeriod && !allowBeforeActiveFrom) {
+    if (incoming.log_date < parentPeriod.active_from) {
+      return {
+        ok: false,
+        code: 'LOG_DATE_BEFORE_PERIOD_ACTIVE_FROM',
+        error: `log_date ${incoming.log_date} is before period active_from ${parentPeriod.active_from}.`,
+      };
+    }
+    if (
+      parentPeriod.archived_at !== null &&
+      incoming.log_date > parentPeriod.archived_at
+    ) {
+      return {
+        ok: false,
+        code: 'LOG_DATE_AFTER_PERIOD_ARCHIVED_AT',
+        error: `log_date ${incoming.log_date} is after period archived_at ${parentPeriod.archived_at}.`,
+      };
+    }
   }
 
   const serverNowMs = Date.parse(serverNow);
@@ -387,10 +410,18 @@ export function resolveSyncConflict(params: {
   serverRow: DailyLog | null;
   mutation: SyncMutation;
   action: Action;
+  parentPeriod?: Pick<Period, 'active_from' | 'archived_at'> | null;
   targetVersions: readonly TargetVersion[];
   serverNow: string;
 }): ResolveSyncConflictResult {
-  const { serverRow, mutation, action, targetVersions, serverNow } = params;
+  const {
+    serverRow,
+    mutation,
+    action,
+    parentPeriod = null,
+    targetVersions,
+    serverNow,
+  } = params;
 
   const prep = prepareIncomingLog({
     incoming: {
@@ -407,6 +438,7 @@ export function resolveSyncConflict(params: {
       client_updated_at: mutation.client_updated_at,
     },
     action,
+    parentPeriod,
     targetVersions,
     serverNow,
   });

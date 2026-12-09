@@ -314,6 +314,77 @@ export function useBootstrapSync({
             ? `/api/bootstrap?since=${encodeURIComponent(state.lastBootstrapAt!)}`
             : '/api/bootstrap';
 
+          const handleBootstrapUnauthorized = async (
+            res: Response,
+            routeName: string,
+            timingInfo?: {
+              netMs: number;
+              reqId?: string;
+              timing?: ReturnType<typeof parseServerTimingHeader>;
+            },
+          ): Promise<false> => {
+            const errInfo = await parseApiError(res);
+            if (
+              epoch !== sessionEpochRef.current ||
+              controller.signal.aborted
+            ) {
+              return false;
+            }
+            const authCode = errInfo.code || 'AUTH_REQUIRED';
+            recordDebugEvent({
+              level: 'warn',
+              kind: 'api',
+              name: routeName,
+              status: 401,
+              netMs: timingInfo?.netMs,
+              ...(timingInfo?.timing ?? {}),
+              reqId: timingInfo?.reqId,
+              detail: authCode,
+            });
+            setEpochMismatch(null);
+            const currentLocal = await engine.readHydrationState();
+            if (
+              epoch !== sessionEpochRef.current ||
+              controller.signal.aborted
+            ) {
+              return false;
+            }
+            if (currentLocal.outbox.length === 0) {
+              clearBrowserAppBadge();
+              await engine.wipeForAccountSwitch({
+                nextUser: null,
+                pendingLogout: false,
+                reason: 'logout',
+              });
+              if (
+                epoch !== sessionEpochRef.current ||
+                controller.signal.aborted
+              ) {
+                return false;
+              }
+              clearDebugEvents();
+              clearUiLocalStorageKeys();
+              resetClientSessionState();
+            } else {
+              await engine.markAuthRequired(authCode);
+              if (
+                epoch !== sessionEpochRef.current ||
+                controller.signal.aborted
+              ) {
+                return false;
+              }
+              await syncStateFromIdb();
+            }
+            if (
+              epoch !== sessionEpochRef.current ||
+              controller.signal.aborted
+            ) {
+              return false;
+            }
+            setAuthStatus('locked');
+            return false;
+          };
+
           const netStart = performance.now();
           const response = await fetchWithTimeout(
             url,
@@ -339,36 +410,11 @@ export function useBootstrapSync({
           }
 
           if (response.status === 401) {
-            const errInfo = await parseApiError(response);
-            const authCode = errInfo.code || 'AUTH_REQUIRED';
-            recordDebugEvent({
-              level: 'warn',
-              kind: 'api',
-              name: useDelta ? 'GET /api/bootstrap?since' : 'GET /api/bootstrap',
-              status: 401,
-              netMs,
-              ...timing,
-              reqId,
-              detail: authCode,
-            });
-            setEpochMismatch(null);
-            const currentLocal = await engine.readHydrationState();
-            if (currentLocal.outbox.length === 0) {
-              clearBrowserAppBadge();
-              await engine.wipeForAccountSwitch({
-                nextUser: null,
-                pendingLogout: false,
-                reason: 'logout',
-              });
-              clearDebugEvents();
-              clearUiLocalStorageKeys();
-              resetClientSessionState();
-            } else {
-              await engine.markAuthRequired(authCode);
-              await syncStateFromIdb();
-            }
-            setAuthStatus('locked');
-            return false;
+            return handleBootstrapUnauthorized(
+              response,
+              useDelta ? 'GET /api/bootstrap?since' : 'GET /api/bootstrap',
+              { netMs, reqId, timing },
+            );
           }
           if (response.status === 503) {
             const errInfo = await parseApiError(response);
@@ -454,11 +500,10 @@ export function useBootstrapSync({
                 return false;
               }
               if (fullRes.status === 401) {
-                await fullRes.body?.cancel().catch(() => {});
-                await engine.markAuthRequired('AUTH_REQUIRED');
-                setEpochMismatch(null);
-                setAuthStatus('locked');
-                return false;
+                return handleBootstrapUnauthorized(
+                  fullRes,
+                  'GET /api/bootstrap (upgrade)',
+                );
               }
               if (!fullRes.ok) {
                 await fullRes.body?.cancel().catch(() => {});
@@ -497,11 +542,10 @@ export function useBootstrapSync({
               return false;
             }
             if (fullRes.status === 401) {
-              await fullRes.body?.cancel().catch(() => {});
-              await engine.markAuthRequired('AUTH_REQUIRED');
-              setEpochMismatch(null);
-              setAuthStatus('locked');
-              return false;
+              return handleBootstrapUnauthorized(
+                fullRes,
+                'GET /api/bootstrap (upgrade)',
+              );
             }
             if (!fullRes.ok) {
               await fullRes.body?.cancel().catch(() => {});
@@ -539,11 +583,10 @@ export function useBootstrapSync({
               return false;
             }
             if (fullRes.status === 401) {
-              await fullRes.body?.cancel().catch(() => {});
-              await engine.markAuthRequired('AUTH_REQUIRED');
-              setEpochMismatch(null);
-              setAuthStatus('locked');
-              return false;
+              return handleBootstrapUnauthorized(
+                fullRes,
+                'GET /api/bootstrap (upgrade)',
+              );
             }
             if (!fullRes.ok) {
               await fullRes.body?.cancel().catch(() => {});

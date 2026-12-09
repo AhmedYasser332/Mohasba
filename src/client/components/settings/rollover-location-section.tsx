@@ -10,7 +10,7 @@ import {
   type PrayerOffsets,
   type RolloverMode,
 } from '@/domain';
-import { useMohasba } from '../../store/mohasba-provider';
+import { useMohasba, useMohasbaClock } from '../../store/mohasba-provider';
 import { CALC_METHODS, CITY_PRESETS } from '../../utils/presets';
 import { formatInstant12hAr } from './period-schedule-fields';
 import '../../../app/ux-periods.css';
@@ -94,8 +94,8 @@ function findMatchingPresetId(params: {
 }
 
 export function RolloverLocationSection() {
-  const { settings, isOnline, nowMs, todayIslamicDate, updateSettings } =
-    useMohasba();
+  const { settings, isOnline, todayIslamicDate, updateSettings } = useMohasba();
+  const { nowMs } = useMohasbaClock();
 
   const [draft, setDraft] = useState<RolloverFormDraft>({});
   const [draftOffsetText, setDraftOffsetText] = useState<

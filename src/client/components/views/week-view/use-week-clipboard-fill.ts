@@ -117,7 +117,7 @@ export function useWeekClipboardFill({
       ) => void;
     },
   ) => {
-    if (isCellPostArchived(action, logDate)) return;
+    if (!display.availability.isActive) return;
     const effective: CellDisplayInfo = options?.stateOverride
       ? { ...display, state: options.stateOverride }
       : display;
@@ -198,7 +198,7 @@ export function useWeekClipboardFill({
       const { action } = rowMeta;
       const display = resolveDisplay(action, logDate);
 
-      if (isCellPostArchived(action, logDate)) {
+      if (!display.availability.isActive) {
         continue;
       }
       if (snapshot.kind === 'QADAA_DONE' && !action.is_qadaa_eligible) {
@@ -633,7 +633,7 @@ export function useWeekClipboardFill({
       [];
 
     for (const action of groupActions) {
-      if (isCellPostArchived(action, logDate)) continue;
+      if (isCellPostArchived(action, logDate, group)) continue;
       const display = resolveDisplay(action, logDate);
       if (display.state === 'DISABLED' || display.state === 'QADAA_DONE') {
         continue;
@@ -711,7 +711,7 @@ export function useWeekClipboardFill({
       const rowMeta = visibleGridRows[coord.row];
       const logDate = weekDates[coord.col];
       if (!rowMeta || !logDate) continue;
-      if (isCellPostArchived(rowMeta.action, logDate)) continue;
+      if (isCellPostArchived(rowMeta.action, logDate, rowMeta.group)) continue;
       hasEditable = true;
       const display = resolveDisplay(rowMeta.action, logDate);
       if (display.state !== 'DONE') {

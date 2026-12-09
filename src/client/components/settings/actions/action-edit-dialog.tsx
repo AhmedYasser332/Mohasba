@@ -419,7 +419,13 @@ export function ActionEditDialog({
                 {createBusy && (
                   <span className="btn-spinner" aria-hidden="true" />
                 )}
-                <span>{createBusy ? 'جاري الإنشاء...' : 'حفظ العمل'}</span>
+                <span>
+                  {createBusy
+                    ? form.id
+                      ? 'جاري الحفظ...'
+                      : 'جاري الإنشاء...'
+                    : 'حفظ العمل'}
+                </span>
               </button>
             </div>
           </div>

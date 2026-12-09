@@ -466,6 +466,7 @@ export function ActionsSection({
         renameNavIndex={editor.renameNavIndex}
         totalNavCount={dndActions.length}
         isOnline={isOnline}
+        busy={editor.createBusy}
         unsavedCount={editor.unsavedCount}
         otherUnsavedCount={editor.otherUnsavedCount}
         onClose={editor.closeRenameDialog}

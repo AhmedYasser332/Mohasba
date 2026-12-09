@@ -860,7 +860,7 @@ export function NtfySection() {
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await updatePeriod(period.id, patch);
+      const res = await updatePeriod(period.id, patch, { optimistic: false });
       if (!res.ok) {
         setFeedback({
           text: res.errorMessage ?? `تعذر تحديث تنبيه فترة ${period.title}.`,

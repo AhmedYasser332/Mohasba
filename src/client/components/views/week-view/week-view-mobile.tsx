@@ -24,7 +24,6 @@ import { Tooltip } from '../../tooltip';
 import {
   InlineRenameInput,
   formatCellTooltipDescription,
-  isCellPostArchived,
   renderCellGlyph,
   type InlineRenameState,
   type InlineRenameSurface,
@@ -288,7 +287,7 @@ export function WeekViewMobile({
               </td>
               {weekDates.map((d) => {
                 const display = resolveDisplay(action, d);
-                const nonInteractive = isCellPostArchived(action, d);
+                const nonInteractive = !display.availability.isActive;
                 const hasNote = display.note.trim().length > 0;
                 const abbr =
                   AR_STRINGS.week.weekdaysShortAr[getIsoDayOfWeek(d)] ?? d;
@@ -586,7 +585,7 @@ export function WeekViewMobile({
                       <div className="m-whoop-days">
                         {weekDates.map((d) => {
                           const display = resolveDisplay(action, d);
-                          const nonInteractive = isCellPostArchived(action, d);
+                          const nonInteractive = !display.availability.isActive;
                           const hasNote = display.note.trim().length > 0;
                           const abbr =
                             AR_STRINGS.week.weekdaysShortAr[

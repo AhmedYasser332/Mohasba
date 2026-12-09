@@ -37,6 +37,7 @@ interface UseActionsEditorArgs {
   updateAction: (
     id: string,
     payload: Record<string, unknown>,
+    options?: { optimistic?: boolean },
   ) => Promise<CrudResponse>;
   batchUpdateActions: (
     updates: Array<{ id: string; patch: Record<string, unknown> }>,
@@ -261,10 +262,11 @@ export function useActionsEditor({
   };
 
   const closeEditDialog = useCallback(() => {
+    if (createBusy) return;
     stageEditDraft(form);
     setEditDialogOpen(false);
     setForm(null);
-  }, [form, stageEditDraft]);
+  }, [createBusy, form, stageEditDraft]);
 
   const openRenameDialog = (action: Action) => {
     setFeedback(null);
@@ -273,10 +275,11 @@ export function useActionsEditor({
   };
 
   const closeRenameDialog = useCallback(() => {
+    if (createBusy) return;
     stageRenameDraft(renameTarget, renameTitle);
     setRenameTarget(null);
     setRenameTitle('');
-  }, [renameTarget, renameTitle, stageRenameDraft]);
+  }, [createBusy, renameTarget, renameTitle, stageRenameDraft]);
 
   const editNavIndex = useMemo(() => {
     if (!editDialogOpen || !form?.id) return -1;
@@ -295,7 +298,7 @@ export function useActionsEditor({
 
   const navigateEditBy = useCallback(
     (delta: -1 | 1) => {
-      if (!form?.id) return;
+      if (createBusy || !form?.id) return;
       const idx = dndActions.findIndex((a) => a.id === form.id);
       if (idx < 0) return;
       const nextAction = dndActions[idx + delta];
@@ -312,6 +315,7 @@ export function useActionsEditor({
       );
     },
     [
+      createBusy,
       dndActions,
       effectiveToday,
       form,
@@ -323,7 +327,7 @@ export function useActionsEditor({
 
   const navigateRenameBy = useCallback(
     (delta: -1 | 1) => {
-      if (!renameTarget) return;
+      if (createBusy || !renameTarget) return;
       const idx = dndActions.findIndex((a) => a.id === renameTarget.id);
       if (idx < 0) return;
       const nextAction = dndActions[idx + delta];
@@ -335,6 +339,7 @@ export function useActionsEditor({
       );
     },
     [
+      createBusy,
       dndActions,
       pendingActionDrafts,
       renameTarget,
@@ -459,17 +464,22 @@ export function useActionsEditor({
 
       const savedTitle = form.title.trim();
       const savedId = form.id;
-      const res = await updateAction(savedId, patch);
-      if (res.ok) {
-        clearDraftForActionId(savedId);
-        setEditDialogOpen(false);
-        setForm(null);
-        setFeedback({ text: `تم تحديث العمل: ${savedTitle}`, isError: false });
-      } else {
-        setFeedback({
-          text: res.errorMessage ?? 'تعذر تحديث العمل.',
-          isError: true,
-        });
+      setCreateBusy(true);
+      try {
+        const res = await updateAction(savedId, patch, { optimistic: false });
+        if (res.ok) {
+          clearDraftForActionId(savedId);
+          setEditDialogOpen(false);
+          setForm(null);
+          setFeedback({ text: `تم تحديث العمل: ${savedTitle}`, isError: false });
+        } else {
+          setFeedback({
+            text: res.errorMessage ?? 'تعذر تحديث العمل.',
+            isError: true,
+          });
+        }
+      } finally {
+        setCreateBusy(false);
       }
       return;
     }
@@ -534,41 +544,50 @@ export function useActionsEditor({
 
   const handleSimpleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!renameTarget || !isOnline || !renameTitle.trim()) return;
+    if (!renameTarget || !isOnline || createBusy || !renameTitle.trim()) return;
     setFeedback(null);
     const trimmed = renameTitle.trim();
     const targetId = renameTarget.id;
-    const res = await updateAction(targetId, { title: trimmed });
-    if (res.ok) {
-      setPendingActionDrafts((prev) => {
-        const existingDraft = prev[targetId];
-        if (!existingDraft) return prev;
-        const saved = actionsById.get(targetId);
-        if (!saved) return prev;
-        const updatedSaved = { ...saved, title: trimmed };
-        const updatedDraft = { ...existingDraft, title: trimmed };
-        if (
-          isActionDraftDirty(
-            updatedDraft,
-            updatedSaved,
-            periodsById,
-            activeTimeBoundIdSet,
-          )
-        ) {
-          return { ...prev, [targetId]: updatedDraft };
-        }
-        const next = { ...prev };
-        delete next[targetId];
-        return next;
-      });
-      setRenameTarget(null);
-      setRenameTitle('');
-      setFeedback({ text: `تم تعديل الاسم إلى: ${trimmed}`, isError: false });
-    } else {
-      setFeedback({
-        text: res.errorMessage ?? 'تعذر تعديل الاسم.',
-        isError: true,
-      });
+    setCreateBusy(true);
+    try {
+      const res = await updateAction(
+        targetId,
+        { title: trimmed },
+        { optimistic: false },
+      );
+      if (res.ok) {
+        setPendingActionDrafts((prev) => {
+          const existingDraft = prev[targetId];
+          if (!existingDraft) return prev;
+          const saved = actionsById.get(targetId);
+          if (!saved) return prev;
+          const updatedSaved = { ...saved, title: trimmed };
+          const updatedDraft = { ...existingDraft, title: trimmed };
+          if (
+            isActionDraftDirty(
+              updatedDraft,
+              updatedSaved,
+              periodsById,
+              activeTimeBoundIdSet,
+            )
+          ) {
+            return { ...prev, [targetId]: updatedDraft };
+          }
+          const next = { ...prev };
+          delete next[targetId];
+          return next;
+        });
+        setRenameTarget(null);
+        setRenameTitle('');
+        setFeedback({ text: `تم تعديل الاسم إلى: ${trimmed}`, isError: false });
+      } else {
+        setFeedback({
+          text: res.errorMessage ?? 'تعذر تعديل الاسم.',
+          isError: true,
+        });
+      }
+    } finally {
+      setCreateBusy(false);
     }
   };
 

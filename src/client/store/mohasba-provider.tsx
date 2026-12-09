@@ -42,6 +42,7 @@ import type {
   ActiveUndoToast,
   AuthStatus,
   LastUndoMemoryEntry,
+  MohasbaClockContextValue,
   MohasbaContextValue,
   ProviderCoreRefs,
   RefreshBootstrapFn,
@@ -61,10 +62,12 @@ export type {
   CrudResponse,
   InitOnboardingPayload,
   MergeTemplatePayload,
+  MohasbaClockContextValue,
   MohasbaContextValue,
 } from './mohasba-store-types';
 
 const MohasbaContext = createContext<MohasbaContextValue | null>(null);
+const MohasbaClockContext = createContext<MohasbaClockContextValue | null>(null);
 const KeyboardShortcutsContext = createContext<
   KeyboardShortcutsMap | undefined
 >(undefined);
@@ -113,6 +116,17 @@ export function MohasbaProvider({
   const [activeUndoToast, setActiveUndoToast] =
     useState<ActiveUndoToast | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [boundaryClock, setBoundaryClock] = useState<{
+    key: string;
+    settings: AppSettings | null;
+    periods: Period[];
+    nowMs: number;
+  }>(() => ({
+    key: '',
+    settings: null,
+    periods: [],
+    nowMs: Date.now(),
+  }));
   const [schemaPendingCount, setSchemaPendingCount] = useState(0);
   const [schemaSyncNotice, setSchemaSyncNotice] = useState<{
     text: string;
@@ -481,6 +495,39 @@ export function MohasbaProvider({
   }, [activeWindowResolution]);
 
   const todayIslamicDate = activeWindowResolution?.islamicDate ?? null;
+  const primaryWindowIslamicDate =
+    activeWindowResolution?.primaryWindow?.islamicDate ?? null;
+
+  const windowBoundaryKey = useMemo(() => {
+    if (!activeWindowResolution) return '';
+    const activeIds = activeWindowResolution.activeWindows
+      .map((w) => w.periodId)
+      .join(',');
+    const expiredCount = activeWindowResolution.windows3Day.reduce(
+      (acc, w) => (w.endInstant <= nowMs ? acc + 1 : acc),
+      0,
+    );
+    return `${activeWindowResolution.islamicDate}|${activeWindowResolution.primaryWindow?.periodId ?? ''}|${activeIds}|${expiredCount}`;
+  }, [activeWindowResolution, nowMs]);
+
+  if (
+    boundaryClock.key !== windowBoundaryKey ||
+    boundaryClock.settings !== settings ||
+    boundaryClock.periods !== periods
+  ) {
+    setBoundaryClock({
+      key: windowBoundaryKey,
+      settings,
+      periods,
+      nowMs,
+    });
+  }
+  const windowBoundaryNowMs =
+    boundaryClock.key === windowBoundaryKey &&
+    boundaryClock.settings === settings &&
+    boundaryClock.periods === periods
+      ? boundaryClock.nowMs
+      : nowMs;
 
   const openQadaaQueue = useMemo(() => {
     if (!todayIslamicDate) return [];
@@ -572,6 +619,16 @@ export function MohasbaProvider({
     todayIslamicDate,
   ]);
 
+  const clockValue = useMemo<MohasbaClockContextValue>(
+    () => ({
+      nowMs,
+      activeWindowResolution,
+      todayIslamicDate,
+      catchUp48hItems,
+    }),
+    [activeWindowResolution, catchUp48hItems, nowMs, todayIslamicDate],
+  );
+
   const value = useMemo<MohasbaContextValue>(
     () => ({
       hydrated,
@@ -608,11 +665,10 @@ export function MohasbaProvider({
       lastSyncedAt,
       syncBadge,
       activeUndoToast,
-      nowMs,
-      activeWindowResolution,
       todayIslamicDate,
+      primaryWindowIslamicDate,
+      windowBoundaryNowMs,
       openQadaaQueue,
-      catchUp48hItems,
       adaptingActionIds,
       logCellTap: logMutations.logCellTap,
       logCellBatch: logMutations.logCellBatch,
@@ -675,7 +731,6 @@ export function MohasbaProvider({
       accountActions,
       actions,
       activeUndoToast,
-      activeWindowResolution,
       adaptingActionIds,
       appVersion,
       applySwUpdate,
@@ -685,7 +740,6 @@ export function MohasbaProvider({
       bellLoading,
       bellNotifications,
       bellUnreadCount,
-      catchUp48hItems,
       currentUser,
       dismissPendingRecoveryCodes,
       epochMismatch,
@@ -701,7 +755,6 @@ export function MohasbaProvider({
       logsByKey,
       markBellRead,
       markChangelogSeen,
-      nowMs,
       ntfyConfigured,
       ntfyHasToken,
       ntfySource,
@@ -710,6 +763,7 @@ export function MohasbaProvider({
       outbox,
       pendingRecoveryCodes,
       periods,
+      primaryWindowIslamicDate,
       refreshBell,
       refreshBootstrap,
       retryBoot,
@@ -723,13 +777,16 @@ export function MohasbaProvider({
       targetVersions,
       todayIslamicDate,
       webPushConfigured,
+      windowBoundaryNowMs,
     ],
   );
 
   return (
     <KeyboardShortcutsContext.Provider value={settings?.keyboard_shortcuts}>
       <MohasbaContext.Provider value={value}>
-        {children}
+        <MohasbaClockContext.Provider value={clockValue}>
+          {children}
+        </MohasbaClockContext.Provider>
       </MohasbaContext.Provider>
     </KeyboardShortcutsContext.Provider>
   );
@@ -747,6 +804,14 @@ export function useMohasba(): MohasbaContextValue {
   const ctx = useContext(MohasbaContext);
   if (!ctx) {
     throw new Error('useMohasba must be used inside a MohasbaProvider.');
+  }
+  return ctx;
+}
+
+export function useMohasbaClock(): MohasbaClockContextValue {
+  const ctx = useContext(MohasbaClockContext);
+  if (!ctx) {
+    throw new Error('useMohasbaClock must be used inside a MohasbaProvider.');
   }
   return ctx;
 }

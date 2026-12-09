@@ -137,6 +137,13 @@ export interface ProviderCoreRefs {
   refreshBootstrapRef: React.MutableRefObject<RefreshBootstrapFn>;
 }
 
+export interface MohasbaClockContextValue {
+  nowMs: number;
+  activeWindowResolution: ActiveWindowResolution | null;
+  todayIslamicDate: string | null;
+  catchUp48hItems: CatchUpItem[];
+}
+
 export interface MohasbaContextValue {
   hydrated: boolean;
   authStatus: AuthStatus;
@@ -179,11 +186,10 @@ export interface MohasbaContextValue {
   lastSyncedAt: string | null;
   syncBadge: SyncBadgeSummary;
   activeUndoToast: ActiveUndoToast | null;
-  nowMs: number;
-  activeWindowResolution: ActiveWindowResolution | null;
   todayIslamicDate: string | null;
+  primaryWindowIslamicDate: string | null;
+  windowBoundaryNowMs: number;
   openQadaaQueue: QadaaQueueItem[];
-  catchUp48hItems: CatchUpItem[];
   adaptingActionIds: ReadonlySet<string>;
   logCellTap: (
     input: CellMutationInput,

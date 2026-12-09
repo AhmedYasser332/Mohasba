@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef } from 'react';
 import {
   AR_STRINGS,
   isActionActiveOnDate,
+  isPeriodActiveOnDate,
   makeCellKey,
   type Action,
   type AvailabilityOverride,
@@ -379,8 +380,16 @@ export function snapshotCellFromDisplay(
   }
 }
 
-export function isCellPostArchived(action: Action, logDate: string): boolean {
-  return !isActionActiveOnDate(action, logDate);
+export function isCellPostArchived(
+  action: Action,
+  logDate: string,
+  parentPeriod?: Pick<Period, 'active_from' | 'archived_at'> | null,
+): boolean {
+  if (!isActionActiveOnDate(action, logDate)) return true;
+  if (parentPeriod != null && !isPeriodActiveOnDate(parentPeriod, logDate)) {
+    return true;
+  }
+  return false;
 }
 
 export function isVisibleInWeek(

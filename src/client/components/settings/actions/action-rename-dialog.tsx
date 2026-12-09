@@ -14,6 +14,7 @@ interface ActionRenameDialogProps {
   renameNavIndex: number;
   totalNavCount: number;
   isOnline: boolean;
+  busy: boolean;
   unsavedCount: number;
   otherUnsavedCount: number;
   onClose: () => void;
@@ -30,6 +31,7 @@ export function ActionRenameDialog({
   renameNavIndex,
   totalNavCount,
   isOnline,
+  busy,
   unsavedCount,
   otherUnsavedCount,
   onClose,
@@ -41,6 +43,7 @@ export function ActionRenameDialog({
   return (
     <AppDialog
       open={Boolean(renameTarget)}
+      canDismiss={!busy}
       onRequestClose={onClose}
       className="app-dialog"
       aria-labelledby="simple-rename-title"
@@ -64,7 +67,7 @@ export function ActionRenameDialog({
                       className="btn btn-icon dialog-nav-btn"
                       data-testid="dialog-nav-prev"
                       aria-label="العمل السابق"
-                      disabled={renameNavIndex <= 0}
+                      disabled={busy || renameNavIndex <= 0}
                       onClick={() => onNavigateBy(-1)}
                     >
                       <IconChevronRight size="sm" />
@@ -84,7 +87,7 @@ export function ActionRenameDialog({
                       className="btn btn-icon dialog-nav-btn"
                       data-testid="dialog-nav-next"
                       aria-label="العمل التالي"
-                      disabled={renameNavIndex >= totalNavCount - 1}
+                      disabled={busy || renameNavIndex >= totalNavCount - 1}
                       onClick={() => onNavigateBy(1)}
                     >
                       <IconChevronLeft size="sm" />
@@ -98,6 +101,7 @@ export function ActionRenameDialog({
                 type="button"
                 className="btn btn-icon"
                 aria-label="إغلاق"
+                disabled={busy}
                 onClick={onClose}
               >
                 <IconCross size="sm" />
@@ -116,6 +120,7 @@ export function ActionRenameDialog({
                 data-testid="action-rename-input"
                 required
                 maxLength={120}
+                disabled={!isOnline || busy}
                 value={renameTitle}
                 onChange={(e) => onRenameTitleChange(e.target.value)}
               />
@@ -151,16 +156,23 @@ export function ActionRenameDialog({
               </div>
             )}
             <div className="dialog-foot-actions-row">
-              <button type="button" className="btn" onClick={onClose}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={onClose}
+              >
                 إلغاء
               </button>
               <button
                 type="submit"
                 className="btn btn-live"
                 data-testid="action-rename-save"
-                disabled={!isOnline}
+                aria-busy={busy}
+                disabled={!isOnline || busy}
               >
-                حفظ الاسم
+                {busy && <span className="btn-spinner" aria-hidden="true" />}
+                <span>{busy ? 'جاري الحفظ...' : 'حفظ الاسم'}</span>
               </button>
             </div>
           </div>

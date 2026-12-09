@@ -69,7 +69,13 @@ export function resolveCellDisplay(params: {
   } = params;
 
   const log = logsByKey.get(makeCellKey(action.id, logDate));
-  const availability = resolveCellAvailability(action, log, logDate);
+  const parentPeriod = periodsById.get(action.period_id) ?? null;
+  const availability = resolveCellAvailability(
+    action,
+    log,
+    logDate,
+    parentPeriod,
+  );
   // Short-circuit window expiry calculation whenever cell is already logged or inactive/disabled (PERF-05)
   const needsExpiryCheck =
     availability.isActive && availability.isEnabled && !log?.status;
@@ -84,7 +90,13 @@ export function resolveCellDisplay(params: {
         windowCache,
       )
     : false;
-  const state = getEffectiveCellState(action, log, logDate, expired);
+  const state = getEffectiveCellState(
+    action,
+    log,
+    logDate,
+    expired,
+    parentPeriod,
+  );
 
   let targetVersion: TargetVersion | null = null;
   if (log?.target_version_id) {

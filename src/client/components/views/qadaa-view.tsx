@@ -9,7 +9,7 @@ import {
   type CatchUpItem,
 } from '@/domain';
 import { getNonRecoverableMisses } from '@/domain/qadaa';
-import { useMohasba } from '../../store/mohasba-provider';
+import { useMohasba, useMohasbaClock } from '../../store/mohasba-provider';
 import {
   DEFAULT_UNDO_HOLD_MS,
   type CellMutationInput,
@@ -68,13 +68,13 @@ export function QadaaView({
     logs,
     todayIslamicDate,
     openQadaaQueue,
-    catchUp48hItems,
     logCellTap,
     logCellBatch,
     logBulkDeferToQadaa,
     undoMutation,
     undoBatch,
   } = useMohasba();
+  const { catchUp48hItems } = useMohasbaClock();
 
   const QADAA_PAGE_SIZE = 50;
   const [visibleQadaaCount, setVisibleQadaaCount] = useState(QADAA_PAGE_SIZE);

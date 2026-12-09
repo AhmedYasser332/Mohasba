@@ -354,7 +354,7 @@ export function useWeekSelection({
     let editableCount = 0;
     let nonDoneCount = 0;
     for (const action of groupActions) {
-      if (isCellPostArchived(action, logDate)) continue;
+      if (isCellPostArchived(action, logDate, group)) continue;
       const display = resolveDisplay(action, logDate);
       if (display.state === 'DISABLED' || display.state === 'QADAA_DONE') {
         continue;

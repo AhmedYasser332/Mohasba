@@ -11,6 +11,7 @@ import {
   type Action,
   type AvailabilityOverride,
   type CellStatus,
+  type Period,
   type TargetVersion,
 } from '@/domain';
 import type { LocalDailyLog } from '../db/idb';
@@ -43,6 +44,7 @@ const PERCENT_STEPS = [10, 20, 30, 40, 50, 60, 70, 80, 90] as const;
 
 interface CellEditorContentProps {
   target: CellEditorTarget;
+  parentPeriod: Period | null;
   existingLog: LocalDailyLog | undefined;
   historicalTarget: TargetVersion | null;
   initialFocusRef: React.MutableRefObject<HTMLElement | null>;
@@ -53,6 +55,7 @@ interface CellEditorContentProps {
 
 function CellEditorContent({
   target,
+  parentPeriod,
   existingLog,
   historicalTarget,
   initialFocusRef,
@@ -72,11 +75,12 @@ function CellEditorContent({
       target.action,
       existingLog,
       target.logDate,
+      parentPeriod,
     );
     if (!availability.isEnabled) return 'DISABLED';
     if (existingLog?.status) return existingLog.status;
     return 'EMPTY';
-  }, [existingLog, target]);
+  }, [existingLog, parentPeriod, target]);
 
   const [initialState] = useState(() => ({
     choice: initialChoice,
@@ -223,7 +227,14 @@ function CellEditorContent({
     confirmedDisable?: boolean;
   }) => {
     if (saving) return;
-    if (!resolveCellAvailability(target.action, existingLog, target.logDate).isActive) {
+    if (
+      !resolveCellAvailability(
+        target.action,
+        existingLog,
+        target.logDate,
+        parentPeriod,
+      ).isActive
+    ) {
       onClose();
       return;
     }
@@ -882,15 +893,38 @@ export function CellEditorDialog({
   onClose,
   onSaved,
 }: CellEditorDialogProps) {
-  const { logsByKey, targetVersions } = useMohasba();
+  const { actions, logsByKey, periods, targetVersions } = useMohasba();
   const requestCloseRef = useRef<() => void>(onClose);
   const initialFocusRef = useRef<HTMLElement | null>(null);
 
-  const activeTarget = useMemo(() => {
+  const activeResolution = useMemo<{
+    target: CellEditorTarget;
+    parentPeriod: Period | null;
+  } | null>(() => {
     if (!target) return null;
-    const avail = resolveCellAvailability(target.action, undefined, target.logDate);
-    return avail.isActive ? target : null;
-  }, [target]);
+    const liveAction =
+      actions.find((a) => a.id === target.action.id) ?? null;
+    if (!liveAction) return null;
+    const parentPeriod =
+      periods.find((p) => p.id === liveAction.period_id) ?? null;
+    const avail = resolveCellAvailability(
+      liveAction,
+      undefined,
+      target.logDate,
+      parentPeriod,
+    );
+    return avail.isActive
+      ? { target: { action: liveAction, logDate: target.logDate }, parentPeriod }
+      : null;
+  }, [actions, periods, target]);
+  const activeTarget = activeResolution?.target ?? null;
+  const activeParentPeriod = activeResolution?.parentPeriod ?? null;
+
+  useEffect(() => {
+    if (target && !activeTarget) {
+      onClose();
+    }
+  }, [activeTarget, onClose, target]);
 
   const existingLog: LocalDailyLog | undefined = useMemo(() => {
     if (!activeTarget) return undefined;
@@ -933,6 +967,7 @@ export function CellEditorDialog({
         <CellEditorContent
           key={`${activeTarget.action.id}::${activeTarget.logDate}`}
           target={activeTarget}
+          parentPeriod={activeParentPeriod}
           existingLog={existingLog}
           historicalTarget={historicalTarget}
           initialFocusRef={initialFocusRef}

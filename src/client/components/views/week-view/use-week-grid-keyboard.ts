@@ -15,7 +15,6 @@ import type {
   RowHeaderDragRefState,
 } from './use-week-grid-pointer';
 import {
-  isCellPostArchived,
   isEditableTarget,
   type ClipboardCellSnapshot,
   type ContextMenuState,
@@ -706,7 +705,7 @@ export function useWeekGridKeyboard(params: UseWeekGridKeyboardParams) {
       (event.shiftKey && event.key === 'F10')
     ) {
       event.preventDefault();
-      if (!isCellPostArchived(action, logDate)) {
+      if (display.availability.isActive) {
         onOpenCellEditor({ action, logDate });
       }
       return;
@@ -733,7 +732,7 @@ export function useWeekGridKeyboard(params: UseWeekGridKeyboardParams) {
         if (targetBtn && !targetBtn.disabled) {
           focusGridCell(targetRow, col);
         }
-      } else if (!isCellPostArchived(action, logDate)) {
+      } else if (display.availability.isActive) {
         onOpenCellEditor({ action, logDate });
       }
       return;

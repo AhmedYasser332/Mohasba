@@ -390,41 +390,46 @@ function QuickActionEditContent({
     e.preventDefault();
     if (!isOnline || busy || !form.title.trim() || !form.period_id) return;
 
+    setBusy(true);
     setError(null);
-    const boundIds =
-      selectedPeriod?.side === 'DAILY_GROUP'
-        ? form.bound_time_period_ids.filter((id) =>
-            timeBoundPeriods.some((tp) => tp.id === id),
-          )
-        : [];
+    try {
+      const boundIds =
+        selectedPeriod?.side === 'DAILY_GROUP'
+          ? form.bound_time_period_ids.filter((id) =>
+              timeBoundPeriods.some((tp) => tp.id === id),
+            )
+          : [];
 
-    const patch: Record<string, unknown> = {
-      title: form.title.trim(),
-      period_id: form.period_id,
-      bound_time_period_ids: boundIds,
-      bound_time_period_id: boundIds[0] ?? null,
-      include_in_normal_day_preset: form.include_in_normal_day_preset,
-      is_mosque_action: form.is_mosque_action,
-      is_qadaa_eligible: form.is_qadaa_eligible,
-      supports_percentage: form.supports_percentage,
-      analytics_role: form.analytics_role,
-    };
+      const patch: Record<string, unknown> = {
+        title: form.title.trim(),
+        period_id: form.period_id,
+        bound_time_period_ids: boundIds,
+        bound_time_period_id: boundIds[0] ?? null,
+        include_in_normal_day_preset: form.include_in_normal_day_preset,
+        is_mosque_action: form.is_mosque_action,
+        is_qadaa_eligible: form.is_qadaa_eligible,
+        supports_percentage: form.supports_percentage,
+        analytics_role: form.analytics_role,
+      };
 
-    if (disabledDaysChanged) {
-      patch.default_disabled_days = normalizedFormDisabledDays;
-      if (form.apply_disabled_days_from_start) {
-        patch.apply_disabled_days_from_start = true;
-      } else {
-        patch.disabled_days_effective_from = form.disabled_days_effective_from;
+      if (disabledDaysChanged) {
+        patch.default_disabled_days = normalizedFormDisabledDays;
+        if (form.apply_disabled_days_from_start) {
+          patch.apply_disabled_days_from_start = true;
+        } else {
+          patch.disabled_days_effective_from = form.disabled_days_effective_from;
+        }
       }
-    }
 
-    const res = await updateAction(action.id, patch);
+      const res = await updateAction(action.id, patch, { optimistic: false });
 
-    if (res.ok) {
-      onClose();
-    } else {
-      setError(res.errorMessage ?? 'تعذر تحديث العمل.');
+      if (res.ok) {
+        onClose();
+      } else {
+        setError(res.errorMessage ?? 'تعذر تحديث العمل.');
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -951,27 +956,31 @@ function QuickPeriodEditContent({
     setError(null);
     try {
       const isTimeBound = form.side === 'TIME_BOUND';
-      const res = await updatePeriod(period.id, {
-        title: form.title.trim(),
-        start_anchor: isTimeBound ? form.start_anchor : null,
-        start_offset_min: isTimeBound ? Number(form.start_offset_min) || 0 : 0,
-        start_fixed_hhmm:
-          isTimeBound && form.start_anchor === 'FIXED_TIME'
-            ? form.start_fixed_hhmm
-            : null,
-        end_anchor: isTimeBound ? form.end_anchor : null,
-        end_offset_min: isTimeBound ? Number(form.end_offset_min) || 0 : 0,
-        end_fixed_hhmm:
-          isTimeBound && form.end_anchor === 'FIXED_TIME'
-            ? form.end_fixed_hhmm
-            : null,
-        ntfy_enabled: isTimeBound ? form.ntfy_enabled : false,
-        ntfy_mode: isTimeBound ? form.ntfy_mode : null,
-        ntfy_offset_min: Math.min(
-          180,
-          Math.max(1, Number(form.ntfy_offset_min) || 25),
-        ),
-      });
+      const res = await updatePeriod(
+        period.id,
+        {
+          title: form.title.trim(),
+          start_anchor: isTimeBound ? form.start_anchor : null,
+          start_offset_min: isTimeBound ? Number(form.start_offset_min) || 0 : 0,
+          start_fixed_hhmm:
+            isTimeBound && form.start_anchor === 'FIXED_TIME'
+              ? form.start_fixed_hhmm
+              : null,
+          end_anchor: isTimeBound ? form.end_anchor : null,
+          end_offset_min: isTimeBound ? Number(form.end_offset_min) || 0 : 0,
+          end_fixed_hhmm:
+            isTimeBound && form.end_anchor === 'FIXED_TIME'
+              ? form.end_fixed_hhmm
+              : null,
+          ntfy_enabled: isTimeBound ? form.ntfy_enabled : false,
+          ntfy_mode: isTimeBound ? form.ntfy_mode : null,
+          ntfy_offset_min: Math.min(
+            180,
+            Math.max(1, Number(form.ntfy_offset_min) || 25),
+          ),
+        },
+        { optimistic: false },
+      );
 
       if (res.ok) {
         onClose();
@@ -989,11 +998,15 @@ function QuickPeriodEditContent({
     setError(null);
     try {
       const isArchived = period.archived_at !== null;
-      const res = await updatePeriod(period.id, {
-        archived_at: isArchived
-          ? null
-          : computeHistorySafeArchiveDate(period.active_from, effectiveToday),
-      });
+      const res = await updatePeriod(
+        period.id,
+        {
+          archived_at: isArchived
+            ? null
+            : computeHistorySafeArchiveDate(period.active_from, effectiveToday),
+        },
+        { optimistic: false },
+      );
       if (res.ok) {
         onClose();
       } else {
@@ -1169,7 +1182,7 @@ function QuickPeriodEditContent({
                 description={
                   isArchived
                     ? 'إعادة إظهار الفترة وأعمالها في الأيام القادمة.'
-                    : 'إخفاء الفترة من الأيام القادمة مع الحفاظ على سجلها السابق.'
+                    : 'إخفاء الفترة وإيقاف تسجيل جميع أعمالها من بعد تاريخ الأرشفة مع الحفاظ على سجلها السابق.'
                 }
               >
                 <button

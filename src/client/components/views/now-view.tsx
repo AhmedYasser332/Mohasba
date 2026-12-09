@@ -12,7 +12,7 @@ import {
   type ResolvedPeriodWindow,
   type WindowLookupCache,
 } from '@/domain';
-import { useMohasba } from '../../store/mohasba-provider';
+import { useMohasba, useMohasbaClock } from '../../store/mohasba-provider';
 import { ARABIC_NOUN_FORMS, formatArabicCount } from '../../utils/arabic-plural';
 import { usePersistedBoolean } from '../../utils/disclosure-storage';
 import { resolveCellDisplay } from '../cell-display';
@@ -49,11 +49,8 @@ export function NowView({
     actions,
     targetVersions,
     logsByKey,
-    nowMs,
     isOnline,
-    activeWindowResolution,
     todayIslamicDate,
-    catchUp48hItems,
     adaptingActionIds,
     logCellTap,
     logBulkMosqueDone,
@@ -61,6 +58,7 @@ export function NowView({
     updateAction,
     updatePeriod,
   } = useMohasba();
+  const { nowMs, activeWindowResolution, catchUp48hItems } = useMohasbaClock();
 
   const [fullDayMode, setFullDayMode] = usePersistedBoolean(
     'mohasba.ui.now-full-day-mode',

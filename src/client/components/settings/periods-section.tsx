@@ -205,19 +205,28 @@ export function PeriodsSection() {
     };
 
     if (form.id) {
-      setDialogOpen(false);
-      setFeedback({
-        text: 'تم تحديث الفترة بنجاح.',
-        isError: false,
-      });
-      void updatePeriod(form.id, payloadBase).then((res) => {
-        if (!res.ok) {
+      if (busy) return;
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const res = await updatePeriod(form.id, payloadBase, {
+          optimistic: false,
+        });
+        if (res.ok) {
+          setDialogOpen(false);
+          setFeedback({
+            text: 'تم تحديث الفترة بنجاح.',
+            isError: false,
+          });
+        } else {
           setFeedback({
             text: res.errorMessage ?? 'تعذر حفظ الفترة.',
             isError: true,
           });
         }
-      });
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 
@@ -254,30 +263,40 @@ export function PeriodsSection() {
     }
   };
 
-  const handleToggleArchive = (period: Period) => {
-    if (!isOnline) return;
-    const isArchived = period.archived_at !== null;
-    const fallbackDate = new Date().toISOString().slice(0, 10);
-    setFeedback({
-      text: isArchived
-        ? `تمت استعادة الفترة: ${period.title}`
-        : `تمت أرشفة الفترة: ${period.title}`,
-      isError: false,
-    });
-    const archiveDate = computeHistorySafeArchiveDate(
-      period.active_from,
-      todayIslamicDate ?? fallbackDate,
-    );
-    void updatePeriod(period.id, {
-      archived_at: isArchived ? null : archiveDate,
-    }).then((res) => {
-      if (!res.ok) {
+  const handleToggleArchive = async (period: Period) => {
+    if (!isOnline || busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const isArchived = period.archived_at !== null;
+      const fallbackDate = new Date().toISOString().slice(0, 10);
+      const archiveDate = computeHistorySafeArchiveDate(
+        period.active_from,
+        todayIslamicDate ?? fallbackDate,
+      );
+      const res = await updatePeriod(
+        period.id,
+        {
+          archived_at: isArchived ? null : archiveDate,
+        },
+        { optimistic: false },
+      );
+      if (res.ok) {
+        setFeedback({
+          text: isArchived
+            ? `تمت استعادة الفترة: ${period.title}`
+            : `تمت أرشفة الفترة: ${period.title} (تتوقف أعمالها من بعد تاريخ الأرشفة مع حفظ السجل السابق).`,
+          isError: false,
+        });
+      } else {
         setFeedback({
           text: res.errorMessage ?? 'تعذر تغيير حالة الأرشفة.',
           isError: true,
         });
       }
-    });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRequestDelete = async (period: Period) => {
@@ -348,7 +367,7 @@ export function PeriodsSection() {
     const period = periods.find((p) => p.id === deleteConfirm.id);
     setDeleteConfirm(null);
     if (period && period.archived_at === null) {
-      handleToggleArchive(period);
+      void handleToggleArchive(period);
     }
   };
 
@@ -533,7 +552,7 @@ export function PeriodsSection() {
                           description={
                             isArchived
                               ? 'إعادة تفعيل الفترة في شاشات اليوم والأسبوع مع حفظ سجلها.'
-                              : 'إخفاء الفترة من الأيام القادمة مع الحفاظ على جميع سجلاتها السابقة.'
+                              : 'إخفاء الفترة وإيقاف تسجيل جميع أعمالها من بعد تاريخ الأرشفة مع الحفاظ على جميع سجلاتها السابقة.'
                           }
                         >
                           <button
@@ -541,9 +560,9 @@ export function PeriodsSection() {
                             className="btn btn-icon schema-row-icon-btn"
                             data-testid={`period-archive-${period.id}`}
                             aria-label={isArchived ? 'استعادة' : 'أرشفة'}
-                            disabled={!isOnline}
+                            disabled={!isOnline || busy}
                             onClick={() => {
-                              handleToggleArchive(period);
+                              void handleToggleArchive(period);
                             }}
                           >
                             {isArchived ? (
@@ -590,7 +609,10 @@ export function PeriodsSection() {
       {/* Period Create / Edit Dialog */}
       <AppDialog
         open={dialogOpen}
-        onRequestClose={() => setDialogOpen(false)}
+        canDismiss={!busy}
+        onRequestClose={() => {
+          if (!busy) setDialogOpen(false);
+        }}
         className="app-dialog dialog-wide"
         aria-labelledby="period-dialog-title"
       >
@@ -609,7 +631,10 @@ export function PeriodsSection() {
                   type="button"
                   className="btn btn-icon"
                   aria-label="إغلاق"
-                  onClick={() => setDialogOpen(false)}
+                  disabled={busy}
+                  onClick={() => {
+                    if (!busy) setDialogOpen(false);
+                  }}
                 >
                   <IconCross size="sm" />
                 </button>
@@ -625,6 +650,7 @@ export function PeriodsSection() {
                     className="field-input"
                     required
                     maxLength={80}
+                    disabled={!isOnline || busy}
                     value={form.title}
                     onChange={(e) =>
                       setForm((prev) => ({ ...prev, title: e.target.value }))
@@ -675,7 +701,7 @@ export function PeriodsSection() {
                       ...next,
                     }))
                   }
-                  disabled={!isOnline || (!form.id && busy)}
+                  disabled={!isOnline || busy}
                   settings={settings}
                   todayIslamicDate={todayIslamicDate}
                 />
@@ -687,8 +713,10 @@ export function PeriodsSection() {
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => setDialogOpen(false)}
-                  disabled={!form.id && busy}
+                  onClick={() => {
+                    if (!busy) setDialogOpen(false);
+                  }}
+                  disabled={busy}
                 >
                   إلغاء
                 </button>
@@ -696,13 +724,13 @@ export function PeriodsSection() {
               <button
                 type="submit"
                 className="btn btn-live"
-                aria-busy={!form.id && busy}
-                disabled={!isOnline || (!form.id && busy)}
+                aria-busy={busy}
+                disabled={!isOnline || busy}
               >
-                {!form.id && busy && (
+                {busy && (
                   <span className="btn-spinner" aria-hidden="true" />
                 )}
-                <span>{!form.id && busy ? 'جاري الحفظ...' : 'حفظ الفترة'}</span>
+                <span>{busy ? 'جاري الحفظ...' : 'حفظ الفترة'}</span>
               </button>
             </div>
           </form>

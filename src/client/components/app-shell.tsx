@@ -90,7 +90,7 @@ export function MohasbaAppShell() {
     storageErrorMessage,
     retryBoot,
     currentUser,
-    activeWindowResolution,
+    primaryWindowIslamicDate,
     epochMismatch,
     bellAnnouncements,
     markBellRead,
@@ -504,9 +504,8 @@ export function MohasbaAppShell() {
     showWorkspaceViews && nav.effectiveUrlState.view === 'week' && oneGlanceMode;
 
   const overnightLiveDate =
-    settings?.rollover_mode === 'MIDNIGHT' &&
-    activeWindowResolution?.primaryWindow?.islamicDate
-      ? activeWindowResolution.primaryWindow.islamicDate
+    settings?.rollover_mode === 'MIDNIGHT' && primaryWindowIslamicDate
+      ? primaryWindowIslamicDate
       : (todayIslamicDate ?? '');
   const defaultLiveDate = !nav.effectiveUrlState.period
     ? overnightLiveDate

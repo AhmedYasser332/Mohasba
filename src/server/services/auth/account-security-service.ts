@@ -279,12 +279,13 @@ export async function regenerateUserRecoveryCodes(params: {
   const pwBucket = getPasswordCheckBucketKey(user.id);
   const rateState = await checkRateLimitBucket(supabase, pwBucket);
   if (rateState.locked) {
+    const retryAfterSec = Math.max(1, rateState.retryAfterSec);
     return {
       ok: false,
       status: 429,
       code: 'RATE_LIMITED',
       message: 'Too many authentication attempts. Try again shortly.',
-      headers: { 'Retry-After': String(rateState.retryAfterSec) },
+      headers: { 'Retry-After': String(retryAfterSec) },
     };
   }
 
@@ -340,12 +341,13 @@ export async function regenerateUserRecoveryCodes(params: {
         RATE_LIMIT_POLICIES.pwChangeUser,
       );
       if (fail.nowLocked) {
+        const retryAfterSec = Math.max(1, fail.retryAfterSec);
         return {
           ok: false,
           status: 429,
           code: 'RATE_LIMITED',
           message: 'Too many authentication attempts. Try again shortly.',
-          headers: { 'Retry-After': String(fail.retryAfterSec) },
+          headers: { 'Retry-After': String(retryAfterSec) },
         };
       }
       return {
@@ -418,12 +420,13 @@ export async function deleteOwnUserAccount(params: {
   const pwBucket = getPasswordCheckBucketKey(user.id);
   const rateState = await checkRateLimitBucket(supabase, pwBucket);
   if (rateState.locked) {
+    const retryAfterSec = Math.max(1, rateState.retryAfterSec);
     return {
       ok: false,
       status: 429,
       code: 'RATE_LIMITED',
       message: 'Too many authentication attempts. Try again shortly.',
-      headers: { 'Retry-After': String(rateState.retryAfterSec) },
+      headers: { 'Retry-After': String(retryAfterSec) },
     };
   }
 
@@ -479,12 +482,13 @@ export async function deleteOwnUserAccount(params: {
         RATE_LIMIT_POLICIES.pwChangeUser,
       );
       if (fail.nowLocked) {
+        const retryAfterSec = Math.max(1, fail.retryAfterSec);
         return {
           ok: false,
           status: 429,
           code: 'RATE_LIMITED',
           message: 'Too many authentication attempts. Try again shortly.',
-          headers: { 'Retry-After': String(fail.retryAfterSec) },
+          headers: { 'Retry-After': String(retryAfterSec) },
         };
       }
       return {

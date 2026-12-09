@@ -119,7 +119,7 @@ export const RATE_LIMIT_POLICIES = {
     windowMs: 15 * 60_000,
   },
   importUser: {
-    maxAttempts: 15,
+    maxAttempts: 30,
     lockMs: 15 * 60_000,
     windowMs: 15 * 60_000,
   },

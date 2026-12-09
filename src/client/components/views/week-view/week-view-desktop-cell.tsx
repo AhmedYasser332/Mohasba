@@ -11,7 +11,6 @@ import {
 import { Tooltip } from '../../tooltip';
 import {
   formatCellTooltipDescription,
-  isCellPostArchived,
   isCoordInRect,
   renderCellGlyph,
   type FillDragState,
@@ -142,7 +141,7 @@ export function DesktopMatrixCell({
   onFillHandlePointerDown,
 }: DesktopMatrixCellProps) {
   const display = resolveDisplay(action, logDate);
-  const nonInteractive = isCellPostArchived(action, logDate);
+  const nonInteractive = !display.availability.isActive;
   const hasNote = display.note.trim().length > 0;
   const coordKey = `${rowIndex}:${colIndex}`;
   const desktopCellKey = `dt:${action.id}:${logDate}`;

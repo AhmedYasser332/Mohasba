@@ -355,8 +355,12 @@ export function resolveCellAvailability(
   >,
   log: Pick<DailyLog, 'availability_override'> | null | undefined,
   logDate: string,
+  parentPeriod?: Pick<Period, 'active_from' | 'archived_at'> | null,
 ): CellAvailability {
-  if (!isActionActiveOnDate(action, logDate)) {
+  if (
+    !isActionActiveOnDate(action, logDate) ||
+    (parentPeriod != null && !isPeriodActiveOnDate(parentPeriod, logDate))
+  ) {
     return { isActive: false, isEnabled: false, reason: 'inactive' };
   }
 
@@ -383,8 +387,14 @@ export function getEffectiveCellState(
   log: Pick<DailyLog, 'availability_override' | 'status'> | null | undefined,
   logDate: string,
   isExpired: boolean,
+  parentPeriod?: Pick<Period, 'active_from' | 'archived_at'> | null,
 ): EffectiveCellState {
-  const availability = resolveCellAvailability(action, log, logDate);
+  const availability = resolveCellAvailability(
+    action,
+    log,
+    logDate,
+    parentPeriod,
+  );
   if (!availability.isActive) return 'INACTIVE';
   if (!availability.isEnabled) return 'DISABLED';
   if (log?.status) return log.status;

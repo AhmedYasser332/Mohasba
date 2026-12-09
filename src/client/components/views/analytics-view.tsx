@@ -44,7 +44,7 @@ export function AnalyticsView({ onNavigate }: AnalyticsViewProps = {}) {
     targetVersions,
     logs,
     todayIslamicDate,
-    nowMs,
+    windowBoundaryNowMs,
     settings,
   } = useMohasba();
   const [windowDays, setWindowDays] = useState<7 | 30>(7);
@@ -63,17 +63,17 @@ export function AnalyticsView({ onNavigate }: AnalyticsViewProps = {}) {
       logs,
       todayIso: todayIslamicDate,
       windowDays,
-      now: nowMs,
+      now: windowBoundaryNowMs,
       settings,
     });
   }, [
     actions,
     logs,
-    nowMs,
     periods,
     settings,
     targetVersions,
     todayIslamicDate,
+    windowBoundaryNowMs,
     windowDays,
   ]);
 

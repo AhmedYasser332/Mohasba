@@ -11,7 +11,7 @@ import React, {
 import type { Action, Period, WindowLookupCache } from '@/domain';
 import { useKeyedLongPress } from '../../hooks/use-long-press';
 import { PointerDragGhost } from '../../hooks/use-pointer-dnd';
-import { useMohasba } from '../../store/mohasba-provider';
+import { useMohasba, useMohasbaClock } from '../../store/mohasba-provider';
 import { usePersistedBooleanRecord } from '../../utils/disclosure-storage';
 import {
   computeCellScore,
@@ -81,8 +81,6 @@ export function WeekView({
     targetVersions,
     logsByKey,
     outbox,
-    nowMs,
-    activeWindowResolution,
     todayIslamicDate,
     isOnline,
     getLastUndoCreatedAt,
@@ -99,6 +97,7 @@ export function WeekView({
     updateAction,
     updatePeriod,
   } = useMohasba();
+  const { nowMs, activeWindowResolution } = useMohasbaClock();
 
   const [weekAnchorDate, setWeekAnchorDate] = useState<string | null>(null);
   const [selectedBulkDate, setSelectedBulkDate] = useState<string | null>(null);

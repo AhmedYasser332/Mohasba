@@ -8,6 +8,7 @@ import {
   makeCellKey,
   type Action,
   type DailyLog,
+  type Period,
   type SyncCommitItem,
   type SyncMutation,
   type SyncResultItem,
@@ -217,6 +218,7 @@ function prepareCommitBatch(params: {
   slotIndices: readonly number[];
   mutations: readonly SyncMutation[];
   actionsById: ReadonlyMap<string, Action>;
+  periodsById: ReadonlyMap<string, Pick<Period, 'active_from' | 'archived_at'>>;
   targetsByAction: ReadonlyMap<string, TargetVersion[]>;
   currentRows: Map<string, DailyLog>;
   seenMutationIds: Set<string>;
@@ -230,6 +232,7 @@ function prepareCommitBatch(params: {
     slotIndices,
     mutations,
     actionsById,
+    periodsById,
     targetsByAction,
     currentRows,
     seenMutationIds,
@@ -283,12 +286,14 @@ function prepareCommitBatch(params: {
     }
 
     const actionTargets = targetsByAction.get(m.action_id) ?? [];
+    const parentPeriod = periodsById.get(action.period_id) ?? null;
     const serverRow = currentRows.get(k) ?? null;
 
     const resolution = resolveSyncConflict({
       serverRow,
       mutation: m,
       action,
+      parentPeriod,
       targetVersions: actionTargets,
       serverNow,
     });
@@ -455,6 +460,35 @@ export async function processSyncBatch(params: {
     actionsById.set(action.id, action);
   }
 
+  const periodsById = new Map<
+    string,
+    Pick<Period, 'active_from' | 'archived_at'>
+  >();
+  const uniquePeriodIds = Array.from(
+    new Set(Array.from(actionsById.values()).map((a) => a.period_id)),
+  );
+  if (uniquePeriodIds.length > 0) {
+    const { data: periodRows, error: periodsErr } = await supabase
+      .from('periods')
+      .select('id, active_from, archived_at')
+      .eq('user_id', userId)
+      .in('id', uniquePeriodIds);
+    if (periodsErr) {
+      throw new Error(`Sync failed reading periods: ${periodsErr.message}`);
+    }
+    for (const row of (periodRows ?? []) as Array<Record<string, unknown>>) {
+      if (typeof row.id === 'string' && typeof row.active_from === 'string') {
+        periodsById.set(row.id, {
+          active_from: row.active_from,
+          archived_at:
+            row.archived_at === null || row.archived_at === undefined
+              ? null
+              : String(row.archived_at),
+        });
+      }
+    }
+  }
+
   const targetsByAction = new Map<string, TargetVersion[]>();
   for (const row of targetsRes.data ?? []) {
     const tv = normalizeTargetVersionRow(row as Record<string, unknown>);
@@ -486,6 +520,7 @@ export async function processSyncBatch(params: {
     slotIndices: mutations.map((_, i) => i),
     mutations,
     actionsById,
+    periodsById,
     targetsByAction,
     currentRows,
     seenMutationIds,
@@ -559,6 +594,7 @@ export async function processSyncBatch(params: {
         slotIndices: raceIndices,
         mutations,
         actionsById,
+        periodsById,
         targetsByAction,
         currentRows: freshRows,
         seenMutationIds: new Set<string>(),

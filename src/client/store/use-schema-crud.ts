@@ -415,7 +415,9 @@ export function useSchemaCrud({
       patch: Record<string, unknown>,
       options?: { skipRefresh?: boolean; optimistic?: boolean },
     ) => {
-      const shouldOptimistic = options?.optimistic ?? true;
+      const isSchemaCritical =
+        'archived_at' in patch || 'active_from' in patch;
+      const shouldOptimistic = options?.optimistic ?? !isSchemaCritical;
       if (!shouldOptimistic) {
         return executeOnlineCrud(
           `/api/periods/${encodeURIComponent(id)}`,

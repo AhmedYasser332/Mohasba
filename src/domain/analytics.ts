@@ -196,11 +196,18 @@ export function evaluateAdaptingTargetForAction<
   TLog extends AdaptingLogInput,
 >(params: {
   action: Action;
+  parentPeriod?: Pick<Period, 'active_from' | 'archived_at'> | null;
   targetVersions: readonly TargetVersion[];
   logsByKey: ReadonlyMap<string, TLog>;
   todayIso: string;
 }): AdaptingTargetEvaluation | null {
-  const { action, targetVersions, logsByKey, todayIso } = params;
+  const {
+    action,
+    parentPeriod = null,
+    targetVersions,
+    logsByKey,
+    todayIso,
+  } = params;
   const effectiveVersions = targetVersions
     .filter((v) => v.action_id === action.id && v.effective_from <= todayIso)
     .sort((a, b) => a.effective_from.localeCompare(b.effective_from));
@@ -217,7 +224,7 @@ export function evaluateAdaptingTargetForAction<
     const d = addDaysIso(latestVersion.effective_from, offset);
     if (!isActionActiveOnDate(action, d)) continue;
     const log = logsByKey.get(makeCellKey(action.id, d));
-    if (!resolveCellAvailability(action, log, d).isEnabled) continue;
+    if (!resolveCellAvailability(action, log, d, parentPeriod).isEnabled) continue;
     if (scoreLoggedCell(log) === null || !log) continue;
     if (
       log.target_version_id === latestVersion.id ||
@@ -255,6 +262,7 @@ export function getAdaptingActionIds<TLog extends AdaptingLogInput>(params: {
     if (
       evaluateAdaptingTargetForAction({
         action,
+        parentPeriod: period,
         targetVersions,
         logsByKey,
         todayIso,
@@ -349,6 +357,7 @@ function buildActionProgressionStats(
   action: Action,
   targetVersions: readonly TargetVersion[],
   logsForAction: readonly DailyLog[],
+  parentPeriod?: Pick<Period, 'active_from' | 'archived_at'> | null,
 ): ActionProgressionTrail | null {
   const trail = buildProgressionTrail(targetVersions, action.id);
   if (trail.versions.length < 2) {
@@ -362,7 +371,10 @@ function buildActionProgressionStats(
 
     for (const log of logsForAction) {
       if (!isActionActiveOnDate(action, log.log_date)) continue;
-      if (!resolveCellAvailability(action, log, log.log_date).isEnabled) {
+      if (
+        !resolveCellAvailability(action, log, log.log_date, parentPeriod)
+          .isEnabled
+      ) {
         continue;
       }
       const score = scoreLoggedCell(log);
@@ -422,6 +434,7 @@ function computeWeakSpotsAndTrails(ctx: AnalyticsContext): {
       action,
       targetVersions,
       actionLogs,
+      period,
     );
     if (progressionTrail) {
       progressionTrails.push(progressionTrail);
@@ -451,6 +464,7 @@ function computeWeakSpotsAndTrails(ctx: AnalyticsContext): {
     // Post-upgrade adaptation guard ("هدف جديد"): < 7 days & < 5 logged days (unless step_down)
     const adaptingEval = evaluateAdaptingTargetForAction({
       action,
+      parentPeriod: period,
       targetVersions,
       logsByKey,
       todayIso,
