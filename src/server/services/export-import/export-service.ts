@@ -1,0 +1,195 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { ExportSnapshot } from '@/domain/types';
+import {
+  fetchAppSettings,
+  normalizeActionRow,
+  normalizePeriodRow,
+  normalizeTargetVersionRow,
+} from '../../db/normalizers';
+import {
+  fetchAllDailyLogsKeyset,
+  streamDailyLogsKeyset,
+} from '../../db/pagination';
+
+export async function buildFullExport(params: {
+  supabase: SupabaseClient;
+  userId: string;
+}): Promise<ExportSnapshot> {
+  const { supabase, userId } = params;
+
+  const [settings, periodsRes, actionsRes, targetsRes, daily_logs] =
+    await Promise.all([
+      fetchAppSettings(supabase, userId),
+      supabase
+        .from('periods')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
+      supabase
+        .from('actions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
+      supabase
+        .from('target_versions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('effective_from', { ascending: true })
+        .order('id', { ascending: true }),
+      fetchAllDailyLogsKeyset(supabase, userId),
+    ]);
+
+  if (periodsRes.error) {
+    throw new Error(`Export failed loading periods: ${periodsRes.error.message}`);
+  }
+  if (actionsRes.error) {
+    throw new Error(`Export failed loading actions: ${actionsRes.error.message}`);
+  }
+  if (targetsRes.error) {
+    throw new Error(
+      `Export failed loading target_versions: ${targetsRes.error.message}`,
+    );
+  }
+
+  const periods = (periodsRes.data ?? []).map((r) =>
+    normalizePeriodRow(r as Record<string, unknown>),
+  );
+  const actions = (actionsRes.data ?? []).map((r) =>
+    normalizeActionRow(r as Record<string, unknown>),
+  );
+  const target_versions = (targetsRes.data ?? []).map((r) =>
+    normalizeTargetVersionRow(r as Record<string, unknown>),
+  );
+
+  return {
+    schema_version: 1,
+    exported_at: new Date().toISOString(),
+    settings,
+    periods,
+    actions,
+    target_versions,
+    daily_logs,
+    counts: {
+      periods: periods.length,
+      actions: actions.length,
+      target_versions: target_versions.length,
+      daily_logs: daily_logs.length,
+    },
+  };
+}
+
+/**
+ * Constant-RAM streaming JSON export (`PERF-P2-04`): loads schema metadata once,
+ * then streams `daily_logs` 1,000 rows per keyset page directly into a ReadableStream.
+ */
+export async function buildStreamingExportStream(params: {
+  supabase: SupabaseClient;
+  userId: string;
+}): Promise<{ exportedAt: string; stream: ReadableStream<Uint8Array> }> {
+  const { supabase, userId } = params;
+  const exportedAt = new Date().toISOString();
+
+  const [settings, periodsRes, actionsRes, targetsRes] = await Promise.all([
+    fetchAppSettings(supabase, userId),
+    supabase
+      .from('periods')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('actions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('target_versions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('effective_from', { ascending: true })
+      .order('id', { ascending: true }),
+  ]);
+
+  if (periodsRes.error) {
+    throw new Error(`Export failed loading periods: ${periodsRes.error.message}`);
+  }
+  if (actionsRes.error) {
+    throw new Error(`Export failed loading actions: ${actionsRes.error.message}`);
+  }
+  if (targetsRes.error) {
+    throw new Error(
+      `Export failed loading target_versions: ${targetsRes.error.message}`,
+    );
+  }
+
+  const periods = (periodsRes.data ?? []).map((r) =>
+    normalizePeriodRow(r as Record<string, unknown>),
+  );
+  const actions = (actionsRes.data ?? []).map((r) =>
+    normalizeActionRow(r as Record<string, unknown>),
+  );
+  const target_versions = (targetsRes.data ?? []).map((r) =>
+    normalizeTargetVersionRow(r as Record<string, unknown>),
+  );
+
+  const encoder = new TextEncoder();
+  const iterator = streamDailyLogsKeyset(supabase, userId);
+  let sentPrefix = false;
+  let totalLogs = 0;
+  let firstLog = true;
+
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        if (!sentPrefix) {
+          sentPrefix = true;
+          const prefix =
+            `{"schema_version":1,"exported_at":${JSON.stringify(exportedAt)}` +
+            `,"settings":${JSON.stringify(settings)}` +
+            `,"periods":${JSON.stringify(periods)}` +
+            `,"actions":${JSON.stringify(actions)}` +
+            `,"target_versions":${JSON.stringify(target_versions)}` +
+            `,"daily_logs":[`;
+          controller.enqueue(encoder.encode(prefix));
+          return;
+        }
+
+        const next = await iterator.next();
+        if (next.done) {
+          const counts = {
+            periods: periods.length,
+            actions: actions.length,
+            target_versions: target_versions.length,
+            daily_logs: totalLogs,
+          };
+          controller.enqueue(
+            encoder.encode(`],"counts":${JSON.stringify(counts)}}`),
+          );
+          controller.close();
+          return;
+        }
+
+        let chunkStr = '';
+        for (const row of next.value) {
+          chunkStr += (firstLog ? '' : ',') + JSON.stringify(row);
+          firstLog = false;
+          totalLogs += 1;
+        }
+        if (chunkStr.length > 0) {
+          controller.enqueue(encoder.encode(chunkStr));
+        }
+      } catch (err) {
+        await iterator.return?.().catch(() => {});
+        controller.error(err);
+      }
+    },
+    async cancel() {
+      await iterator.return?.().catch(() => {});
+    },
+  });
+
+  return { exportedAt, stream };
+}
