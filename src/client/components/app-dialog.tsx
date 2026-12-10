@@ -23,6 +23,45 @@ export interface AppDialogProps {
  * - Pointer-rect bounds outside dismissal (prevents text-selection drag from closing)
  * - Optional dismissal lock (`canDismiss`) and initial focus target
  */
+/**
+ * Schedules focus restoration to the element focused prior to opening an AppDialog.
+ * Skips when another modal is open, focus already moved intentionally elsewhere,
+ * or the trigger element was disconnected/disabled.
+ */
+export function canRestoreDialogFocusTarget(
+  target: HTMLElement | null,
+  activeElement: Element | null,
+  hasOpenDialog: boolean,
+): target is HTMLElement {
+  if (!target || !target.isConnected || hasOpenDialog) return false;
+  if ('disabled' in target && Boolean((target as HTMLButtonElement).disabled)) {
+    return false;
+  }
+  if (
+    activeElement &&
+    activeElement !== document.body &&
+    activeElement !== document.documentElement &&
+    activeElement !== target
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function scheduleRestorePreviousFocus(
+  previousFocusRef: React.MutableRefObject<HTMLElement | null>,
+): void {
+  const target = previousFocusRef.current;
+  previousFocusRef.current = null;
+  if (!target || typeof queueMicrotask !== 'function') return;
+  queueMicrotask(() => {
+    const hasOpenDialog = Boolean(document.querySelector('dialog[open]'));
+    if (canRestoreDialogFocusTarget(target, document.activeElement, hasOpenDialog)) {
+      target.focus({ preventScroll: true });
+    }
+  });
+}
+
 export const AppDialog = React.forwardRef<HTMLDialogElement, AppDialogProps>(
   function AppDialog(
     {
@@ -41,6 +80,8 @@ export const AppDialog = React.forwardRef<HTMLDialogElement, AppDialogProps>(
   ) {
     const dialogRef = useRef<HTMLDialogElement | null>(null);
     const pointerDownOutsideRef = useRef(false);
+    const previousFocusRef = useRef<HTMLElement | null>(null);
+    const unmountingRef = useRef(false);
 
     const setRefs = useCallback(
       (node: HTMLDialogElement | null) => {
@@ -60,13 +101,41 @@ export const AppDialog = React.forwardRef<HTMLDialogElement, AppDialogProps>(
       pointerDownOutsideRef.current = false;
       if (open) {
         if (!dialog.open) {
+          const activeEl = document.activeElement;
+          if (
+            activeEl instanceof HTMLElement &&
+            activeEl !== document.body &&
+            activeEl !== document.documentElement &&
+            !dialog.contains(activeEl)
+          ) {
+            previousFocusRef.current = activeEl;
+          }
           dialog.showModal();
         }
         initialFocusRef?.current?.focus();
-      } else if (dialog.open) {
-        dialog.close();
+      } else {
+        if (dialog.open) {
+          dialog.close();
+        }
+        scheduleRestorePreviousFocus(previousFocusRef);
       }
     }, [open, initialFocusRef]);
+
+    useEffect(() => {
+      unmountingRef.current = false;
+      return () => {
+        unmountingRef.current = true;
+        const dialog = dialogRef.current;
+        if (dialog?.open) {
+          try {
+            dialog.close();
+          } catch {
+            // ignore if already closed or detached
+          }
+        }
+        scheduleRestorePreviousFocus(previousFocusRef);
+      };
+    }, []);
 
     const isInTooltip = (target: EventTarget | null): boolean =>
       target instanceof Element && target.closest('.portal-tooltip') !== null;
@@ -130,7 +199,7 @@ export const AppDialog = React.forwardRef<HTMLDialogElement, AppDialogProps>(
             }
             return;
           }
-          if (open && canDismiss) {
+          if (open && canDismiss && !unmountingRef.current) {
             (onNativeClose ?? onRequestClose)();
           }
         }}

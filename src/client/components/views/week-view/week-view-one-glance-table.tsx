@@ -433,72 +433,66 @@ export function WeekViewOneGlanceTable({
                             onCancel={cancelInlineRename}
                           />
                         ) : (
-                          <Tooltip
-                            content={action.title}
-                            description="نقرة لتحديد الصف — نقرتان لإعادة التسمية — كليك يمين للخيارات"
-                            shortcut={['Alt', '↑ / ↓']}
-                          >
-                            <button
-                              type="button"
-                              className={`row-title-btn ${isRowSelected ? 'is-row-selected' : ''} ${
-                                isRowCrosshair ? 'is-row-crosshair' : ''
-                              }`}
-                              aria-label={`تحديد صف ${action.title}${
-                                showNormalDayBadge &&
-                                action.include_in_normal_day_preset
-                                  ? ' — مشمول في يوم اعتيادي'
-                                  : ''
-                              }`}
-                              onPointerDown={(e) =>
-                                handleRowHeaderPointerDown(e, rowIndex)
-                              }
-                              onClick={(e) => onRowTitleClick(rowIndex, e)}
-                              onKeyDown={(e) => {
-                                if (
-                                  e.altKey &&
-                                  !e.ctrlKey &&
-                                  !e.metaKey &&
-                                  !e.shiftKey &&
-                                  (e.key === 'ArrowUp' || e.key === 'ArrowDown')
-                                ) {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  handleAltArrowReorder(
-                                    action.id,
-                                    e.key === 'ArrowUp' ? 'up' : 'down',
-                                    effectiveFocusedCell?.col ?? todayColIdx,
-                                  );
-                                }
-                              }}
-                              onDoubleClick={(e) => {
+                          <button
+                            type="button"
+                            className={`row-title-btn ${isRowSelected ? 'is-row-selected' : ''} ${
+                              isRowCrosshair ? 'is-row-crosshair' : ''
+                            }`}
+                            aria-label={`تحديد صف ${action.title}${
+                              showNormalDayBadge &&
+                              action.include_in_normal_day_preset
+                                ? ' — مشمول في يوم اعتيادي'
+                                : ''
+                            }`}
+                            onPointerDown={(e) =>
+                              handleRowHeaderPointerDown(e, rowIndex)
+                            }
+                            onClick={(e) => onRowTitleClick(rowIndex, e)}
+                            onKeyDown={(e) => {
+                              if (
+                                e.altKey &&
+                                !e.ctrlKey &&
+                                !e.metaKey &&
+                                !e.shiftKey &&
+                                (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+                              ) {
+                                e.preventDefault();
                                 e.stopPropagation();
-                                startInlineRename(
-                                  'action',
+                                handleAltArrowReorder(
                                   action.id,
-                                  action.title,
-                                  'desktop-glance',
+                                  e.key === 'ArrowUp' ? 'up' : 'down',
+                                  effectiveFocusedCell?.col ?? todayColIdx,
                                 );
-                              }}
-                            >
-                              {showNormalDayBadge &&
-                                action.include_in_normal_day_preset && (
-                                  <span
-                                    className="normal-day-badge"
-                                    data-testid={`normal-day-badge-${action.id}`}
-                                    title="مشمول في زر يوم اعتيادي"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              <span className="cell-title-text">
-                                {action.title}
-                              </span>
-                              {tv && (
-                                <span className="target-tag nums">
-                                  {tv.target_label}
-                                </span>
+                              }
+                            }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              startInlineRename(
+                                'action',
+                                action.id,
+                                action.title,
+                                'desktop-glance',
+                              );
+                            }}
+                          >
+                            {showNormalDayBadge &&
+                              action.include_in_normal_day_preset && (
+                                <span
+                                  className="normal-day-badge"
+                                  data-testid={`normal-day-badge-${action.id}`}
+                                  title="مشمول في زر يوم اعتيادي"
+                                  aria-hidden="true"
+                                />
                               )}
-                            </button>
-                          </Tooltip>
+                            <span className="cell-title-text">
+                              {action.title}
+                            </span>
+                            {tv && (
+                              <span className="target-tag nums">
+                                {tv.target_label}
+                              </span>
+                            )}
+                          </button>
                         )}
                       </td>
                       {weekDates.map((d, colIdx) => {

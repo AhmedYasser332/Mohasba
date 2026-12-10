@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useRef } from 'react';
 import { isSafeInternalHref, type AnnouncementItem } from '@/domain';
 import { useMohasba } from '../store/mohasba-provider';
 import { AppDialog } from './app-dialog';
@@ -98,6 +98,7 @@ export function AnnouncementModal({
   onNavigateHref,
   onDismiss,
 }: AnnouncementModalProps) {
+  const dismissBtnRef = useRef<HTMLButtonElement | null>(null);
   if (!announcement) return null;
 
   const safeCta =
@@ -113,6 +114,7 @@ export function AnnouncementModal({
     <AppDialog
       open={open}
       onRequestClose={handleDismiss}
+      initialFocusRef={dismissBtnRef}
       className="app-dialog"
       aria-labelledby="announcement-modal-title"
       data-testid="announcement-modal"
@@ -162,6 +164,7 @@ export function AnnouncementModal({
           </button>
         )}
         <button
+          ref={dismissBtnRef}
           type="button"
           className="btn btn-live"
           data-testid="announcement-modal-dismiss"

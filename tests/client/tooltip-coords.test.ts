@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { computeTooltipCoords } from '@/client/components/tooltip';
+import {
+  computeTooltipCoords,
+  isKeyboardFocusModalityActive,
+} from '@/client/components/tooltip';
 
 function makeRect(left: number, top: number, width: number, height: number): DOMRect {
   return {
@@ -87,5 +90,14 @@ describe('computeTooltipCoords', () => {
     );
 
     expect(coords.top).toBe(845 - 50 - 8);
+  });
+});
+
+describe('isKeyboardFocusModalityActive', () => {
+  it('allows focus-triggered tooltip only right after keyboard focus navigation', () => {
+    expect(isKeyboardFocusModalityActive(1000, 920, false)).toBe(true);
+    expect(isKeyboardFocusModalityActive(1000, 700, false)).toBe(false);
+    expect(isKeyboardFocusModalityActive(1000, 0, false)).toBe(false);
+    expect(isKeyboardFocusModalityActive(1000, 990, true)).toBe(false);
   });
 });

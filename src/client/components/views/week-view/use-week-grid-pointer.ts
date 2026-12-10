@@ -477,7 +477,7 @@ export function useWeekGridPointer(params: UseWeekGridPointerParams): void {
       if (
         target instanceof Element &&
         target.closest(
-          '[data-grid-row][data-grid-col], .col-day-btn, .row-title-btn, .cell-period, .period-select-btn, .period-quick-done-btn, .group-select-btn, .entity-context-menu, .inline-rename-input',
+          'dialog, .portal-tooltip, [data-grid-row][data-grid-col], .col-day-btn, .row-title-btn, .cell-period, .period-select-btn, .period-quick-done-btn, .group-select-btn, .entity-context-menu, .inline-rename-input',
         )
       ) {
         return;

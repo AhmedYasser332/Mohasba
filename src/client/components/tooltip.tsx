@@ -60,6 +60,89 @@ const MOVE_RESET_THRESHOLD_PX = 4;
 let lastTooltipClosedAt = 0;
 let activeTooltip: { id: string; close: () => void } | null = null;
 
+const FOCUS_NAV_KEYS = new Set([
+  'Tab',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+]);
+const FOCUS_NAV_MODALITY_WINDOW_MS = 250;
+let lastKeyboardNavAt = 0;
+let pointerModalityActive = false;
+let modalityListenerCount = 0;
+
+function onDocumentKeyDownForModality(e: KeyboardEvent): void {
+  if (FOCUS_NAV_KEYS.has(e.key)) {
+    lastKeyboardNavAt = Date.now();
+    pointerModalityActive = false;
+  }
+}
+
+function onDocumentPointerDownForModality(): void {
+  pointerModalityActive = true;
+  lastKeyboardNavAt = 0;
+}
+
+function retainTooltipModalityListeners(): () => void {
+  if (typeof document === 'undefined') return () => {};
+  if (modalityListenerCount === 0) {
+    document.addEventListener('keydown', onDocumentKeyDownForModality, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener(
+      'pointerdown',
+      onDocumentPointerDownForModality,
+      { capture: true, passive: true },
+    );
+  }
+  modalityListenerCount += 1;
+  return () => {
+    modalityListenerCount = Math.max(0, modalityListenerCount - 1);
+    if (modalityListenerCount === 0) {
+      document.removeEventListener('keydown', onDocumentKeyDownForModality, true);
+      document.removeEventListener(
+        'pointerdown',
+        onDocumentPointerDownForModality,
+        true,
+      );
+    }
+  };
+}
+
+/**
+ * Pure check deciding whether a focus event came from recent keyboard focus navigation
+ * rather than programmatic mount/modal focus (`dialog.showModal()`) or pointer clicks.
+ */
+export function isKeyboardFocusModalityActive(
+  nowMs: number,
+  keyboardNavAt: number,
+  pointerActive: boolean,
+): boolean {
+  if (pointerActive || keyboardNavAt <= 0) return false;
+  return nowMs - keyboardNavAt <= FOCUS_NAV_MODALITY_WINDOW_MS;
+}
+
+function shouldOpenTooltipOnFocus(target: HTMLElement): boolean {
+  if (
+    !isKeyboardFocusModalityActive(
+      Date.now(),
+      lastKeyboardNavAt,
+      pointerModalityActive,
+    )
+  ) {
+    return false;
+  }
+  try {
+    return target.matches(':focus-visible');
+  } catch {
+    return true;
+  }
+}
+
 function subscribeNoop() {
   return () => {};
 }
@@ -320,7 +403,9 @@ export function Tooltip({
   }, [clearOpenTimer, disabled, tooltipId]);
 
   useEffect(() => {
+    const releaseModality = retainTooltipModalityListeners();
     return () => {
+      releaseModality();
       clearOpenTimer();
       if (activeTooltip?.id === tooltipId) {
         activeTooltip = null;
@@ -496,16 +581,8 @@ export function Tooltip({
           closeImmediately();
         }}
         onFocus={(e) => {
-          if (!isTouchRef.current) {
-            let isFocusVisible = true;
-            try {
-              isFocusVisible = e.currentTarget.matches(':focus-visible');
-            } catch {
-              isFocusVisible = true;
-            }
-            if (isFocusVisible) {
-              openNow(e.currentTarget);
-            }
+          if (!isTouchRef.current && shouldOpenTooltipOnFocus(e.currentTarget)) {
+            openNow(e.currentTarget);
           }
         }}
         onBlur={() => {
@@ -550,16 +627,8 @@ export function Tooltip({
           childProps.onMouseLeave?.(e);
         },
         onFocus: (e: React.FocusEvent<HTMLElement>) => {
-          if (!isTouchRef.current) {
-            let isFocusVisible = true;
-            try {
-              isFocusVisible = e.currentTarget.matches(':focus-visible');
-            } catch {
-              isFocusVisible = true;
-            }
-            if (isFocusVisible) {
-              openNow(e.currentTarget);
-            }
+          if (!isTouchRef.current && shouldOpenTooltipOnFocus(e.currentTarget)) {
+            openNow(e.currentTarget);
           }
           childProps.onFocus?.(e);
         },
