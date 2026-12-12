@@ -3,10 +3,12 @@
 import React from 'react';
 import {
   AR_STRINGS,
+  formatWhiteDayLabelAr,
   getIsoDayOfWeek,
   parseIsoDateParts,
   resolveActiveTargetVersion,
   type Action,
+  type HijriDateParts,
   type Period,
   type ResolvedPeriodWindow,
   type TargetVersion,
@@ -37,6 +39,7 @@ import {
 interface WeekViewStandardTableProps {
   crosshairCoordinator: ReturnType<typeof createCrosshairCoordinator>;
   weekDates: readonly string[];
+  whiteDaysByIso: ReadonlyMap<string, HijriDateParts>;
   todayIslamicDate: string;
   todayColIdx: number;
   activeDayCol: number;
@@ -122,6 +125,7 @@ interface WeekViewStandardTableProps {
 export function WeekViewStandardTable({
   crosshairCoordinator,
   weekDates,
+  whiteDaysByIso,
   todayIslamicDate,
   todayColIdx,
   activeDayCol,
@@ -556,6 +560,10 @@ export function WeekViewStandardTable({
               const dowName =
                 AR_STRINGS.week.weekdaysAr[getIsoDayOfWeek(d)] ?? '';
               const isToday = d === todayIslamicDate;
+              const whiteDay = whiteDaysByIso.get(d);
+              const whiteDayLabel = whiteDay
+                ? formatWhiteDayLabelAr(whiteDay)
+                : null;
               const isColSelected = isColFullySelected(
                 colIdx,
                 0,
@@ -567,19 +575,30 @@ export function WeekViewStandardTable({
                 <th
                   key={d}
                   className={`col-day ${isToday ? 'is-today' : ''} ${
-                    isColCrosshair ? 'is-col-crosshair' : ''
-                  }`}
+                    whiteDay ? 'is-white-day' : ''
+                  } ${isColCrosshair ? 'is-col-crosshair' : ''}`}
                   data-col-index={colIdx}
+                  data-white-day={whiteDay ? 'true' : undefined}
                   scope="col"
                 >
                   <button
                     type="button"
                     className={`col-day-btn ${isColSelected ? 'is-col-selected' : ''}`}
-                    aria-label={`تحديد عمود ${formatArabicDateFull(d)}`}
+                    title={whiteDayLabel ?? undefined}
+                    aria-label={
+                      whiteDayLabel
+                        ? `تحديد عمود ${formatArabicDateFull(d)} — ${whiteDayLabel}`
+                        : `تحديد عمود ${formatArabicDateFull(d)}`
+                    }
                     onClick={(e) => handleSelectDayColumn(colIdx, undefined, e)}
                   >
                     <span>{dowName}</span>
                     <span className="nums">{day}</span>
+                    {whiteDay && (
+                      <span className="white-day-chip nums">
+                        {whiteDay.day} هـ
+                      </span>
+                    )}
                   </button>
                 </th>
               );

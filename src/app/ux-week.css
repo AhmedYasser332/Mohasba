@@ -1103,9 +1103,19 @@ table.ledger-table.show-normal-day-slot .row-title-btn {
 }
 
 .week-hijri-sub {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: max(0.6875rem, 10.5px);
   color: var(--ink-secondary);
   line-height: 1.3;
+}
+
+/* QF-009: Keep scrollIntoView clear of sticky headers and floating bulk bar */
+.m-cell {
+  scroll-margin-block-start: calc(var(--top-bar-h, 54px) + 56px);
+  scroll-margin-block-end: 76px;
 }
 
 .week-date-jump-input {

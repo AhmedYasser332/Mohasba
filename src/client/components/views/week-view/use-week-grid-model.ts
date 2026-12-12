@@ -4,12 +4,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   SHORTCUT_ACTION_IDS,
   diffDaysIso,
+  getHijriDateParts,
   getWeekDates,
   matchesShortcutEvent,
   resolveEffectiveShortcuts,
   resolvePeriodWindowsForDay,
   type Action,
   type ActiveWindowResolution,
+  type HijriDateParts,
   type Period,
   type ResolvedPeriodWindow,
   type TargetVersion,
@@ -334,6 +336,19 @@ export function useWeekGridModel({
     return set;
   }, [activeWindowResolution]);
 
+  const showHijriDate = settings?.show_hijri_date !== false;
+  const whiteDaysByIso = useMemo(() => {
+    const map = new Map<string, HijriDateParts>();
+    if (!showHijriDate) return map;
+    for (const iso of weekDates) {
+      const parts = getHijriDateParts(iso);
+      if (parts?.isWhiteDay) {
+        map.set(iso, parts);
+      }
+    }
+    return map;
+  }, [showHijriDate, weekDates]);
+
   useEffect(() => {
     if (!todayIslamicDate || weekDates.length === 0 || !isOnline) return;
     const from = weekDates[0]!;
@@ -388,6 +403,7 @@ export function useWeekGridModel({
     fillPreviewRect,
     todayWindowsByPeriodId,
     livePeriodIds,
+    whiteDaysByIso,
   };
 }
 

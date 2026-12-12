@@ -4,7 +4,10 @@ import {
   MATRIX_GRID_SHORTCUTS,
   findShortcutConflict,
   formatHijriDateAr,
+  formatWhiteDayLabelAr,
+  getHijriDateParts,
   isReservedGridShortcut,
+  isWhiteDayHijri,
   type Period,
 } from '@/domain';
 import { formatArabicDateRange } from '@/client/components/cell-display';
@@ -28,6 +31,51 @@ describe('Batch F domain & client UX utilities', () => {
       expect(b).not.toBeNull();
       expect(a).not.toBe(b);
       expect(formatHijriDateAr('not-a-date')).toBeNull();
+    });
+  });
+
+  describe('getHijriDateParts & isWhiteDayHijri (QF-010)', () => {
+    it('flags 13, 14, and 15 of regular Hijri months (e.g. Rajab 1448) as White Days', () => {
+      // 2026-12-21..25 corresponds to 12..16 Rajab 1448 in Umm al-Qura
+      expect(isWhiteDayHijri('2026-12-21')).toBe(false);
+      for (const [iso, expectedDay] of [
+        ['2026-12-22', 13],
+        ['2026-12-23', 14],
+        ['2026-12-24', 15],
+      ] as const) {
+        const parts = getHijriDateParts(iso);
+        expect(parts).not.toBeNull();
+        expect(parts?.day).toBe(expectedDay);
+        expect(parts?.month).toBe(7);
+        expect(parts?.isWhiteDay).toBe(true);
+        expect(isWhiteDayHijri(iso)).toBe(true);
+        expect(formatWhiteDayLabelAr(parts!)).toContain('الأيام البيض');
+        expect(formatWhiteDayLabelAr(parts!)).toContain(String(expectedDay));
+      }
+      expect(isWhiteDayHijri('2026-12-25')).toBe(false);
+    });
+
+    it('excludes 13 Dhul-Hijjah (Ayyam al-Tashriq) while keeping 14 and 15 Dhul-Hijjah highlighted', () => {
+      // 2026-05-30..2026-06-01 corresponds to 13..15 Dhul-Hijjah 1447
+      const dhulHijjah13 = getHijriDateParts('2026-05-30');
+      expect(dhulHijjah13?.month).toBe(12);
+      expect(dhulHijjah13?.day).toBe(13);
+      expect(dhulHijjah13?.isWhiteDay).toBe(false);
+      expect(isWhiteDayHijri('2026-05-30')).toBe(false);
+
+      expect(isWhiteDayHijri('2026-05-31')).toBe(true);
+      expect(isWhiteDayHijri('2026-06-01')).toBe(true);
+    });
+
+    it('excludes Ramadan (month 9) and returns null/false safely on invalid dates', () => {
+      // 2026-03-02 corresponds to 13 Ramadan 1447
+      const ramadan13 = getHijriDateParts('2026-03-02');
+      expect(ramadan13?.month).toBe(9);
+      expect(ramadan13?.day).toBe(13);
+      expect(ramadan13?.isWhiteDay).toBe(false);
+
+      expect(getHijriDateParts('invalid')).toBeNull();
+      expect(isWhiteDayHijri('invalid')).toBe(false);
     });
   });
 

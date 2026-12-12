@@ -6,6 +6,7 @@ import {
   addDaysIso,
   formatHijriDateAr,
   parseIsoDateParts,
+  type HijriDateParts,
   type Period,
 } from '@/domain';
 import { formatArabicDateFull, formatArabicDateRange } from '../../cell-display';
@@ -23,6 +24,7 @@ interface WeekViewToolbarProps {
   collapsedGroups: Record<string, boolean>;
   onToggleCollapseAll: (allIds: readonly string[], nextCollapsed: boolean) => void;
   loadingWeekRange: boolean;
+  whiteDaysByIso: ReadonlyMap<string, HijriDateParts>;
   effectiveBulkDate: string;
   bulkBusy: boolean;
   deferQadaaEligibleCount: number;
@@ -50,6 +52,7 @@ export function WeekViewToolbar({
   collapsedGroups,
   onToggleCollapseAll,
   loadingWeekRange,
+  whiteDaysByIso,
   effectiveBulkDate,
   bulkBusy,
   deferQadaaEligibleCount,
@@ -121,7 +124,15 @@ export function WeekViewToolbar({
                 className="week-hijri-sub nums"
                 data-testid="week-hijri-date"
               >
-                {hijriStart}
+                <span>{hijriStart}</span>
+                {whiteDaysByIso.size > 0 && (
+                  <span
+                    className="white-day-badge is-inline"
+                    data-testid="week-white-days-badge"
+                  >
+                    الأيام البيض
+                  </span>
+                )}
               </span>
             )}
           </div>

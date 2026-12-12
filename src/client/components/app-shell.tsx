@@ -47,7 +47,7 @@ import {
 import { ShortcutsHelpDialog } from './shell/shortcuts-help-dialog';
 import { SignupRecoveryCodesDialog } from './shell/signup-recovery-codes-dialog';
 import { TopBarHeader } from './shell/top-bar-header';
-import { UndoToast } from './shell/undo-toast';
+import { FloatingStatusToast, UndoToast } from './shell/undo-toast';
 import { useGlobalShortcuts } from './shell/use-global-shortcuts';
 import { useShellNavigation } from './shell/use-shell-navigation';
 import { WorkspaceBanners } from './shell/workspace-banners';
@@ -161,6 +161,10 @@ export function MohasbaAppShell() {
   const [shellMessage, setShellMessage] = useState<string | null>(null);
   const [shellMessageSeq, setShellMessageSeq] = useState(0);
   const [shellMessageAutoClear, setShellMessageAutoClear] = useState(false);
+  const [shellMessageIsError, setShellMessageIsError] = useState(false);
+  const [undoOwnedShellSeq, setUndoOwnedShellSeq] = useState<number | null>(
+    null,
+  );
   const [signedOutNotice, setSignedOutNotice] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [manualSyncing, setManualSyncing] = useState(false);
@@ -219,6 +223,9 @@ export function MohasbaAppShell() {
 
   const clearShellNotices = useCallback(() => {
     setShellMessage(null);
+    setShellMessageAutoClear(false);
+    setShellMessageIsError(false);
+    setUndoOwnedShellSeq(null);
     setSignedOutNotice(false);
   }, []);
 
@@ -291,6 +298,7 @@ export function MohasbaAppShell() {
   const handleCheckForUpdates = useCallback(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
       setSignedOutNotice(false);
+      setShellMessageIsError(false);
       setShellMessageAutoClear(true);
       setShellMessage('أنت تستخدم أحدث إصدار متاح من التطبيق.');
       setShellMessageSeq((seq) => seq + 1);
@@ -301,6 +309,7 @@ export function MohasbaAppShell() {
       .then(async (reg) => {
         if (!reg) {
           setSignedOutNotice(false);
+          setShellMessageIsError(false);
           setShellMessageAutoClear(true);
           setShellMessage('أنت تستخدم أحدث إصدار متاح من التطبيق.');
           setShellMessageSeq((seq) => seq + 1);
@@ -308,6 +317,7 @@ export function MohasbaAppShell() {
         }
         await reg.update();
         setSignedOutNotice(false);
+        setShellMessageIsError(false);
         if (reg.waiting || swUpdateAvailable) {
           setShellMessageAutoClear(false);
           setShellMessage(
@@ -321,6 +331,7 @@ export function MohasbaAppShell() {
       })
       .catch(() => {
         setSignedOutNotice(false);
+        setShellMessageIsError(true);
         setShellMessageAutoClear(true);
         setShellMessage('تعذر التحقق من التحديثات حالياً — حاول لاحقاً.');
         setShellMessageSeq((seq) => seq + 1);
@@ -332,6 +343,7 @@ export function MohasbaAppShell() {
     const timer = setTimeout(() => {
       setShellMessage(null);
       setShellMessageAutoClear(false);
+      setShellMessageIsError(false);
     }, 5000);
     return () => clearTimeout(timer);
   }, [shellMessage, shellMessageSeq, shellMessageAutoClear]);
@@ -351,6 +363,7 @@ export function MohasbaAppShell() {
         });
       }
       setSignedOutNotice(false);
+      setShellMessageIsError(isErr);
       setShellMessageAutoClear(true);
       setShellMessage(msg);
       setShellMessageSeq((seq) => seq + 1);
@@ -363,6 +376,26 @@ export function MohasbaAppShell() {
     setSessionSidebarOverride(enabled ? true : null);
   }, []);
 
+  const isShellSuppressedByUndo = Boolean(
+    activeUndoToast &&
+      shellMessage &&
+      shellMessageAutoClear &&
+      !shellMessageIsError &&
+      shellMessage === undoLabel,
+  );
+  if (isShellSuppressedByUndo && undoOwnedShellSeq !== shellMessageSeq) {
+    setUndoOwnedShellSeq(shellMessageSeq);
+  }
+  const showFloatingStatusToast = Boolean(
+    shellMessage &&
+      !isShellSuppressedByUndo &&
+      undoOwnedShellSeq !== shellMessageSeq,
+  );
+
+  const handleDismissUndoToast = useCallback(() => {
+    dismissUndoToast();
+  }, [dismissUndoToast]);
+
   const handleUndoClick = useCallback(async () => {
     if (!activeUndoToast) return;
     if (activeUndoToast.kind === 'batch' && activeUndoToast.batchId) {
@@ -370,8 +403,8 @@ export function MohasbaAppShell() {
     } else if (activeUndoToast.mutationId) {
       await undoMutation(activeUndoToast.mutationId);
     }
-    dismissUndoToast();
-  }, [activeUndoToast, dismissUndoToast, undoBatch, undoMutation]);
+    handleDismissUndoToast();
+  }, [activeUndoToast, handleDismissUndoToast, undoBatch, undoMutation]);
 
   const toggleTheme = useCallback(() => {
     const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
@@ -459,7 +492,10 @@ export function MohasbaAppShell() {
       .then((res) => {
         if (res.ok) {
           setSignedOutNotice(true);
+          setShellMessageIsError(false);
+          setShellMessageAutoClear(false);
           setShellMessage('تم تسجيل الخروج بنجاح.');
+          setShellMessageSeq((seq) => seq + 1);
         } else if (res.errorMessage) {
           recordDebugEvent({
             level: 'error',
@@ -467,7 +503,11 @@ export function MohasbaAppShell() {
             name: 'signOut',
             detail: res.errorMessage,
           });
+          setSignedOutNotice(false);
+          setShellMessageIsError(true);
+          setShellMessageAutoClear(false);
           setShellMessage(res.errorMessage);
+          setShellMessageSeq((seq) => seq + 1);
         }
       })
       .finally(() => {
@@ -649,13 +689,6 @@ export function MohasbaAppShell() {
             onDismissIosNotice={() => setIosNoticeDismissed(true)}
             schemaSyncNotice={schemaSyncNotice}
             onDismissSchemaSyncNotice={dismissSchemaSyncNotice}
-            shellMessage={shellMessage}
-            signedOutNotice={signedOutNotice}
-            onDismissShellMessage={() => {
-              setShellMessage(null);
-              setShellMessageAutoClear(false);
-              setSignedOutNotice(false);
-            }}
             authStatus={authStatus}
             hydrated={hydrated}
             hasSettings={settings !== null}
@@ -685,12 +718,14 @@ export function MohasbaAppShell() {
                   setShellMessage(
                     `تم تنزيل نسخة الطوارئ المحلية (${data.daily_logs.length} سجل / ${data.pending_outbox.length} معلق).`,
                   );
+                  setShellMessageIsError(false);
                   setShellMessageAutoClear(true);
                   setShellMessageSeq((prev) => prev + 1);
                 } catch {
                   setShellMessage(
                     'تعذر إنشاء نسخة الطوارئ من التخزين المحلي على هذا الجهاز.',
                   );
+                  setShellMessageIsError(true);
                   setShellMessageAutoClear(false);
                   setShellMessageSeq((prev) => prev + 1);
                 }
@@ -732,11 +767,14 @@ export function MohasbaAppShell() {
                 setShellMessageAutoClear(false);
                 if (msg === 'signed_out') {
                   setSignedOutNotice(true);
+                  setShellMessageIsError(false);
                   setShellMessage('تم تسجيل الخروج بنجاح.');
                 } else {
                   setSignedOutNotice(false);
+                  setShellMessageIsError(/تعذر|فشل|خطأ/.test(msg));
                   setShellMessage(msg);
                 }
+                setShellMessageSeq((seq) => seq + 1);
               }}
             />
           )}
@@ -766,15 +804,28 @@ export function MohasbaAppShell() {
         />
       )}
 
-      {activeUndoToast && (
-        <UndoToast
-          toastId={activeUndoToast.id}
-          label={undoLabel}
-          onUndo={() => {
-            void handleUndoClick();
-          }}
-          onDismiss={dismissUndoToast}
-        />
+      {(activeUndoToast || showFloatingStatusToast) && (
+        <div className="floating-toast-stack">
+          {showFloatingStatusToast && shellMessage && (
+            <FloatingStatusToast
+              message={shellMessage}
+              isError={shellMessageIsError}
+              signedOutNotice={signedOutNotice}
+              onDismiss={clearShellNotices}
+            />
+          )}
+
+          {activeUndoToast && (
+            <UndoToast
+              toastId={activeUndoToast.id}
+              label={undoLabel}
+              onUndo={() => {
+                void handleUndoClick();
+              }}
+              onDismiss={handleDismissUndoToast}
+            />
+          )}
+        </div>
       )}
 
       {cellEditorTarget !== null && (

@@ -3,9 +3,11 @@
 import React from 'react';
 import {
   AR_STRINGS,
+  formatWhiteDayLabelAr,
   getIsoDayOfWeek,
   parseIsoDateParts,
   type Action,
+  type HijriDateParts,
   type Period,
 } from '@/domain';
 import type { useKeyedLongPress } from '../../../hooks/use-long-press';
@@ -33,6 +35,7 @@ interface WeekViewMobileProps {
   mobileCompactGrid: boolean;
   setMobileCompactGrid: (compact: boolean) => void;
   weekDates: readonly string[];
+  whiteDaysByIso: ReadonlyMap<string, HijriDateParts>;
   todayIslamicDate: string;
   activeGroups: { right: readonly Period[]; left: readonly Period[] };
   actionsByPeriodId: ReadonlyMap<string, Action[]>;
@@ -78,6 +81,7 @@ export function WeekViewMobile({
   mobileCompactGrid,
   setMobileCompactGrid,
   weekDates,
+  whiteDaysByIso,
   todayIslamicDate,
   activeGroups,
   actionsByPeriodId,
@@ -593,11 +597,19 @@ export function WeekViewMobile({
                             ] ?? '';
                           const cellKey = `wh:${action.id}:${d}`;
                           const isTodayCardDay = d === todayIslamicDate;
+                          const whiteDay = whiteDaysByIso.get(d);
+                          const whiteDayLabel = whiteDay
+                            ? formatWhiteDayLabelAr(whiteDay)
+                            : null;
 
                           return (
                             <Tooltip
                               key={d}
-                              content={`${action.title} — ${formatArabicDateFull(d)}`}
+                              content={
+                                whiteDayLabel
+                                  ? `${action.title} — ${formatArabicDateFull(d)} (${whiteDayLabel})`
+                                  : `${action.title} — ${formatArabicDateFull(d)}`
+                              }
                               description={formatCellTooltipDescription(display)}
                               disabled={nonInteractive}
                             >
@@ -605,14 +617,15 @@ export function WeekViewMobile({
                                 type="button"
                                 disabled={nonInteractive}
                                 aria-disabled={nonInteractive || undefined}
+                                data-white-day={whiteDay ? 'true' : undefined}
                                 className={`m-whoop-day ${
                                   isTodayCardDay ? 'is-today' : ''
-                                } ${
+                                } ${whiteDay ? 'is-white-day' : ''} ${
                                   longPress.pressingKey === cellKey
                                     ? 'is-pressing'
                                     : ''
                                 }`}
-                                aria-label={`${action.title} ${abbr}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
+                                aria-label={`${action.title} ${abbr}${whiteDayLabel ? ` — ${whiteDayLabel}` : ''}${hasNote ? ' — يحتوي على ملاحظة' : ''}`}
                                 onPointerDown={(e) =>
                                   longPress.handlePointerDown(
                                     e,
@@ -652,7 +665,15 @@ export function WeekViewMobile({
                                   onOpenCellEditor({ action, logDate: d });
                                 }}
                               >
-                                <span className="m-whoop-day-lbl">{abbr}</span>
+                                <span className="m-whoop-day-lbl">
+                                  <span>{abbr}</span>
+                                  {whiteDay && (
+                                    <span
+                                      className="white-day-dot"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </span>
                                 <span
                                   className={`m-whoop-box nums ${getCellStateClass(display.state)}`}
                                 >
@@ -689,13 +710,26 @@ export function WeekViewMobile({
                   const abbr =
                     AR_STRINGS.week.weekdaysShortAr[getIsoDayOfWeek(d)] ?? '';
                   const isToday = d === todayIslamicDate;
+                  const whiteDay = whiteDaysByIso.get(d);
+                  const whiteDayLabel = whiteDay
+                    ? formatWhiteDayLabelAr(whiteDay)
+                    : null;
                   return (
                     <th
                       key={d}
-                      className={`col-day ${isToday ? 'is-today' : ''}`}
+                      className={`col-day ${isToday ? 'is-today' : ''} ${
+                        whiteDay ? 'is-white-day' : ''
+                      }`}
+                      data-white-day={whiteDay ? 'true' : undefined}
+                      title={whiteDayLabel ?? undefined}
                     >
                       <span>{abbr}</span>
                       <div className="nums">{day}</div>
+                      {whiteDay && (
+                        <span className="white-day-chip is-compact nums">
+                          {whiteDay.day}هـ
+                        </span>
+                      )}
                     </th>
                   );
                 })}

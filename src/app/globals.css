@@ -54,6 +54,11 @@
   --expired-fill: rgba(181, 137, 74, 0.08);
   --expired-border: #B5894A;
 
+  --white-day-ink: #8C5A14;
+  --white-day-fill: rgba(181, 137, 74, 0.1);
+  --white-day-border: rgba(181, 137, 74, 0.45);
+  --white-day-dot-inverse: #F3D18E;
+
   /* Transient Elevation ONLY */
   --shadow-overlay: 0 6px 20px rgba(17, 22, 26, 0.14);
 
@@ -115,6 +120,11 @@
   --expired-ink: #DCA85C;
   --expired-fill: rgba(220, 168, 92, 0.11);
   --expired-border: #7A5C30;
+
+  --white-day-ink: #E2B86B;
+  --white-day-fill: rgba(226, 184, 107, 0.11);
+  --white-day-border: rgba(226, 184, 107, 0.36);
+  --white-day-dot-inverse: #8C5A14;
 
   --shadow-overlay: 0 10px 28px rgba(0, 0, 0, 0.52);
 }
@@ -868,6 +878,14 @@
   font-weight: 700;
 }
 
+.day-tile-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 5px;
+}
+
 .day-tile-dot {
   width: 5px;
   height: 5px;
@@ -875,12 +893,28 @@
   background: var(--accent-live);
 }
 
+.day-tile-white-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--white-day-ink);
+}
+
 .day-tile-spacer {
   height: 5px;
 }
 
+.day-tile.is-white-day:not([aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--white-day-ink) 10%, var(--bg-surface));
+  border-color: var(--white-day-border);
+}
+
 .day-tile[aria-pressed="true"] .day-tile-dot {
   background: var(--ink-inverse);
+}
+
+.day-tile[aria-pressed="true"] .day-tile-white-dot {
+  background: var(--white-day-dot-inverse);
 }
 
 /* Period Switcher Tabs */
@@ -1627,6 +1661,11 @@ table.ledger-table {
   z-index: 25;
 }
 
+.ledger-table thead th.col-day.is-white-day:not(.is-today) {
+  background: color-mix(in srgb, var(--white-day-ink) 11%, var(--bg-subtle));
+  box-shadow: inset 0 2px 0 var(--white-day-border);
+}
+
 .ledger-table thead th.col-day.is-today {
   color: var(--accent-live);
   font-weight: 700;
@@ -1635,6 +1674,67 @@ table.ledger-table {
     inset 0 -2px 0 var(--accent-live),
     inset 1px 0 0 color-mix(in srgb, var(--accent-live) 28%, transparent),
     inset -1px 0 0 color-mix(in srgb, var(--accent-live) 28%, transparent);
+}
+
+.ledger-table thead th.col-day.is-today.is-white-day {
+  box-shadow:
+    inset 0 2px 0 var(--white-day-border),
+    inset 0 -2px 0 var(--accent-live),
+    inset 1px 0 0 color-mix(in srgb, var(--accent-live) 28%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--accent-live) 28%, transparent);
+}
+
+.white-day-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-block: 1px;
+  padding-inline: 7px;
+  border-radius: 9999px;
+  background: var(--white-day-fill);
+  border: 1px solid var(--white-day-border);
+  color: var(--white-day-ink);
+  font-size: max(0.6875rem, 10.5px);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.white-day-badge.is-inline {
+  padding-block: 0;
+  padding-inline: 6px;
+  font-size: max(0.625rem, 10px);
+}
+
+.white-day-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-block-start: 1px;
+  padding-block: 0;
+  padding-inline: 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--white-day-ink) 11%, var(--bg-surface));
+  border: 1px solid var(--white-day-border);
+  color: var(--white-day-ink);
+  font-size: max(0.625rem, 9.5px);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.white-day-chip.is-compact {
+  padding-inline: 3px;
+  font-size: max(0.5625rem, 9px);
+  line-height: 1.2;
+}
+
+.white-day-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--white-day-ink);
+  flex-shrink: 0;
 }
 
 .ledger-table thead th.col-rate {
@@ -1974,9 +2074,23 @@ table.ledger-table {
   border-radius: var(--r-control);
 }
 
+.m-whoop-day.is-white-day:not(.is-today) {
+  background: var(--white-day-fill);
+  border-radius: var(--r-control);
+}
+
 .m-whoop-day-lbl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   font-size: 0.68rem;
   color: var(--ink-secondary);
+}
+
+.m-whoop-day.is-white-day:not(.is-today) .m-whoop-day-lbl {
+  color: var(--white-day-ink);
+  font-weight: 600;
 }
 
 .m-whoop-day.is-today .m-whoop-day-lbl {
@@ -2057,29 +2171,94 @@ table.ledger-table {
   line-height: 1.45;
 }
 
-/* Transient 5-Second Undo Toast */
-.undo-toast {
+/* Floating Toast Stack (Status Feedback + Transient 5-Second Undo Toast — Zero Layout Shift) */
+.floating-toast-stack {
   position: fixed;
-  inset-block-end: 68px;
+  inset-block-end: calc(68px + env(safe-area-inset-bottom, 0px));
   inset-inline: 14px;
   max-width: 440px;
   margin-inline: auto;
   z-index: 70;
-  background: var(--ink-primary);
-  color: var(--ink-inverse);
-  border-radius: var(--r-panel);
-  box-shadow: var(--shadow-overlay);
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
 }
 
 @media (min-width: 1024px) {
-  .undo-toast {
+  .floating-toast-stack {
     inset-block-end: 24px;
     inset-inline-start: auto;
     inset-inline-end: 28px;
     margin-inline: 0;
     width: 390px;
   }
+
+  .app-shell:has(.week-bulk-bar) .floating-toast-stack {
+    inset-block-end: 78px;
+  }
+}
+
+.floating-status-toast {
+  pointer-events: auto;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block: 10px;
+  padding-inline: 14px;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-overlay);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.floating-status-toast.is-error {
+  background: var(--missed-fill);
+  border-color: var(--missed-border);
+  color: var(--missed-ink);
+}
+
+.floating-status-toast-text {
+  min-width: 0;
+  flex: 1;
+  word-break: break-word;
+}
+
+.floating-status-toast .notice-dismiss-btn {
+  flex-shrink: 0;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.floating-status-toast.is-error .notice-dismiss-btn {
+  color: var(--missed-ink);
+}
+
+@media (max-width: 768px) {
+  .floating-status-toast .notice-dismiss-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* Transient 5-Second Undo Toast */
+.undo-toast {
+  pointer-events: auto;
+  position: relative;
+  width: 100%;
+  background: var(--ink-primary);
+  color: var(--ink-inverse);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-overlay);
+  overflow: hidden;
 }
 
 .undo-toast-body {

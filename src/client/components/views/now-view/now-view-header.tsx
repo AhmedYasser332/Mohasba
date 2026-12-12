@@ -1,13 +1,16 @@
 'use client';
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AR_STRINGS,
   addDaysIso,
   formatHijriDateAr,
+  formatWhiteDayLabelAr,
+  getHijriDateParts,
   getIsoDayOfWeek,
   parseIsoDateParts,
   type AppSettings,
+  type HijriDateParts,
   type Period,
   type ResolvedPeriodWindow,
 } from '@/domain';
@@ -97,8 +100,23 @@ export function NowViewHeader({
   onScrollToFullDayPeriod,
   onOpenPeriodContextMenu,
 }: NowViewHeaderProps) {
-  const hijriText =
-    settings.show_hijri_date !== false ? formatHijriDateAr(selectedDate) : null;
+  const showHijriDate = settings.show_hijri_date !== false;
+  const hijriText = showHijriDate ? formatHijriDateAr(selectedDate) : null;
+  const selectedHijriParts = useMemo(
+    () => (showHijriDate ? getHijriDateParts(selectedDate) : null),
+    [selectedDate, showHijriDate],
+  );
+  const whiteDaysByIso = useMemo(() => {
+    const map = new Map<string, HijriDateParts>();
+    if (!showHijriDate) return map;
+    for (const iso of weekDates) {
+      const parts = getHijriDateParts(iso);
+      if (parts?.isWhiteDay) {
+        map.set(iso, parts);
+      }
+    }
+    return map;
+  }, [showHijriDate, weekDates]);
 
   return (
     <>
@@ -139,6 +157,14 @@ export function NowViewHeader({
             —
           </span>
           <span className="now-date-hijri nums">{hijriText}</span>
+          {selectedHijriParts?.isWhiteDay && (
+            <span
+              className="white-day-badge"
+              data-testid="now-white-day-badge"
+            >
+              الأيام البيض
+            </span>
+          )}
         </div>
       )}
 
@@ -163,12 +189,22 @@ export function NowViewHeader({
             const { day } = parseIsoDateParts(d);
             const isSelected = d === selectedDate;
             const isToday = d === todayIslamicDate;
+            const whiteDay = whiteDaysByIso.get(d);
+            const whiteDayLabel = whiteDay
+              ? formatWhiteDayLabelAr(whiteDay)
+              : null;
             return (
               <button
                 key={d}
                 type="button"
-                className="day-tile"
-                aria-label={formatArabicDateFull(d)}
+                className={`day-tile ${whiteDay ? 'is-white-day' : ''}`}
+                data-white-day={whiteDay ? 'true' : undefined}
+                title={whiteDayLabel ?? undefined}
+                aria-label={
+                  whiteDayLabel
+                    ? `${formatArabicDateFull(d)} — ${whiteDayLabel}`
+                    : formatArabicDateFull(d)
+                }
                 aria-pressed={isSelected}
                 onClick={() => onSelectDate(d)}
               >
@@ -176,8 +212,11 @@ export function NowViewHeader({
                   {AR_STRINGS.week.weekdaysAr[dow]}
                 </span>
                 <span className="day-tile-num nums">{day}</span>
-                {isToday ? (
-                  <span className="day-tile-dot" aria-hidden="true" />
+                {isToday || whiteDay ? (
+                  <span className="day-tile-dots" aria-hidden="true">
+                    {isToday && <span className="day-tile-dot" />}
+                    {whiteDay && <span className="day-tile-white-dot" />}
+                  </span>
                 ) : (
                   <span className="day-tile-spacer" />
                 )}

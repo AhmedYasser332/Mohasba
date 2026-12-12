@@ -13,9 +13,6 @@ interface WorkspaceBannersProps {
   onDismissIosNotice: () => void;
   schemaSyncNotice: { text: string; isError: boolean } | null;
   onDismissSchemaSyncNotice: () => void;
-  shellMessage: string | null;
-  signedOutNotice: boolean;
-  onDismissShellMessage: () => void;
   authStatus: AuthStatus;
   hydrated: boolean;
   hasSettings: boolean;
@@ -32,9 +29,6 @@ export function WorkspaceBanners({
   onDismissIosNotice,
   schemaSyncNotice,
   onDismissSchemaSyncNotice,
-  shellMessage,
-  signedOutNotice,
-  onDismissShellMessage,
   authStatus,
   hydrated,
   hasSettings,
@@ -85,29 +79,6 @@ export function WorkspaceBanners({
               className="btn btn-icon notice-dismiss-btn"
               aria-label="إغلاق التنبيه"
               onClick={onDismissSchemaSyncNotice}
-            >
-              <IconX size="sm" />
-            </button>
-          </Tooltip>
-        </div>
-      )}
-
-      {shellMessage && (
-        <div className="notice-bar" data-testid="status-message" role="status">
-          <span>
-            {shellMessage}
-            {signedOutNotice && <span className="sr-only"> signed_out</span>}
-          </span>
-          <Tooltip
-            content="إغلاق التنبيه"
-            description="إخفاء رسالة الحالة الحالية"
-            shortcut="Esc"
-          >
-            <button
-              type="button"
-              className="btn btn-icon notice-dismiss-btn"
-              aria-label="إغلاق التنبيه"
-              onClick={onDismissShellMessage}
             >
               <IconX size="sm" />
             </button>

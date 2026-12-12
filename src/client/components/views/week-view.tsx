@@ -583,6 +583,7 @@ export function WeekView({
           });
         }}
         loadingWeekRange={model.loadingWeekRange}
+        whiteDaysByIso={model.whiteDaysByIso}
         effectiveBulkDate={model.effectiveBulkDate}
         bulkBusy={bulkEntity.bulkBusy}
         deferQadaaEligibleCount={bulkEntity.deferQadaaEligibleCount}
@@ -659,6 +660,7 @@ export function WeekView({
                     side={side}
                     crosshairCoordinator={crosshairCoordinator}
                     weekDates={model.weekDates}
+                    whiteDaysByIso={model.whiteDaysByIso}
                     todayIslamicDate={todayIslamicDate}
                     todayColIdx={model.todayColIdx}
                     activeDayCol={activeDayCol}
@@ -707,6 +709,7 @@ export function WeekView({
               <WeekViewStandardTable
                 crosshairCoordinator={crosshairCoordinator}
                 weekDates={model.weekDates}
+                whiteDaysByIso={model.whiteDaysByIso}
                 todayIslamicDate={todayIslamicDate}
                 todayColIdx={model.todayColIdx}
                 activeDayCol={activeDayCol}
@@ -834,6 +837,7 @@ export function WeekView({
           mobileCompactGrid={mobileCompactGrid}
           setMobileCompactGrid={setMobileCompactGrid}
           weekDates={model.weekDates}
+          whiteDaysByIso={model.whiteDaysByIso}
           todayIslamicDate={todayIslamicDate}
           activeGroups={model.activeGroups}
           actionsByPeriodId={model.actionsByPeriodId}
