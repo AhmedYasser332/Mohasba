@@ -2,10 +2,10 @@
 
 > **Managed by Start-From-Scratch Plugin.** Authoritative approvals, hashes, and policies are stored outside the workspace to prevent drift.
 
-- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.1.9)
+- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.2.0)
 - **Classification:** Rigor `standard` | Governance `balanced` | Risk Overlays: none
 - **Active Track:** `none`
-- **Last Action:** Archived completed track "v2.2 Shared Native Foundation (Vite SPA + Dual-Mode Auth + Offline Scheduler)" (lane3-v22-shared-native-foundation).
+- **Last Action:** Promoted MVP to active Post-MVP baseline (2.2.0).
 
 ## Active Tracks
 - None (ready to launch a new Post-MVP lane).

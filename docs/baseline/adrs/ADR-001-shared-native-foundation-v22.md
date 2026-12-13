@@ -3,7 +3,7 @@
 - **Status:** Accepted (`2026-12-13`, Track `lane3-v22-shared-native-foundation`)
 - **Version:** `v2.2.0`
 - **Builds Upon:** [ADR-000: Confirmed Post-MVP Baseline (`v2.1.9`)](ADR-000-mvp-baseline.md)
-- **Design & Spec:** [docs/changes/v22-shared-native-foundation/design.md](../../changes/v22-shared-native-foundation/design.md), [spec.md](../../changes/v22-shared-native-foundation/spec.md), [tasks.md](../../changes/v22-shared-native-foundation/tasks.md)
+- **Design & Spec:** [design.md](../../changes/archive/2026-12-13-v22-shared-native-foundation/design.md), [delta-spec.md](../../changes/archive/2026-12-13-v22-shared-native-foundation/delta-spec.md), [tasks.md](../../changes/archive/2026-12-13-v22-shared-native-foundation/tasks.md)
 
 ---
 
