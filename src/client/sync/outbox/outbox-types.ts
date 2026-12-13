@@ -1,6 +1,7 @@
 import {
   makeCellKey,
   type Action,
+  type AlarmRule,
   type AppSettings,
   type AuthUser,
   type AvailabilityOverride,
@@ -89,6 +90,7 @@ export interface FlushResult {
     | 'offline'
     | 'locked'
     | 'auth_required'
+    | 'client_update_required'
     | 'user_mismatch'
     | 'workspace_epoch_mismatch'
     | 'network_error';
@@ -104,6 +106,7 @@ export interface DrainBeforeCrudResult {
   reason?:
     | 'offline'
     | 'auth_required'
+    | 'client_update_required'
     | 'user_mismatch'
     | 'workspace_epoch_mismatch'
     | 'network_error';
@@ -115,6 +118,7 @@ export interface DrainBeforeCrudResult {
 export interface BootstrapPayload {
   server_now: string;
   app_version?: string;
+  min_client_version?: string;
   web_push_configured?: boolean;
   user: AuthUser;
   ntfy_configured: boolean;
@@ -125,6 +129,7 @@ export interface BootstrapPayload {
   periods: Period[];
   actions: Action[];
   target_versions: TargetVersion[];
+  alarm_rules?: AlarmRule[];
   daily_logs: DailyLog[];
 }
 
@@ -138,12 +143,14 @@ export interface OfflineEmergencyExport {
   periods: Period[];
   actions: Action[];
   target_versions: TargetVersion[];
+  alarm_rules?: AlarmRule[];
   daily_logs: DailyLog[];
   pending_outbox: Array<Omit<OutboxItem, 'undo_prior_snapshot'>>;
   counts: {
     periods: number;
     actions: number;
     target_versions: number;
+    alarm_rules?: number;
     daily_logs: number;
     pending_outbox: number;
   };

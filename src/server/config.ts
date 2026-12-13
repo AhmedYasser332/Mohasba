@@ -1,3 +1,5 @@
+import { MIN_CLIENT_VERSION, parseSemver } from '@/domain/changelog';
+
 export type ClientIpHeaderMode = 'caddy' | 'cloudflare' | 'direct';
 
 export interface RuntimeConfig {
@@ -18,6 +20,8 @@ export interface RuntimeConfig {
   allowOwnerResetTokens?: boolean | null;
   pushExtraAllowedHosts?: string[];
   supportUrl?: string | null;
+  minClientVersion?: string;
+  nativeExtraCorsOrigins?: string[];
   nodeEnv: string;
   isProduction: boolean;
 }
@@ -125,6 +129,26 @@ export function loadRuntimeConfig(
   const rawSupportUrl = trimToNull(env.SUPPORT_URL);
   const supportUrl = isValidVapidSubject(rawSupportUrl) ? rawSupportUrl : null;
 
+  const rawMinClientVersion = trimToNull(env.MIN_CLIENT_VERSION);
+  const minClientVersion =
+    rawMinClientVersion && parseSemver(rawMinClientVersion)
+      ? rawMinClientVersion
+      : MIN_CLIENT_VERSION;
+
+  const nativeExtraCorsOrigins = (trimToNull(env.NATIVE_EXTRA_CORS_ORIGINS) ?? '')
+    .split(',')
+    .map((raw) => raw.trim())
+    .filter((raw) => {
+      if (!raw || raw === '*') return false;
+      try {
+        const u = new URL(raw);
+        return Boolean(u.protocol && u.host) && u.origin !== 'null';
+      } catch {
+        return false;
+      }
+    })
+    .map((raw) => new URL(raw).origin);
+
   return {
     supabaseUrl,
     supabaseServiceRoleKey,
@@ -143,6 +167,8 @@ export function loadRuntimeConfig(
     allowOwnerResetTokens,
     pushExtraAllowedHosts,
     supportUrl,
+    minClientVersion,
+    nativeExtraCorsOrigins,
     nodeEnv,
     isProduction: nodeEnv === 'production',
   };

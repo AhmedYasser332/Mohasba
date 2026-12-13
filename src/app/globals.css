@@ -1,8 +1,10 @@
 @import "tailwindcss";
+@source "../client";
+@source "../app";
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 @theme inline {
-  --font-sans: var(--font-readex-pro), system-ui, -apple-system, sans-serif;
+  --font-sans: 'Readex Pro Variable', system-ui, -apple-system, sans-serif;
 }
 
 :root {

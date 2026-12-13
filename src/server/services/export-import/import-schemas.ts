@@ -1,5 +1,10 @@
 import { AppBadgeModeSchema } from '@/domain/badge';
 import {
+  AlarmRuleSchema,
+  PrayerQuietWindowsSchema,
+  QuietWindowsListSchema,
+} from '@/domain/scheduler';
+import {
   ActionSchema,
   AsrMadhhabSchema,
   AvailabilityOverrideSchema,
@@ -20,6 +25,7 @@ import { deriveUserScopedUuid } from '@/domain/uuid-scope';
 import { z } from 'zod';
 import {
   MAX_ACTIONS_PER_USER,
+  MAX_ALARM_RULES_PER_USER,
   MAX_PERIODS_PER_USER,
   MAX_TARGET_VERSIONS_PER_USER,
 } from '../crud-service';
@@ -38,6 +44,9 @@ export const ImportSettingsSchema = z
     ntfy_master_enabled: z.boolean().optional(),
     quiet_start_hhmm: HhmmSchema.nullable().optional(),
     quiet_end_hhmm: HhmmSchema.nullable().optional(),
+    prayer_quiet_enabled: z.boolean().optional(),
+    prayer_quiet_windows: PrayerQuietWindowsSchema.optional(),
+    quiet_windows: QuietWindowsListSchema.optional(),
     digest_enabled: z.boolean().optional(),
     digest_hhmm: HhmmSchema.optional(),
     backup_reminder_enabled: z.boolean().optional(),
@@ -87,6 +96,7 @@ export type ImportRemapMode = z.infer<typeof ImportRemapModeSchema>;
 export const ImportChunkInputSchema = z.object({
   schema_version: z.literal(1),
   remap_mode: ImportRemapModeSchema.optional(),
+  replace_existing: z.boolean().optional(),
   bump_workspace_epoch: z.boolean().optional(),
   target_id_remap: z.record(z.string().uuid(), z.string().uuid()).optional(),
   probe_action_ids: z.array(z.string().uuid()).max(MAX_ACTIONS_PER_USER).optional(),
@@ -100,6 +110,10 @@ export const ImportChunkInputSchema = z.object({
   target_versions: z
     .array(TargetVersionSchema)
     .max(MAX_TARGET_VERSIONS_PER_USER)
+    .optional(),
+  alarm_rules: z
+    .array(AlarmRuleSchema)
+    .max(MAX_ALARM_RULES_PER_USER)
     .optional(),
   daily_logs: z.array(ImportDailyLogSchema).max(200).optional(),
 });

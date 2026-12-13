@@ -1,5 +1,11 @@
 import { z } from 'zod';
 import { AppBadgeModeSchema } from './badge';
+import {
+  AlarmRuleSchema,
+  cloneDefaultPrayerQuietWindows,
+  PrayerQuietWindowsSchema,
+  QuietWindowsListSchema,
+} from './scheduler/alarm-types';
 
 export const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export const HHMM_REGEX = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -170,6 +176,11 @@ export const AppSettingsSchema = z.object({
   web_push_enabled: z.boolean().default(true),
   app_badge_mode: AppBadgeModeSchema.default('current_period'),
   last_seen_changelog_version: z.string().nullable().default(null),
+  prayer_quiet_enabled: z.boolean().default(true),
+  prayer_quiet_windows: PrayerQuietWindowsSchema.default(() =>
+    cloneDefaultPrayerQuietWindows(),
+  ),
+  quiet_windows: QuietWindowsListSchema.default([]),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
 });
@@ -463,12 +474,14 @@ export const ExportSnapshotSchema = z.object({
   periods: z.array(PeriodSchema),
   actions: z.array(ActionSchema),
   target_versions: z.array(TargetVersionSchema),
+  alarm_rules: z.array(AlarmRuleSchema).optional(),
   daily_logs: z.array(DailyLogSchema),
   counts: z
     .object({
       periods: z.number().int().nonnegative(),
       actions: z.number().int().nonnegative(),
       target_versions: z.number().int().nonnegative(),
+      alarm_rules: z.number().int().nonnegative().optional(),
       daily_logs: z.number().int().nonnegative(),
     })
     .optional(),

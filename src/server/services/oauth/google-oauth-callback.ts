@@ -13,6 +13,10 @@ import {
   loadAuthSystemPolicy,
   writeSecurityNotification,
 } from '../auth-service';
+import {
+  NATIVE_OAUTH_STATE_PREFIX,
+  handleNativeGoogleCallback,
+} from './native-oauth-service';
 import { exchangeGoogleCodeForProfile } from './google-oauth-client';
 import {
   GOOGLE_OAUTH_COOKIE_MAX_AGE_SECONDS,
@@ -52,6 +56,20 @@ export async function handleGoogleCallback(params: {
     }
     return new Response(null, { status: 302, headers });
   };
+
+  // Route native OAuth callbacks (`state` prefixed with `nat_`) directly to DB-backed native handoff
+  const earlyUrl = new URL(req.url);
+  const earlyState = earlyUrl.searchParams.get('state')?.trim() ?? '';
+  if (earlyState.startsWith(NATIVE_OAUTH_STATE_PREFIX)) {
+    return handleNativeGoogleCallback({
+      req,
+      incomingState: earlyState,
+      requestId,
+      config,
+      supabase,
+      fetchImpl,
+    });
+  }
 
   // Parse state cookie FIRST so even cancelled/error exits respect intent=link redirect target
   const rawStateCookie = parseCookieHeader(

@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { apiFetch } from '../../../api/api-client';
+import { isNativeRuntime } from '../../../runtime/platform';
 import {
   formatDebugReportText,
   getDebugEvents,
@@ -57,7 +59,7 @@ export function HelpInstallSupportCard({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/config', { cache: 'no-store' })
+    apiFetch('/api/auth/config')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { support_url?: string | null } | null) => {
         if (
@@ -164,38 +166,40 @@ export function HelpInstallSupportCard({
             </button>
           </div>
         </div>
-        <div className="settings-row" data-testid="pwa-install-card">
-          <div className="settings-row-info">
-            <span className="settings-row-title">
-              تثبيت التطبيق على الجهاز (<bdi dir="ltr">PWA</bdi>)
-            </span>
-            <span className="settings-row-desc">
-              {isStandalonePwa
-                ? 'التطبيق مثبّت ويعمل في نافذة مستقلة مع دعم كامل دون إنترنت.'
-                : isIosSafari
-                  ? 'على آيفون (Safari): 1. اضغط زر المشاركة (Share) أسفل الشاشة — 2. اختر «إضافة إلى الشاشة الرئيسية» (Add to Home Screen).'
-                  : installPromptEvent
-                    ? 'ثبّت «جدول المحاسبة» على شاشتك الرئيسية لتسجيل أسرع وإشعارات أدق.'
-                    : 'لتثبيت التطبيق افتح قائمة المتصفح واختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».'}
-            </span>
+        {!isNativeRuntime() && (
+          <div className="settings-row" data-testid="pwa-install-card">
+            <div className="settings-row-info">
+              <span className="settings-row-title">
+                تثبيت التطبيق على الجهاز (<bdi dir="ltr">PWA</bdi>)
+              </span>
+              <span className="settings-row-desc">
+                {isStandalonePwa
+                  ? 'التطبيق مثبّت ويعمل في نافذة مستقلة مع دعم كامل دون إنترنت.'
+                  : isIosSafari
+                    ? 'على آيفون (Safari): 1. اضغط زر المشاركة (Share) أسفل الشاشة — 2. اختر «إضافة إلى الشاشة الرئيسية» (Add to Home Screen).'
+                    : installPromptEvent
+                      ? 'ثبّت «جدول المحاسبة» على شاشتك الرئيسية لتسجيل أسرع وإشعارات أدق.'
+                      : 'لتثبيت التطبيق افتح قائمة المتصفح واختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».'}
+              </span>
+            </div>
+            <div className="settings-row-control">
+              {isStandalonePwa ? (
+                <span className="rate-pill good">مثبّت على هذا الجهاز</span>
+              ) : installPromptEvent ? (
+                <button
+                  type="button"
+                  className="btn btn-live"
+                  data-testid="pwa-install-btn"
+                  onClick={() => {
+                    void handleInstallPwa();
+                  }}
+                >
+                  تثبيت التطبيق
+                </button>
+              ) : null}
+            </div>
           </div>
-          <div className="settings-row-control">
-            {isStandalonePwa ? (
-              <span className="rate-pill good">مثبّت على هذا الجهاز</span>
-            ) : installPromptEvent ? (
-              <button
-                type="button"
-                className="btn btn-live"
-                data-testid="pwa-install-btn"
-                onClick={() => {
-                  void handleInstallPwa();
-                }}
-              >
-                تثبيت التطبيق
-              </button>
-            ) : null}
-          </div>
-        </div>
+        )}
 
         <div className="settings-row" data-testid="support-report-card">
           <div className="settings-row-info">

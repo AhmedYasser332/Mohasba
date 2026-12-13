@@ -169,7 +169,11 @@ export async function revertInFlightToPendingOp(
   ctx: OutboxRuntimeContext,
   batchUserId: string,
   mutationIds: readonly string[],
-  options: { authError?: string | null; incrementFailure?: boolean } = {},
+  options: {
+    authError?: string | null;
+    incrementFailure?: boolean;
+    rollbackAttemptCount?: boolean;
+  } = {},
 ): Promise<void> {
   const nowMs = ctx.nowFn();
   await runReadWriteTx(
@@ -189,6 +193,9 @@ export async function revertInFlightToPendingOp(
           await outboxStore.put({
             ...item,
             state: 'pending',
+            attempt_count: options.rollbackAttemptCount
+              ? Math.max(0, item.attempt_count - 1)
+              : item.attempt_count,
             updated_at: nowMs,
           });
         }

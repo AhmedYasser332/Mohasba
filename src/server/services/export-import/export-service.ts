@@ -3,6 +3,7 @@ import type { ExportSnapshot } from '@/domain/types';
 import {
   fetchAppSettings,
   normalizeActionRow,
+  normalizeAlarmRuleRow,
   normalizePeriodRow,
   normalizeTargetVersionRow,
 } from '../../db/normalizers';
@@ -17,7 +18,7 @@ export async function buildFullExport(params: {
 }): Promise<ExportSnapshot> {
   const { supabase, userId } = params;
 
-  const [settings, periodsRes, actionsRes, targetsRes, daily_logs] =
+  const [settings, periodsRes, actionsRes, targetsRes, alarmRulesRes, daily_logs] =
     await Promise.all([
       fetchAppSettings(supabase, userId),
       supabase
@@ -38,6 +39,12 @@ export async function buildFullExport(params: {
         .eq('user_id', userId)
         .order('effective_from', { ascending: true })
         .order('id', { ascending: true }),
+      supabase
+        .from('alarm_rules')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
       fetchAllDailyLogsKeyset(supabase, userId),
     ]);
 
@@ -52,6 +59,11 @@ export async function buildFullExport(params: {
       `Export failed loading target_versions: ${targetsRes.error.message}`,
     );
   }
+  if (alarmRulesRes.error) {
+    throw new Error(
+      `Export failed loading alarm_rules: ${alarmRulesRes.error.message}`,
+    );
+  }
 
   const periods = (periodsRes.data ?? []).map((r) =>
     normalizePeriodRow(r as Record<string, unknown>),
@@ -62,6 +74,9 @@ export async function buildFullExport(params: {
   const target_versions = (targetsRes.data ?? []).map((r) =>
     normalizeTargetVersionRow(r as Record<string, unknown>),
   );
+  const alarm_rules = (alarmRulesRes.data ?? []).map((r) =>
+    normalizeAlarmRuleRow(r as Record<string, unknown>),
+  );
 
   return {
     schema_version: 1,
@@ -70,11 +85,13 @@ export async function buildFullExport(params: {
     periods,
     actions,
     target_versions,
+    alarm_rules,
     daily_logs,
     counts: {
       periods: periods.length,
       actions: actions.length,
       target_versions: target_versions.length,
+      alarm_rules: alarm_rules.length,
       daily_logs: daily_logs.length,
     },
   };
@@ -91,27 +108,34 @@ export async function buildStreamingExportStream(params: {
   const { supabase, userId } = params;
   const exportedAt = new Date().toISOString();
 
-  const [settings, periodsRes, actionsRes, targetsRes] = await Promise.all([
-    fetchAppSettings(supabase, userId),
-    supabase
-      .from('periods')
-      .select('*')
-      .eq('user_id', userId)
-      .order('sort_order', { ascending: true })
-      .order('id', { ascending: true }),
-    supabase
-      .from('actions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('sort_order', { ascending: true })
-      .order('id', { ascending: true }),
-    supabase
-      .from('target_versions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('effective_from', { ascending: true })
-      .order('id', { ascending: true }),
-  ]);
+  const [settings, periodsRes, actionsRes, targetsRes, alarmRulesRes] =
+    await Promise.all([
+      fetchAppSettings(supabase, userId),
+      supabase
+        .from('periods')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
+      supabase
+        .from('actions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
+      supabase
+        .from('target_versions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('effective_from', { ascending: true })
+        .order('id', { ascending: true }),
+      supabase
+        .from('alarm_rules')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
+    ]);
 
   if (periodsRes.error) {
     throw new Error(`Export failed loading periods: ${periodsRes.error.message}`);
@@ -124,6 +148,11 @@ export async function buildStreamingExportStream(params: {
       `Export failed loading target_versions: ${targetsRes.error.message}`,
     );
   }
+  if (alarmRulesRes.error) {
+    throw new Error(
+      `Export failed loading alarm_rules: ${alarmRulesRes.error.message}`,
+    );
+  }
 
   const periods = (periodsRes.data ?? []).map((r) =>
     normalizePeriodRow(r as Record<string, unknown>),
@@ -133,6 +162,9 @@ export async function buildStreamingExportStream(params: {
   );
   const target_versions = (targetsRes.data ?? []).map((r) =>
     normalizeTargetVersionRow(r as Record<string, unknown>),
+  );
+  const alarm_rules = (alarmRulesRes.data ?? []).map((r) =>
+    normalizeAlarmRuleRow(r as Record<string, unknown>),
   );
 
   const encoder = new TextEncoder();
@@ -152,6 +184,7 @@ export async function buildStreamingExportStream(params: {
             `,"periods":${JSON.stringify(periods)}` +
             `,"actions":${JSON.stringify(actions)}` +
             `,"target_versions":${JSON.stringify(target_versions)}` +
+            `,"alarm_rules":${JSON.stringify(alarm_rules)}` +
             `,"daily_logs":[`;
           controller.enqueue(encoder.encode(prefix));
           return;
@@ -163,6 +196,7 @@ export async function buildStreamingExportStream(params: {
             periods: periods.length,
             actions: actions.length,
             target_versions: target_versions.length,
+            alarm_rules: alarm_rules.length,
             daily_logs: totalLogs,
           };
           controller.enqueue(

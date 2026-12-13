@@ -3,6 +3,7 @@ import {
   parseServerTimingHeader,
   recordDebugEvent,
 } from '../../observability/debug-log';
+import { notifyClientUpdateRequired } from '../../runtime/client-update-bus';
 import {
   applySyncAckResultsOp,
   markBatchAttentionNeededOp,
@@ -179,6 +180,63 @@ export async function flushOutboxOp(
           return {
             ok: false,
             reason: 'auth_required' as const,
+            flushedCount,
+            appliedCount,
+            attentionCount,
+            remainingActiveCount: remaining,
+          };
+        }
+
+        // HTTP 426 CLIENT_UPDATE_REQUIRED: non-destructive pause (revert in_flight -> pending,
+        // 0 attempt increment, never attention_needed) so unsynced logs remain safe until updated.
+        if (response.status === 426) {
+          const headerMin = response.headers.get('x-mohasba-min-client-version');
+          const headerApp = response.headers.get('x-mohasba-app-version');
+          let minVer = headerMin ?? '2.2.0';
+          let appVer = headerApp;
+          let errMsg: string | null = null;
+          try {
+            const parsed426 = (await response.json()) as {
+              error?: {
+                message?: string;
+                details?: { min_client_version?: string; app_version?: string };
+              };
+            };
+            if (typeof parsed426?.error?.details?.min_client_version === 'string') {
+              minVer = parsed426.error.details.min_client_version;
+            }
+            if (typeof parsed426?.error?.details?.app_version === 'string') {
+              appVer = parsed426.error.details.app_version;
+            }
+            if (typeof parsed426?.error?.message === 'string') {
+              errMsg = parsed426.error.message;
+            }
+          } catch {
+            // ignore
+          }
+          recordDebugEvent({
+            level: 'warn',
+            kind: 'sync',
+            name: 'POST /api/sync',
+            status: 426,
+            netMs,
+            ...timing,
+            reqId,
+            detail: `CLIENT_UPDATE_REQUIRED (min=${minVer})`,
+          });
+          notifyClientUpdateRequired({
+            minClientVersion: minVer,
+            appVersion: appVer,
+            message: errMsg,
+          });
+          await revertInFlightToPendingOp(ctx, batchUserId, mutationIds, {
+            incrementFailure: false,
+            rollbackAttemptCount: true,
+          });
+          const remaining = await getActiveCount();
+          return {
+            ok: false,
+            reason: 'client_update_required' as const,
             flushedCount,
             appliedCount,
             attentionCount,
@@ -476,13 +534,15 @@ export async function drainBeforeCrudOp(
     reason:
       flushRes.reason === 'auth_required'
         ? 'auth_required'
-        : flushRes.reason === 'user_mismatch'
-          ? 'user_mismatch'
-          : flushRes.reason === 'workspace_epoch_mismatch'
-            ? 'workspace_epoch_mismatch'
-            : flushRes.reason === 'offline'
-              ? 'offline'
-              : 'network_error',
+        : flushRes.reason === 'client_update_required'
+          ? 'client_update_required'
+          : flushRes.reason === 'user_mismatch'
+            ? 'user_mismatch'
+            : flushRes.reason === 'workspace_epoch_mismatch'
+              ? 'workspace_epoch_mismatch'
+              : flushRes.reason === 'offline'
+                ? 'offline'
+                : 'network_error',
     ...(flushRes.serverWorkspaceEpoch !== undefined
       ? { serverWorkspaceEpoch: flushRes.serverWorkspaceEpoch }
       : {}),

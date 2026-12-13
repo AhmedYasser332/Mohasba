@@ -9,6 +9,7 @@ export * from './daily-wrapup';
 export * from './hijri';
 export * from './prayer-engine';
 export * from './reminders';
+export * from './scheduler';
 export * from './targets';
 export * from './lifecycle';
 export * from './qadaa';

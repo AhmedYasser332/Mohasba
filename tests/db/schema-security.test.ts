@@ -55,6 +55,9 @@ describe('Slice 0 + Multi-User 0006: mohasba-test schema, tenant composite FKs &
         'user_notifications',
         'user_announcement_reads',
         'user_recovery_codes',
+        'device_tokens',
+        'oauth_native_flows',
+        'alarm_rules',
       ];
       for (const table of tables) {
         const res = await fetch(`${supabaseUrl}/rest/v1/${table}?select=*`, {
@@ -133,6 +136,52 @@ describe('Slice 0 + Multi-User 0006: mohasba-test schema, tenant composite FKs &
             p_periods: [],
             p_actions: [],
             p_target_versions: [],
+            p_alarm_rules: [],
+            p_replace_alarm_rules: false,
+          },
+        },
+        {
+          fn: 'issue_device_token_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_token_id: '00000000-0000-4000-8000-000000000001',
+            p_token_hash: '0'.repeat(64),
+            p_session_version: 1,
+            p_device_label: 'Anon',
+            p_platform: 'android',
+            p_client_version: '2.2.0',
+            p_expires_at: '2027-01-01T00:00:00.000Z',
+            p_max_active: 20,
+          },
+        },
+        {
+          fn: 'advance_session_and_prune_devices_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_expected_version: 1,
+          },
+        },
+        {
+          fn: 'create_alarm_rule_atomic',
+          payload: {
+            p_user_id: dummyUserId,
+            p_rule: {},
+          },
+        },
+        {
+          fn: 'consume_oauth_native_ticket_atomic',
+          payload: {
+            p_ticket_hash: '0'.repeat(64),
+            p_computed_challenge: 'a'.repeat(43),
+            p_pending_token_hash: '1'.repeat(64),
+          },
+        },
+        {
+          fn: 'complete_oauth_native_register_atomic',
+          payload: {
+            p_pending_token_hash: '1'.repeat(64),
+            p_computed_challenge: 'a'.repeat(43),
+            p_username: 'anon_evil',
           },
         },
         {

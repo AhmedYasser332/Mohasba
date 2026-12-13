@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthUser } from '@/domain/auth-rules';
-import { APP_VERSION } from '@/domain/changelog';
+import { APP_VERSION, MIN_CLIENT_VERSION } from '@/domain/changelog';
+import type { AlarmRule } from '@/domain/scheduler';
 import {
   addDaysIso,
   parseIsoDateParts,
@@ -32,6 +33,7 @@ import {
   fetchAppSettings,
   fetchAppSettingsWithNtfySecrets,
   normalizeActionRow,
+  normalizeAlarmRuleRow,
   normalizeAppSettingsRow,
   normalizePeriodRow,
   normalizeTargetVersionRow,
@@ -54,6 +56,7 @@ const LAST_SEEN_THROTTLE_MS = 15 * 60 * 1000;
 export interface BootstrapResponse {
   server_now: string;
   app_version: string;
+  min_client_version: string;
   web_push_configured: boolean;
   user: AuthUser;
   ntfy_configured: boolean;
@@ -64,6 +67,7 @@ export interface BootstrapResponse {
   periods: Period[];
   actions: Action[];
   target_versions: TargetVersion[];
+  alarm_rules: AlarmRule[];
   daily_logs: DailyLog[];
 }
 
@@ -138,27 +142,34 @@ export async function getBootstrap(params: {
 
   const serverNow = new Date().toISOString();
 
-  const [settingsResult, periodsRes, actionsRes, targetsRes] = await Promise.all([
-    fetchAppSettingsWithNtfySecrets(supabase, userId),
-    supabase
-      .from('periods')
-      .select('*')
-      .eq('user_id', userId)
-      .order('sort_order', { ascending: true })
-      .order('id', { ascending: true }),
-    supabase
-      .from('actions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('sort_order', { ascending: true })
-      .order('id', { ascending: true }),
-    supabase
-      .from('target_versions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('effective_from', { ascending: true })
-      .order('id', { ascending: true }),
-  ]);
+  const [settingsResult, periodsRes, actionsRes, targetsRes, alarmRulesRes] =
+    await Promise.all([
+      fetchAppSettingsWithNtfySecrets(supabase, userId),
+      supabase
+        .from('periods')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
+      supabase
+        .from('actions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
+      supabase
+        .from('target_versions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('effective_from', { ascending: true })
+        .order('id', { ascending: true }),
+      supabase
+        .from('alarm_rules')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true }),
+    ]);
   const { settings, ntfyTopicUrlDb, ntfyAccessTokenDb } = settingsResult;
 
   if (periodsRes.error) {
@@ -172,6 +183,11 @@ export async function getBootstrap(params: {
       `Failed loading target_versions: ${targetsRes.error.message}`,
     );
   }
+  if (alarmRulesRes.error) {
+    throw new Error(
+      `Failed loading alarm_rules: ${alarmRulesRes.error.message}`,
+    );
+  }
 
   const periods = (periodsRes.data ?? []).map((r) =>
     normalizePeriodRow(r as Record<string, unknown>),
@@ -181,6 +197,9 @@ export async function getBootstrap(params: {
   );
   const target_versions = (targetsRes.data ?? []).map((r) =>
     normalizeTargetVersionRow(r as Record<string, unknown>),
+  );
+  const alarm_rules = (alarmRulesRes.data ?? []).map((r) =>
+    normalizeAlarmRuleRow(r as Record<string, unknown>),
   );
 
   let daily_logs: DailyLog[];
@@ -250,6 +269,7 @@ export async function getBootstrap(params: {
   return {
     server_now: serverNow,
     app_version: APP_VERSION,
+    min_client_version: config?.minClientVersion ?? MIN_CLIENT_VERSION,
     web_push_configured: config ? isWebPushConfigured(config) : false,
     user: normalizeBootstrapUser(user),
     ...ntfyMeta,
@@ -257,6 +277,7 @@ export async function getBootstrap(params: {
     periods,
     actions,
     target_versions,
+    alarm_rules,
     daily_logs,
   };
 }

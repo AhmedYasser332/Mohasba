@@ -1,15 +1,18 @@
 'use client';
 
 import { useCallback, useEffect } from 'react';
+import { apiFetch } from '../api/api-client';
 import { resetClientDbHandle } from '../db/idb';
 import { isIosNonStandalone, registerServiceWorker } from '../pwa/register-sw';
+import { isNativeRuntime } from '../runtime/platform';
+import { hydrateServerOriginFromIdb } from '../runtime/server-config';
+import { clearStoredDeviceToken } from '../runtime/token-storage';
 import {
   SYNC_BROADCAST_CHANNEL,
   type FlushResult,
   type OutboxEngine,
   type SyncBroadcastMessage,
 } from '../sync/outbox-engine';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 import {
   MAX_DELTA_BOOTSTRAP_AGE_MS,
   VISIBILITY_PULL_THROTTLE_MS,
@@ -116,7 +119,7 @@ export function useProviderLifecycle({
       });
     };
 
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && !isNativeRuntime()) {
       const scheduleIdle = () => {
         if (typeof window.requestIdleCallback === 'function') {
           const idleId = window.requestIdleCallback(
@@ -140,6 +143,9 @@ export function useProviderLifecycle({
 
     const boot = async () => {
       try {
+        if (isNativeRuntime()) {
+          await hydrateServerOriginFromIdb(engine.dbName);
+        }
         const initialState = await syncStateFromIdb();
         const onlineNow =
           typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
@@ -152,11 +158,14 @@ export function useProviderLifecycle({
         if (initialState.pendingLogout) {
           if (onlineNow) {
             try {
-              const logoutRes = await fetchWithTimeout('/api/logout', {
-                method: 'POST',
-                credentials: 'same-origin',
-              });
+              const logoutRes = await apiFetch(
+                isNativeRuntime() ? '/api/auth/native/logout' : '/api/logout',
+                { method: 'POST' },
+              );
               if (logoutRes.ok || logoutRes.status === 401) {
+                if (isNativeRuntime()) {
+                  await clearStoredDeviceToken().catch(() => {});
+                }
                 await engine.setPendingLogout(false);
               }
             } catch {
@@ -227,11 +236,14 @@ export function useProviderLifecycle({
         const state = await engine.readHydrationState();
         if (state.pendingLogout) {
           try {
-            const res = await fetchWithTimeout('/api/logout', {
-              method: 'POST',
-              credentials: 'same-origin',
-            });
+            const res = await apiFetch(
+              isNativeRuntime() ? '/api/auth/native/logout' : '/api/logout',
+              { method: 'POST' },
+            );
             if (res.ok || res.status === 401) {
+              if (isNativeRuntime()) {
+                await clearStoredDeviceToken().catch(() => {});
+              }
               await engine.setPendingLogout(false);
             }
           } catch {

@@ -7,8 +7,8 @@ import {
   type MergeTemplatePayload,
 } from '../../store/mohasba-provider';
 import { runChunkedBackupImport } from '../../sync/import-runner';
+import { apiFetch } from '../../api/api-client';
 import { downloadBlobFile, downloadJsonBlob } from '../../utils/download';
-import { fetchWithTimeout } from '../../utils/fetch-with-timeout';
 import { IconDownload, IconPlus, IconTrash, IconUpload } from '../icons';
 import { BackupAuditLogsPanel } from './backup/backup-audit-logs-panel';
 import { BackupDiagnosticsPanel } from './backup/backup-diagnostics-panel';
@@ -85,14 +85,7 @@ export function BackupAuditSection({
     setBackupFeedback(null);
     try {
       await drainBeforeCrud();
-      const res = await fetchWithTimeout(
-        '/api/export',
-        {
-          method: 'GET',
-          credentials: 'same-origin',
-        },
-        60_000,
-      );
+      const res = await apiFetch('/api/export', { method: 'GET' }, 60_000);
       if (!res.ok) {
         setBackupFeedback({
           text: `تعذر تصدير النسخة الكاملة (HTTP ${res.status}).`,
@@ -201,6 +194,9 @@ export function BackupAuditSection({
         actionsCount: Array.isArray(parsed.actions) ? parsed.actions.length : 0,
         targetsCount: Array.isArray(parsed.target_versions)
           ? parsed.target_versions.length
+          : 0,
+        alarmRulesCount: Array.isArray(parsed.alarm_rules)
+          ? parsed.alarm_rules.length
           : 0,
         logsCount: Array.isArray(parsed.daily_logs)
           ? parsed.daily_logs.length

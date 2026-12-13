@@ -1,6 +1,6 @@
 'use client';
 
-import dynamic from 'next/dynamic';
+import { lazyView } from '../runtime/lazy-view';
 import React, {
   useCallback,
   useEffect,
@@ -17,6 +17,7 @@ import {
   resolveEffectiveShortcuts,
   shouldShowWhatsNewModal,
 } from '@/domain';
+import { checkAppForUpdates } from '../runtime/update-checker';
 import { useMohasba } from '../store/mohasba-provider';
 import {
   installGlobalDebugErrorHandlers,
@@ -29,6 +30,7 @@ import {
   useFontScalePrefs,
 } from '../utils/font-scale-prefs';
 import { AnnouncementBanner, AnnouncementModal } from './announcement-banner';
+import { ClientUpdateModal } from './shell/client-update-modal';
 import type { BellInboxTab } from './bell-inbox';
 import { CelebrationLayer } from './celebration-layer';
 import type { CellEditorTarget } from './cell-editor-dialog';
@@ -61,26 +63,23 @@ const ViewChunkLoading = () => (
   </section>
 );
 
-const AuthGate = dynamic(
+const AuthGate = lazyView(
   () => import('./auth-gate').then((m) => m.AuthGate),
-  { loading: ViewChunkLoading },
+  ViewChunkLoading,
 );
-const OnboardingWizard = dynamic(
+const OnboardingWizard = lazyView(
   () =>
     import('./onboarding/onboarding-wizard').then((m) => m.OnboardingWizard),
-  { loading: ViewChunkLoading },
+  ViewChunkLoading,
 );
-const OnboardingTutorial = dynamic(
-  () => import('./onboarding-tutorial').then((m) => m.OnboardingTutorial),
-  { ssr: false },
+const OnboardingTutorial = lazyView(() =>
+  import('./onboarding-tutorial').then((m) => m.OnboardingTutorial),
 );
-const CellEditorDialog = dynamic(
-  () => import('./cell-editor-dialog').then((m) => m.CellEditorDialog),
-  { ssr: false },
+const CellEditorDialog = lazyView(() =>
+  import('./cell-editor-dialog').then((m) => m.CellEditorDialog),
 );
-const WhatsNewModal = dynamic(
-  () => import('./whats-new-modal').then((m) => m.WhatsNewModal),
-  { ssr: false },
+const WhatsNewModal = lazyView(() =>
+  import('./whats-new-modal').then((m) => m.WhatsNewModal),
 );
 
 export function MohasbaAppShell() {
@@ -296,46 +295,13 @@ export function MohasbaAppShell() {
   }, []);
 
   const handleCheckForUpdates = useCallback(() => {
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    void checkAppForUpdates(swUpdateAvailable).then((outcome) => {
       setSignedOutNotice(false);
-      setShellMessageIsError(false);
-      setShellMessageAutoClear(true);
-      setShellMessage('أنت تستخدم أحدث إصدار متاح من التطبيق.');
+      setShellMessageIsError(outcome.isError);
+      setShellMessageAutoClear(outcome.autoClear);
+      setShellMessage(outcome.message);
       setShellMessageSeq((seq) => seq + 1);
-      return;
-    }
-    void navigator.serviceWorker
-      .getRegistration()
-      .then(async (reg) => {
-        if (!reg) {
-          setSignedOutNotice(false);
-          setShellMessageIsError(false);
-          setShellMessageAutoClear(true);
-          setShellMessage('أنت تستخدم أحدث إصدار متاح من التطبيق.');
-          setShellMessageSeq((seq) => seq + 1);
-          return;
-        }
-        await reg.update();
-        setSignedOutNotice(false);
-        setShellMessageIsError(false);
-        if (reg.waiting || swUpdateAvailable) {
-          setShellMessageAutoClear(false);
-          setShellMessage(
-            'يتوفر تحديث جديد — اضغط «تحديث الآن» في أعلى الصفحة.',
-          );
-        } else {
-          setShellMessageAutoClear(true);
-          setShellMessage('تم التحقق — تطبيقك محدّث على آخر إصدار.');
-        }
-        setShellMessageSeq((seq) => seq + 1);
-      })
-      .catch(() => {
-        setSignedOutNotice(false);
-        setShellMessageIsError(true);
-        setShellMessageAutoClear(true);
-        setShellMessage('تعذر التحقق من التحديثات حالياً — حاول لاحقاً.');
-        setShellMessageSeq((seq) => seq + 1);
-      });
+    });
   }, [swUpdateAvailable]);
 
   useEffect(() => {
@@ -868,6 +834,8 @@ export function MohasbaAppShell() {
           }}
         />
       )}
+
+      <ClientUpdateModal />
     </div>
   );
 }

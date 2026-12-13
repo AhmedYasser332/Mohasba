@@ -9,6 +9,7 @@ const eslintConfig = [
       '.next/**',
       'out/**',
       'build/**',
+      'dist-native/**',
       'next-env.d.ts',
       'playwright-report/**',
       'test-results/**',
@@ -66,6 +67,47 @@ const eslintConfig = [
             { name: 'server-only', message: 'src/client/* cannot import server-only.' },
           ],
           patterns: [
+            {
+              group: ['next', 'next/*'],
+              message:
+                'src/client/* must stay framework-agnostic for Vite Native builds (use lazyView / LegalDocumentLinks instead of next/*).',
+            },
+            {
+              group: ['@/server/*', '../server/*', '../../server/*', '../../../server/*'],
+              message: 'src/client/* must never import src/server/*.',
+            },
+            {
+              group: ['@supabase/*'],
+              message: 'Client code must never import @supabase/* directly.',
+            },
+            {
+              group: ['**/fetch-with-timeout', '../utils/fetch-with-timeout', '../../utils/fetch-with-timeout', '../../../utils/fetch-with-timeout'],
+              message: 'Use apiFetch/apiFetchJson from src/client/api/api-client.ts instead of fetchWithTimeout directly.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: [
+      'src/client/api/api-client.ts',
+      'src/client/runtime/server-config.ts',
+      'src/client/components/settings/ntfy-section.tsx',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'server-only', message: 'src/client/* cannot import server-only.' },
+          ],
+          patterns: [
+            {
+              group: ['next', 'next/*'],
+              message:
+                'src/client/* must stay framework-agnostic for Vite Native builds.',
+            },
             {
               group: ['@/server/*', '../server/*', '../../server/*', '../../../server/*'],
               message: 'src/client/* must never import src/server/*.',

@@ -270,6 +270,18 @@ export async function updateOwnerUser(params: {
   }
 
   if (patch.is_active === false) {
+    const { error: deviceRevokeErr } = await supabase
+      .from('device_tokens')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('user_id', targetUserId)
+      .is('revoked_at', null);
+
+    if (deviceRevokeErr) {
+      throw new Error(
+        `Failed to revoke suspended user's device tokens: ${deviceRevokeErr.message}`,
+      );
+    }
+
     const { error: pushDelErr } = await supabase
       .from('push_subscriptions')
       .delete()

@@ -314,6 +314,47 @@ function createAuthMockSupabase(options: MockDbOptions = {}) {
     if (options.rpcImpl) {
       return options.rpcImpl(fn, args);
     }
+    if (fn === 'advance_session_and_prune_devices_atomic') {
+      const u = users.find((x) => x.id === args.p_user_id);
+      if (!u || u.is_active !== true) {
+        return { data: { outcome: 'inactive' }, error: null };
+      }
+      if (Number(u.session_version ?? 1) !== Number(args.p_expected_version)) {
+        return { data: { outcome: 'version_conflict' }, error: null };
+      }
+      const nextVer = Number(u.session_version ?? 1) + 1;
+      u.session_version = nextVer;
+      if (typeof args.p_new_password_hash === 'string') {
+        u.password_hash = args.p_new_password_hash;
+      }
+      const keepEp =
+        typeof args.p_keep_push_endpoint === 'string' &&
+        args.p_keep_push_endpoint.trim().length > 0
+          ? args.p_keep_push_endpoint.trim()
+          : null;
+      if (keepEp) {
+        for (const sub of pushSubscriptions) {
+          if (sub.user_id === u.id && sub.endpoint === keepEp) {
+            sub.session_version = nextVer;
+          }
+        }
+      }
+      for (let i = pushSubscriptions.length - 1; i >= 0; i -= 1) {
+        const sub = pushSubscriptions[i]!;
+        if (sub.user_id === u.id && Number(sub.session_version) < nextVer) {
+          pushSubscriptions.splice(i, 1);
+        }
+      }
+      return {
+        data: {
+          outcome: 'ok',
+          session_version: nextVer,
+          revoked_devices: 0,
+          pruned_push_subscriptions: 0,
+        },
+        error: null,
+      };
+    }
     if (fn === 'consume_reset_token_and_reset_password_atomic') {
       const u = users.find((x) => x.id === args.p_user_id);
       if (!u || u.is_active !== true) {
@@ -404,8 +445,18 @@ describe('v2.1 Health & Auth Config', () => {
         }),
       );
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { ok: boolean; app_version: string; db: string };
-      expect(body).toEqual({ ok: true, app_version: APP_VERSION, db: 'ok' });
+      const body = (await res.json()) as {
+        ok: boolean;
+        app_version: string;
+        min_client_version: string;
+        db: string;
+      };
+      expect(body).toEqual({
+        ok: true,
+        app_version: APP_VERSION,
+        min_client_version: '2.2.0',
+        db: 'ok',
+      });
 
       spy.mockReturnValue({
         from: () => ({
@@ -441,12 +492,14 @@ describe('v2.1 Health & Auth Config', () => {
       registration_mode: 'open',
       allowed_auth_methods: 'google_only',
       app_version: APP_VERSION,
+      min_client_version: '2.2.0',
       support_url: null,
     });
     expect(Object.keys(res).sort()).toEqual([
       'allowed_auth_methods',
       'app_version',
       'google_enabled',
+      'min_client_version',
       'registration_mode',
       'support_url',
     ]);
@@ -730,17 +783,14 @@ describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Un
       expect(res.user.has_password).toBe(true);
     }
 
-    const pushOps = mockGoogleOnly.ops.filter(
-      (o) => o.table === 'push_subscriptions',
+    const rpcCall = mockGoogleOnly.rpcCalls.find(
+      (c) => c.fn === 'advance_session_and_prune_devices_atomic',
     );
-    expect(pushOps.length).toBe(2);
-    expect(pushOps[0]?.op).toBe('update');
-    expect(pushOps[0]?.payload).toEqual({ session_version: 3 });
-    expect(pushOps[0]?.filters['in:endpoint']).toEqual([
-      'https://push.example.com/sub/current',
-    ]);
-    expect(pushOps[1]?.op).toBe('delete');
-    expect(pushOps[1]?.filters['lt:session_version']).toBe(3);
+    expect(rpcCall?.args).toMatchObject({
+      p_user_id: USER_ID,
+      p_expected_version: 2,
+      p_keep_push_endpoint: 'https://push.example.com/sub/current',
+    });
 
     expect(mockGoogleOnly.notifications.length).toBe(1);
     expect(mockGoogleOnly.notifications[0]?.kind).toBe('security');
@@ -796,10 +846,15 @@ describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Un
     });
     expect(res.ok).toBe(true);
 
-    const pushOps = mock.ops.filter((o) => o.table === 'push_subscriptions');
-    expect(pushOps.map((o) => o.op)).toEqual(['update', 'delete']);
-    expect(pushOps[0]?.payload).toEqual({ session_version: 5 });
-    expect(pushOps[1]?.filters['lt:session_version']).toBe(5);
+    const rpcCall = mock.rpcCalls.find(
+      (c) => c.fn === 'advance_session_and_prune_devices_atomic',
+    );
+    expect(rpcCall?.args).toMatchObject({
+      p_user_id: USER_ID,
+      p_expected_version: 4,
+      p_keep_push_endpoint: 'https://push.example.com/sub/my-device',
+      p_new_password_hash: null,
+    });
     expect(mock.notifications.length).toBe(1);
     expect(mock.notifications[0]?.kind).toBe('security');
   });
@@ -845,12 +900,14 @@ describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Un
     });
     expect(res.ok).toBe(true);
 
-    const pushOps = mock.ops.filter((o) => o.table === 'push_subscriptions');
-    expect(pushOps.map((o) => o.op)).toEqual(['update', 'delete']);
-    expect(pushOps[0]?.filters['in:endpoint']).toEqual([
-      nonCanonicalVariant,
-      canonicalEndpoint,
-    ]);
+    const rpcCall = mock.rpcCalls.find(
+      (c) => c.fn === 'advance_session_and_prune_devices_atomic',
+    );
+    expect(rpcCall?.args).toMatchObject({
+      p_user_id: USER_ID,
+      p_expected_version: 4,
+      p_keep_push_endpoint: canonicalEndpoint,
+    });
     expect(mock.pushSubscriptions).toEqual([
       {
         id: 'sub-current',

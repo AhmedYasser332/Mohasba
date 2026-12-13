@@ -196,6 +196,44 @@ export async function runDailyMaintenanceIfNeeded(params: {
     }
   }
 
+  // Daily prune of expired native OAuth flows (>1h) & stale/revoked device tokens (>7d)
+  const nativeOAuthCutoffIso = new Date(nowMs - 60 * 60_000).toISOString();
+  const staleDeviceCutoffIso = new Date(nowMs - 7 * 86_400_000).toISOString();
+  try {
+    const [oauthPruneRes, expiredDeviceRes, revokedDeviceRes] = await Promise.all([
+      supabase
+        .from('oauth_native_flows')
+        .delete()
+        .lt('expires_at', nativeOAuthCutoffIso),
+      supabase
+        .from('device_tokens')
+        .delete()
+        .lt('expires_at', staleDeviceCutoffIso),
+      supabase
+        .from('device_tokens')
+        .delete()
+        .lt('revoked_at', staleDeviceCutoffIso),
+    ]);
+    for (const [step, res] of [
+      ['oauth_native_flows', oauthPruneRes],
+      ['device_tokens_expired', expiredDeviceRes],
+      ['device_tokens_revoked', revokedDeviceRes],
+    ] as const) {
+      if (res?.error && res.error.code !== 'PGRST205') {
+        await writeAuditLog(supabase, {
+          level: 'WARN',
+          category: 'CRON',
+          event_name: 'native_table_prune_warn',
+          request_id: requestId,
+          summary: `Non-fatal maintenance prune error on ${step}: ${res.error.message}`,
+          context: { step, code: res.error.code ?? null },
+        });
+      }
+    }
+  } catch {
+    // Non-fatal on pre-0014 test mocks without native tables
+  }
+
   const trimAuditRes = await supabase.rpc('trim_audit_logs_if_needed', {
     p_max_rows: 35000,
     p_emergency_bytes: 104857600,

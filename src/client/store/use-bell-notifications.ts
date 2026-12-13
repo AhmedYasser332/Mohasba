@@ -5,8 +5,8 @@ import {
   type AnnouncementItem,
   type BellNotificationItem,
 } from '@/domain';
+import { apiFetch } from '../api/api-client';
 import type { OutboxEngine } from '../sync/outbox-engine';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 import type { AuthStatus, ProviderCoreRefs } from './mohasba-store-types';
 
 interface UseBellNotificationsParams {
@@ -53,7 +53,7 @@ export function useBellNotifications({
       setBellLoading(true);
     }
     try {
-      const res = await fetchWithTimeout('/api/notifications', {
+      const res = await apiFetch('/api/notifications', {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -103,7 +103,7 @@ export function useBellNotifications({
       mark_all_read?: boolean;
     }): Promise<void> => {
       try {
-        const res = await fetchWithTimeout('/api/notifications/read', {
+        const res = await apiFetch('/api/notifications/read', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

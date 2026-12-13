@@ -2,9 +2,10 @@
 
 import { useCallback, useMemo } from 'react';
 import type { AuthUser } from '@/domain';
+import { apiFetch } from '../api/api-client';
 import { clearDebugEvents } from '../observability/debug-log';
+import { clearStoredDeviceToken } from '../runtime/token-storage';
 import type { OutboxEngine } from '../sync/outbox-engine';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 import {
   clearBrowserAppBadge,
   clearUiLocalStorageKeys,
@@ -62,7 +63,7 @@ export function useAccountActions({
       displayName: string | null,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
-        const res = await fetchWithTimeout('/api/auth/profile', {
+        const res = await apiFetch('/api/auth/profile', {
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
@@ -109,7 +110,7 @@ export function useAccountActions({
   > => {
     try {
       const currentPushEndpoint = await getCurrentBrowserPushEndpoint();
-      const res = await fetchWithTimeout('/api/auth/signout-all', {
+      const res = await apiFetch('/api/auth/signout-all', {
         method: 'POST',
         headers: {
           'X-Requested-With': 'fetch',
@@ -170,7 +171,7 @@ export function useAccountActions({
       currentPassword: string,
     ): Promise<CrudResponse<{ authorize_url: string }>> => {
       try {
-        const res = await fetchWithTimeout('/api/auth/google/link-start', {
+        const res = await apiFetch('/api/auth/google/link-start', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -214,7 +215,7 @@ export function useAccountActions({
       currentPassword: string,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
-        const res = await fetchWithTimeout('/api/auth/google/unlink', {
+        const res = await apiFetch('/api/auth/google/unlink', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -267,7 +268,7 @@ export function useAccountActions({
       confirm_username?: string;
     }): Promise<CrudResponse<{ ok: true }>> => {
       try {
-        const res = await fetchWithTimeout('/api/auth/account', {
+        const res = await apiFetch('/api/auth/account', {
           method: 'DELETE',
           headers: {
             'Content-Type': 'application/json',
@@ -308,6 +309,7 @@ export function useAccountActions({
           await inFlightBootstrapRef.current.catch(() => {});
         }
         clearBrowserAppBadge();
+        await clearStoredDeviceToken().catch(() => {});
         await engine.wipeForAccountSwitch({
           nextUser: null,
           pendingLogout: false,
@@ -363,7 +365,7 @@ export function useAccountActions({
         if (currentPushEndpoint) {
           body.current_push_endpoint = currentPushEndpoint;
         }
-        const res = await fetchWithTimeout('/api/auth/change-password', {
+        const res = await apiFetch('/api/auth/change-password', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

@@ -2,6 +2,7 @@ import type React from 'react';
 import type {
   Action,
   ActiveWindowResolution,
+  AlarmRule,
   AnnouncementItem,
   AppSettings,
   AuthUser,
@@ -180,6 +181,7 @@ export interface MohasbaContextValue {
   periods: Period[];
   actions: Action[];
   targetVersions: TargetVersion[];
+  alarmRules: AlarmRule[];
   logs: LocalDailyLog[];
   logsByKey: ReadonlyMap<string, LocalDailyLog>;
   outbox: OutboxItem[];
@@ -340,6 +342,16 @@ export interface MohasbaContextValue {
     id: string,
     options?: { optimistic?: boolean },
   ) => Promise<CrudResponse>;
+  createAlarmRule: (
+    input: Record<string, unknown>,
+  ) => Promise<CrudResponse<{ alarm_rule: AlarmRule }>>;
+  updateAlarmRule: (
+    id: string,
+    patch: Record<string, unknown>,
+  ) => Promise<CrudResponse<{ alarm_rule: AlarmRule }>>;
+  deleteAlarmRule: (
+    id: string,
+  ) => Promise<CrudResponse<{ ok: true; deleted_id: string }>>;
   reorderSchema: (
     input: Record<string, unknown>,
     options?: { optimistic?: boolean },

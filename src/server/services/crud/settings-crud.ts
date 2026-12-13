@@ -1,6 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { AppBadgeModeSchema } from '@/domain/badge';
 import {
+  PrayerQuietWindowsSchema,
+  QuietWindowsListSchema,
+  mirrorSleepQuietWithLegacy,
+} from '@/domain/scheduler';
+import {
   AsrMadhhabSchema,
   AuditLogCategorySchema,
   AuditLogLevelSchema,
@@ -20,6 +25,7 @@ import { z } from 'zod';
 import {
   buildNtfyStatusMeta,
   extractNtfySecretsFromRow,
+  fetchAppSettings,
   normalizeAppSettingsRow,
 } from '../../db/normalizers';
 import { ServiceError } from '../../errors';
@@ -44,6 +50,9 @@ export const SettingsPatchSchema = z
     ntfy_master_enabled: z.boolean().optional(),
     quiet_start_hhmm: HhmmSchema.nullable().optional(),
     quiet_end_hhmm: HhmmSchema.nullable().optional(),
+    prayer_quiet_enabled: z.boolean().optional(),
+    prayer_quiet_windows: PrayerQuietWindowsSchema.optional(),
+    quiet_windows: QuietWindowsListSchema.optional(),
     digest_enabled: z.boolean().optional(),
     digest_hhmm: HhmmSchema.optional(),
     backup_reminder_enabled: z.boolean().optional(),
@@ -90,6 +99,33 @@ export async function updateSettings(params: {
     ...safePatch,
     updated_at: new Date().toISOString(),
   };
+
+  const touchesQuietMirror =
+    patch.quiet_start_hhmm !== undefined ||
+    patch.quiet_end_hhmm !== undefined ||
+    patch.quiet_windows !== undefined;
+
+  if (touchesQuietMirror) {
+    const existing = await fetchAppSettings(supabase, userId);
+    const mirrored = mirrorSleepQuietWithLegacy({
+      existingQuietWindows: existing.quiet_windows,
+      existingLegacyStart: existing.quiet_start_hhmm,
+      existingLegacyEnd: existing.quiet_end_hhmm,
+      patchQuietWindows: patch.quiet_windows,
+      patchLegacyStart: patch.quiet_start_hhmm,
+      patchLegacyEnd: patch.quiet_end_hhmm,
+    });
+    if (!mirrored.ok) {
+      throw new ServiceError(
+        409,
+        mirrored.errorCode,
+        'Maximum of 20 quiet windows reached; remove an existing window before adding sleep quiet hours.',
+      );
+    }
+    dbPatch.quiet_start_hhmm = mirrored.quiet_start_hhmm;
+    dbPatch.quiet_end_hhmm = mirrored.quiet_end_hhmm;
+    dbPatch.quiet_windows = mirrored.quiet_windows;
+  }
 
   if (ntfy_topic_url !== undefined) {
     if (ntfy_topic_url === null || ntfy_topic_url.trim() === '') {

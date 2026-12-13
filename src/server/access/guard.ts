@@ -1,18 +1,43 @@
-import { isIP } from 'node:net';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { ClientIpHeaderMode, RuntimeConfig } from '../config';
+import type { RuntimeConfig } from '../config';
 import { jsonError } from '../http/response';
-import { fromBase64Url, toBase64Url, toHex } from '../security/encoding';
+import { verifyDeviceBearerToken } from '../services/auth/device-token-service';
+import {
+  SESSION_COOKIE_NAME,
+  buildLogoutSetCookieHeader,
+  constantTimeStringEqual,
+  isSetupIncomplete,
+  parseCookieHeader,
+  verifySessionToken,
+} from './session-cookie';
 
-export const SESSION_COOKIE_NAME = 'mohasba_session';
-export const SESSION_MAX_AGE_SECONDS = 180 * 24 * 60 * 60; // 15552000 (180 days)
-export const MIN_PRODUCTION_SESSION_SECRET_LEN = 32;
+export {
+  MIN_PRODUCTION_SESSION_SECRET_LEN,
+  SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
+  buildLogoutSetCookieHeader,
+  buildSessionSetCookieHeader,
+  constantTimeStringEqual,
+  createSessionToken,
+  getEffectiveSessionSecret,
+  isHttpsContext,
+  isSetupIncomplete,
+  parseCookieHeader,
+  verifySessionToken,
+} from './session-cookie';
 
-const DEV_FALLBACK_SESSION_SECRET =
-  'dev-only-mohasba-session-secret-not-for-production';
-
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export {
+  RATE_LIMIT_POLICIES,
+  checkRateLimitBucket,
+  clearRateLimitBucket,
+  extractClientIp,
+  hashClientIp,
+  hashRateLimitInput,
+  recordRateLimitFailure,
+  resolveClientIpForRateLimit,
+  resolveHashedClientIp,
+  type RateLimitPolicy,
+} from './rate-limit';
 
 export interface AuthenticatedUser {
   id: string;
@@ -24,6 +49,9 @@ export interface AuthenticatedUser {
   googleLinked: boolean;
   googleEmail: string | null;
   lastSeenAt?: string | null;
+  authMode?: 'cookie' | 'bearer';
+  deviceTokenId?: string | null;
+  reauthVerifiedUntil?: string | null;
 }
 
 export function requireOwner(
@@ -39,490 +67,6 @@ export function requireOwner(
     });
   }
   return null;
-}
-
-export interface RateLimitPolicy {
-  maxAttempts: number;
-  lockMs: number;
-  windowMs: number;
-}
-
-export const RATE_LIMIT_POLICIES = {
-  registerIp: {
-    maxAttempts: 5,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
-  signupVelocityIp: {
-    maxAttempts: 3,
-    lockMs: 60 * 60_000,
-    windowMs: 60 * 60_000,
-  },
-  signupVelocityGlobalOpen: {
-    maxAttempts: 30,
-    lockMs: 30 * 60_000,
-    windowMs: 60 * 60_000,
-  },
-  loginIpUser: {
-    maxAttempts: 5,
-    lockMs: 60_000,
-    windowMs: 15 * 60_000,
-  },
-  loginIp: {
-    maxAttempts: 25,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
-  loginUser: {
-    maxAttempts: 20,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
-  pwChangeUser: {
-    maxAttempts: 5,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
-  resetIp: {
-    maxAttempts: 10,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
-  resetIpUser: {
-    maxAttempts: 5,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
-  resetUser: {
-    maxAttempts: 5,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
-  pushTestUser: {
-    maxAttempts: 5,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
-  ntfyTestUser: {
-    maxAttempts: 5,
-    lockMs: 15 * 60_000,
-    windowMs: 15 * 60_000,
-  },
-  pushSubscribeUser: {
-    maxAttempts: 15,
-    lockMs: 15 * 60_000,
-    windowMs: 15 * 60_000,
-  },
-  exportUser: {
-    maxAttempts: 5,
-    lockMs: 15 * 60_000,
-    windowMs: 15 * 60_000,
-  },
-  importUser: {
-    maxAttempts: 30,
-    lockMs: 15 * 60_000,
-    windowMs: 15 * 60_000,
-  },
-  importContinueUser: {
-    maxAttempts: 600,
-    lockMs: 5 * 60_000,
-    windowMs: 15 * 60_000,
-  },
-  settingsNtfyUser: {
-    maxAttempts: 15,
-    lockMs: 5 * 60_000,
-    windowMs: 15 * 60_000,
-  },
-  googleAuthIp: {
-    maxAttempts: 20,
-    lockMs: 15 * 60_000,
-    windowMs: 15 * 60_000,
-  },
-} as const satisfies Record<string, RateLimitPolicy>;
-
-const encoder = new TextEncoder();
-
-/**
- * Constant-time equality over SHA-256 digests so string length & prefix never leak via timing.
- */
-export async function constantTimeStringEqual(
-  a: string,
-  b: string,
-): Promise<boolean> {
-  const [hashA, hashB] = await Promise.all([
-    crypto.subtle.digest('SHA-256', encoder.encode(a)),
-    crypto.subtle.digest('SHA-256', encoder.encode(b)),
-  ]);
-  const bytesA = new Uint8Array(hashA);
-  const bytesB = new Uint8Array(hashB);
-  let diff = 0;
-  for (let i = 0; i < bytesA.length; i += 1) {
-    diff |= (bytesA[i] ?? 0) ^ (bytesB[i] ?? 0);
-  }
-  return diff === 0;
-}
-
-export function getEffectiveSessionSecret(config: RuntimeConfig): string {
-  if (config.sessionSecret && config.sessionSecret.length > 0) {
-    return config.sessionSecret;
-  }
-  if (config.isProduction) {
-    throw new Error('SESSION_SECRET is missing in production.');
-  }
-  return DEV_FALLBACK_SESSION_SECRET;
-}
-
-async function deriveSessionHmacKey(config: RuntimeConfig): Promise<CryptoKey> {
-  const ikm = getEffectiveSessionSecret(config);
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(ikm),
-    'HKDF',
-    false,
-    ['deriveKey'],
-  );
-
-  return crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: new Uint8Array(0),
-      info: encoder.encode('mohasba-session-v2'),
-    },
-    keyMaterial,
-    { name: 'HMAC', hash: 'SHA-256', length: 256 },
-    false,
-    ['sign', 'verify'],
-  );
-}
-
-export async function createSessionToken(
-  config: RuntimeConfig,
-  user: { id: string; sessionVersion: number },
-  nowMs: number = Date.now(),
-): Promise<string> {
-  const issuedSec = Math.floor(nowMs / 1000);
-  const expSec = issuedSec + SESSION_MAX_AGE_SECONDS;
-  const nonce = toHex(crypto.getRandomValues(new Uint8Array(12)));
-  const payload = `v2.${user.id}.${user.sessionVersion}.${expSec}.${nonce}`;
-
-  const key = await deriveSessionHmacKey(config);
-  const sigBuf = await crypto.subtle.sign('HMAC', key, encoder.encode(payload));
-  const sig = toBase64Url(new Uint8Array(sigBuf));
-  return `${payload}.${sig}`;
-}
-
-export async function verifySessionToken(
-  token: string,
-  config: RuntimeConfig,
-  nowMs: number = Date.now(),
-): Promise<{ userId: string; sessionVersion: number } | null> {
-  const parts = token.split('.');
-  if (parts.length !== 6 || parts[0] !== 'v2') {
-    return null;
-  }
-  const userId = parts[1] ?? '';
-  if (!UUID_REGEX.test(userId)) {
-    return null;
-  }
-  const sessionVersion = Number(parts[2]);
-  if (!Number.isInteger(sessionVersion) || sessionVersion < 1) {
-    return null;
-  }
-  const expSec = Number(parts[3]);
-  if (!Number.isInteger(expSec) || expSec <= Math.floor(nowMs / 1000)) {
-    return null;
-  }
-  const nonce = parts[4] ?? '';
-  if (nonce.length < 16) {
-    return null;
-  }
-  const sigBytes = fromBase64Url(parts[5] ?? '');
-  if (!sigBytes) {
-    return null;
-  }
-
-  const payload = `${parts[0]}.${userId}.${sessionVersion}.${expSec}.${nonce}`;
-  const key = await deriveSessionHmacKey(config);
-  const valid = await crypto.subtle.verify(
-    'HMAC',
-    key,
-    sigBytes.buffer as ArrayBuffer,
-    encoder.encode(payload),
-  );
-  if (!valid) {
-    return null;
-  }
-  return { userId, sessionVersion };
-}
-
-export function parseCookieHeader(
-  cookieHeader: string | null,
-  name: string,
-): string | null {
-  if (!cookieHeader) {
-    return null;
-  }
-  const pairs = cookieHeader.split(';');
-  for (const pair of pairs) {
-    const eqIdx = pair.indexOf('=');
-    if (eqIdx === -1) continue;
-    const k = pair.slice(0, eqIdx).trim();
-    if (k === name) {
-      try {
-        return decodeURIComponent(pair.slice(eqIdx + 1).trim());
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
-
-export function isHttpsContext(req: Request, config: RuntimeConfig): boolean {
-  if (req.headers.get('x-forwarded-proto')?.toLowerCase() === 'https') {
-    return true;
-  }
-  try {
-    if (new URL(req.url).protocol === 'https:') {
-      return true;
-    }
-  } catch {
-    // ignore
-  }
-  if (config.appUrl) {
-    try {
-      if (new URL(config.appUrl).protocol === 'https:') {
-        return true;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return false;
-}
-
-export function buildSessionSetCookieHeader(
-  req: Request,
-  config: RuntimeConfig,
-  token: string,
-): string {
-  const secure = isHttpsContext(req, config) ? '; Secure' : '';
-  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}${secure}`;
-}
-
-export function buildLogoutSetCookieHeader(
-  req: Request,
-  config: RuntimeConfig,
-): string {
-  const secure = isHttpsContext(req, config) ? '; Secure' : '';
-  return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
-}
-
-export function isSetupIncomplete(config: RuntimeConfig): boolean {
-  return (
-    config.isProduction &&
-    (!config.sessionSecret ||
-      config.sessionSecret.length < MIN_PRODUCTION_SESSION_SECRET_LEN)
-  );
-}
-
-function normalizeValidatedIp(raw: string | null | undefined): string | null {
-  const trimmed = raw?.trim();
-  if (!trimmed) return null;
-  // Strip optional brackets on IPv6 literals
-  const cleaned =
-    trimmed.startsWith('[') && trimmed.endsWith(']')
-      ? trimmed.slice(1, -1)
-      : trimmed;
-  return isIP(cleaned) !== 0 ? cleaned : null;
-}
-
-function extractRightmostValidXffIp(xff: string | null): string | null {
-  if (!xff) return null;
-  const parts = xff.split(',');
-  for (let i = parts.length - 1; i >= 0; i -= 1) {
-    const ip = normalizeValidatedIp(parts[i]);
-    if (ip) return ip;
-  }
-  return null;
-}
-
-export function extractClientIp(
-  req: Request,
-  mode: ClientIpHeaderMode = 'caddy',
-): string | null {
-  if (mode === 'cloudflare') {
-    const cfIp = normalizeValidatedIp(req.headers.get('cf-connecting-ip'));
-    if (cfIp) return cfIp;
-    return extractRightmostValidXffIp(req.headers.get('x-forwarded-for'));
-  }
-
-  if (mode === 'caddy') {
-    // Caddy's default reverse_proxy appends the verified peer IP to X-Forwarded-For,
-    // whereas client-supplied X-Real-Ip / X-Real-Client-Ip pass through unless stripped.
-    return extractRightmostValidXffIp(req.headers.get('x-forwarded-for'));
-  }
-
-  // In 'direct' mode (no trusted reverse proxy), never trust client-supplied forwarding headers.
-  return null;
-}
-
-export function resolveClientIpForRateLimit(
-  req: Request,
-  isProduction: boolean,
-  mode: ClientIpHeaderMode = 'caddy',
-): string | null {
-  const ip = extractClientIp(req, mode);
-  if (ip) {
-    return ip;
-  }
-  return isProduction ? 'unknown' : null;
-}
-
-export async function resolveHashedClientIp(
-  req: Request,
-  config: RuntimeConfig,
-): Promise<string | null> {
-  const ip = resolveClientIpForRateLimit(
-    req,
-    config.isProduction,
-    config.clientIpHeaderMode ?? 'caddy',
-  );
-  if (!ip) return null;
-  const secret = config.sessionSecret ?? (config.isProduction ? null : DEV_FALLBACK_SESSION_SECRET);
-  return hashRateLimitInput(ip, secret);
-}
-
-export async function hashRateLimitInput(
-  value: string,
-  secret: string | null,
-): Promise<string> {
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret ?? 'mohasba-local-ip-salt'),
-    'HKDF',
-    false,
-    ['deriveBits'],
-  );
-  const saltBits = await crypto.subtle.deriveBits(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: new Uint8Array(0),
-      info: encoder.encode('mohasba-ip-salt-v1'),
-    },
-    keyMaterial,
-    256,
-  );
-  const saltBytes = new Uint8Array(saltBits);
-  const valueBytes = encoder.encode(value);
-  const combined = new Uint8Array(saltBytes.length + valueBytes.length);
-  combined.set(saltBytes, 0);
-  combined.set(valueBytes, saltBytes.length);
-
-  const digest = await crypto.subtle.digest('SHA-256', combined);
-  return toHex(new Uint8Array(digest));
-}
-
-export async function hashClientIp(
-  ip: string,
-  secret: string | null,
-): Promise<string> {
-  return hashRateLimitInput(ip, secret);
-}
-
-export async function checkRateLimitBucket(
-  supabase: SupabaseClient,
-  bucketKey: string | null,
-  nowMs: number = Date.now(),
-): Promise<{ locked: boolean; retryAfterSec: number; existingAttempts: number }> {
-  if (!bucketKey) {
-    return { locked: false, retryAfterSec: 0, existingAttempts: 0 };
-  }
-
-  const { data, error } = await supabase
-    .from('unlock_rate_limits')
-    .select('failed_attempts, locked_until')
-    .eq('ip_hash', bucketKey)
-    .maybeSingle();
-
-  if (error || !data) {
-    return { locked: false, retryAfterSec: 0, existingAttempts: 0 };
-  }
-
-  const lockedUntilMs = data.locked_until ? Date.parse(String(data.locked_until)) : 0;
-  if (Number.isFinite(lockedUntilMs) && lockedUntilMs > nowMs) {
-    const retryAfterSec = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 1000));
-    return {
-      locked: true,
-      retryAfterSec,
-      existingAttempts: Number(data.failed_attempts ?? 0),
-    };
-  }
-
-  if (lockedUntilMs > 0 && lockedUntilMs <= nowMs) {
-    return { locked: false, retryAfterSec: 0, existingAttempts: 0 };
-  }
-
-  return {
-    locked: false,
-    retryAfterSec: 0,
-    existingAttempts: Number(data.failed_attempts ?? 0),
-  };
-}
-
-export async function recordRateLimitFailure(
-  supabase: SupabaseClient,
-  bucketKey: string | null,
-  policy: RateLimitPolicy,
-  nowMs: number = Date.now(),
-): Promise<{ nowLocked: boolean; attempts: number; retryAfterSec: number }> {
-  if (!bucketKey) {
-    return { nowLocked: false, attempts: 0, retryAfterSec: 0 };
-  }
-
-  const { data, error } = await supabase.rpc('record_unlock_failure_atomic', {
-    p_ip_hash: bucketKey,
-    p_now: new Date(nowMs).toISOString(),
-    p_window_ms: policy.windowMs,
-    p_max_attempts: policy.maxAttempts,
-    p_lock_ms: policy.lockMs,
-  });
-
-  if (error) {
-    throw new Error(`Failed recording rate-limit failure: ${error.message}`);
-  }
-
-  const row = (Array.isArray(data) ? data[0] : data) as
-    | { failed_attempts?: number; locked_until?: string | null }
-    | null
-    | undefined;
-
-  const attempts = Number(row?.failed_attempts ?? 1);
-  const lockedUntilMs = row?.locked_until
-    ? Date.parse(String(row.locked_until))
-    : 0;
-  const nowLocked = Number.isFinite(lockedUntilMs) && lockedUntilMs > nowMs;
-  const retryAfterSec = nowLocked
-    ? Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 1000))
-    : 0;
-
-  return {
-    nowLocked,
-    attempts,
-    retryAfterSec,
-  };
-}
-
-export async function clearRateLimitBucket(
-  supabase: SupabaseClient,
-  bucketKey: string | null,
-): Promise<void> {
-  if (!bucketKey) {
-    return;
-  }
-  await supabase.from('unlock_rate_limits').delete().eq('ip_hash', bucketKey);
 }
 
 function getAllowedOrigins(req: Request, config: RuntimeConfig): Set<string> {
@@ -633,8 +177,100 @@ export async function guardAppRequest(
   } = options;
 
   let authenticatedUser: AuthenticatedUser | null = null;
+  const rawAuthHeader = req.headers.get('authorization');
+  const hasAnyAuthHeader = rawAuthHeader !== null;
+
+  // Dual-Mode Fail-Closed Isolation (scoped strictly to guardAppRequest so CRON_SECRET routes stay untouched):
+  // If ANY Authorization header is present (even empty/whitespace), NEVER read or fall back to Cookie auth.
+  if (hasAnyAuthHeader) {
+    const bearerMatch = /^Bearer\s+(\S+)$/i.exec(rawAuthHeader.trim());
+    if (!bearerMatch?.[1]) {
+      return {
+        ok: false,
+        code: 'AUTH_REQUIRED',
+        response: jsonError({
+          status: 401,
+          code: 'AUTH_REQUIRED',
+          message: 'Malformed Authorization header.',
+          requestId,
+        }),
+      };
+    }
+
+    if (requireAuth) {
+      const verified = await verifyDeviceBearerToken({
+        supabase,
+        config,
+        rawToken: bearerMatch[1],
+        clientVersion: req.headers.get('x-mohasba-client-version'),
+      });
+      if (!verified.ok) {
+        return {
+          ok: false,
+          code: verified.code,
+          response: jsonError({
+            status: verified.status,
+            code: verified.code,
+            message: verified.message,
+            requestId,
+          }),
+        };
+      }
+      authenticatedUser = verified.user;
+
+      // Verified Bearer mode bypasses Cookie CSRF (Origin === Host), but still enforces JSON Content-Type
+      if (requireJsonContentType) {
+        const contentType = req.headers.get('content-type') ?? '';
+        if (!contentType.toLowerCase().includes('application/json')) {
+          return {
+            ok: false,
+            code: 'UNSUPPORTED_MEDIA_TYPE',
+            response: jsonError({
+              status: 415,
+              code: 'UNSUPPORTED_MEDIA_TYPE',
+              message: 'Content-Type must be application/json.',
+              requestId,
+            }),
+          };
+        }
+      }
+      return { ok: true, user: authenticatedUser };
+    }
+
+    // NEVER allow an unverified Authorization header to bypass Cookie CSRF on public CSRF-protected routes
+    if (requireCsrf) {
+      return {
+        ok: false,
+        code: 'AUTH_REQUIRED',
+        response: jsonError({
+          status: 401,
+          code: 'AUTH_REQUIRED',
+          message: 'Authorization header is not accepted on this endpoint.',
+          requestId,
+        }),
+      };
+    }
+  }
 
   if (requireAuth) {
+    // Defense in depth: refuse Cookie auth on any cross-origin request
+    const originHeader = req.headers.get('origin');
+    if (originHeader) {
+      const allowedSameOrigins = getAllowedOrigins(req, config);
+      if (!allowedSameOrigins.has(originHeader)) {
+        return {
+          ok: false,
+          code: 'AUTH_REQUIRED',
+          response: jsonError({
+            status: 401,
+            code: 'AUTH_REQUIRED',
+            message: 'Cross-origin requests must use Authorization: Bearer.',
+            requestId,
+          }),
+        };
+      }
+    }
+
     const token = parseCookieHeader(
       req.headers.get('cookie'),
       SESSION_COOKIE_NAME,
@@ -773,6 +409,9 @@ export async function guardAppRequest(
       googleLinked: Boolean(googleSub),
       googleEmail,
       lastSeenAt,
+      authMode: 'cookie',
+      deviceTokenId: null,
+      reauthVerifiedUntil: null,
     };
   }
 
@@ -786,6 +425,20 @@ export async function guardAppRequest(
           status: 403,
           code: csrf.code,
           message: csrf.message,
+          requestId,
+        }),
+      };
+    }
+  } else if (requireJsonContentType) {
+    const contentType = req.headers.get('content-type') ?? '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      return {
+        ok: false,
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        response: jsonError({
+          status: 415,
+          code: 'UNSUPPORTED_MEDIA_TYPE',
+          message: 'Content-Type must be application/json.',
           requestId,
         }),
       };

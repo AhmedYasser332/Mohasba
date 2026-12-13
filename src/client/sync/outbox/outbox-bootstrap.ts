@@ -1,6 +1,7 @@
 import {
   addDaysIso,
   makeCellKey,
+  normalizeClientAppSettingsDefaults,
   resolveIslamicDate,
   type DailyLog,
 } from '@/domain';
@@ -128,10 +129,13 @@ export async function mergeBootstrapIntoIdbOp(
           await logsStore.clear();
         }
 
+        const normalizedSettings = normalizeClientAppSettingsDefaults(
+          payload.settings,
+        );
         await Promise.all([
           snapshotStore.put({
             key: 'settings',
-            value: payload.settings,
+            value: normalizedSettings,
             updated_at: nowIso,
           }),
           snapshotStore.put({
@@ -147,6 +151,11 @@ export async function mergeBootstrapIntoIdbOp(
           snapshotStore.put({
             key: 'target_versions',
             value: payload.target_versions,
+            updated_at: nowIso,
+          }),
+          snapshotStore.put({
+            key: 'alarm_rules',
+            value: Array.isArray(payload.alarm_rules) ? payload.alarm_rules : [],
             updated_at: nowIso,
           }),
         ]);

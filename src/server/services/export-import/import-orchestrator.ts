@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { writeAuditLog } from '../../observability/logger';
 import { assertValidIanaTimezone } from '../../validation';
+import { buildImportedSettingsUpdate } from './import-alarm-rules';
 import { importDailyLogsChunk } from './import-daily-logs';
 import {
   detectImportRemapMode,
@@ -22,6 +23,7 @@ export async function processImportChunk(params: {
     periods: number;
     actions: number;
     target_versions: number;
+    alarm_rules: number;
     daily_logs: number;
     created: number;
     updated: number;
@@ -30,18 +32,23 @@ export async function processImportChunk(params: {
 }> {
   const { supabase, userId, input, requestId } = params;
   const serverNow = new Date().toISOString();
+  const replaceExisting = input.replace_existing === true;
 
   // 1. Settings (strictly scoped by user_id; ntfy secrets are never imported)
   if (input.settings && Object.keys(input.settings).length > 0) {
     if (input.settings.iana_timezone) {
       assertValidIanaTimezone(input.settings.iana_timezone);
     }
+    const settingsUpdate = await buildImportedSettingsUpdate({
+      supabase,
+      userId,
+      incoming: input.settings,
+      replaceExisting,
+      serverNow,
+    });
     const { error } = await supabase
       .from('app_settings')
-      .update({
-        ...input.settings,
-        updated_at: serverNow,
-      })
+      .update(settingsUpdate)
       .eq('user_id', userId);
     if (error) {
       throw new Error(`Import failed updating settings: ${error.message}`);
@@ -51,6 +58,7 @@ export async function processImportChunk(params: {
   const incomingPeriods = input.periods ?? [];
   const incomingActions = input.actions ?? [];
   const incomingTargets = input.target_versions ?? [];
+  const incomingAlarmRules = input.alarm_rules ?? [];
 
   // 2. Detect cross-user UUID collision OR prior deterministic remap ONCE on Chunk 1a
   let remapMode = await detectImportRemapMode({
@@ -60,20 +68,31 @@ export async function processImportChunk(params: {
     incomingPeriods,
     incomingActions,
     incomingTargets,
+    incomingAlarmRules,
   });
+
+  // Only wipe prior alarm_rules when replace_existing accompanies the settings chunk
+  // or an explicit alarm_rules array (NEVER on actions-only, target_versions-only, or
+  // daily_logs-only continuation chunks!).
+  const replaceAlarmRulesOnChunk =
+    replaceExisting &&
+    (Boolean(input.settings && Object.keys(input.settings).length > 0) ||
+      input.alarm_rules !== undefined);
 
   // 3. Validate post-remap FK ownership, dedupe target_versions, enforce caps, and persist atomically
   const targetIdRemap = new Map<string, string>(
     Object.entries(input.target_id_remap ?? {}),
   );
-  const { periodsCount, actionsCount, targetsCount } =
+  const { periodsCount, actionsCount, targetsCount, alarmRulesCount } =
     await importSchemaEntitiesChunk({
       supabase,
       userId,
       remapMode,
+      replaceExisting: replaceAlarmRulesOnChunk,
       incomingPeriods,
       incomingActions,
       incomingTargets,
+      incomingAlarmRules,
       targetIdRemap,
     });
 
@@ -130,14 +149,16 @@ export async function processImportChunk(params: {
     category: 'EXPORT_IMPORT',
     event_name: 'json_import_chunk_processed',
     request_id: requestId,
-    summary: `Imported chunk: ${periodsCount} periods, ${actionsCount} actions, ${targetsCount} targets, ${logsCount} logs.`,
+    summary: `Imported chunk: ${periodsCount} periods, ${actionsCount} actions, ${targetsCount} targets, ${alarmRulesCount} alarms, ${logsCount} logs.`,
     context: {
       remap_mode: remapMode,
       workspace_epoch: workspaceEpoch,
       bumped_workspace_epoch: Boolean(input.bump_workspace_epoch),
+      replace_existing: replaceExisting,
       periods: periodsCount,
       actions: actionsCount,
       target_versions: targetsCount,
+      alarm_rules: alarmRulesCount,
       daily_logs: logsCount,
       created,
       updated,
@@ -154,6 +175,7 @@ export async function processImportChunk(params: {
       periods: periodsCount,
       actions: actionsCount,
       target_versions: targetsCount,
+      alarm_rules: alarmRulesCount,
       daily_logs: logsCount,
       created,
       updated,

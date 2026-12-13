@@ -87,10 +87,24 @@ export async function POST(req: Request): Promise<Response> {
 
       const headers = new Headers();
       if (googleReauthValid) {
-        headers.append(
-          'Set-Cookie',
-          buildClearGoogleReauthCookieHeader(request, config),
-        );
+        if (user.authMode === 'bearer' && user.deviceTokenId) {
+          // Single-use native Google re-auth: clear DB stamp immediately so it cannot be replayed
+          const { error: clearReauthErr } = await supabase
+            .from('device_tokens')
+            .update({ reauth_verified_until: null })
+            .eq('id', user.deviceTokenId)
+            .eq('user_id', user.id);
+          if (clearReauthErr) {
+            throw new Error(
+              `Failed clearing native reauth proof: ${clearReauthErr.message}`,
+            );
+          }
+        } else {
+          headers.append(
+            'Set-Cookie',
+            buildClearGoogleReauthCookieHeader(request, config),
+          );
+        }
       }
 
       return jsonOk(

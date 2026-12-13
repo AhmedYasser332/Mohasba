@@ -1,7 +1,6 @@
 'use client';
 
 import '../../../app/ux-settings.css';
-import dynamic from 'next/dynamic';
 import React, {
   useCallback,
   useEffect,
@@ -19,6 +18,8 @@ import {
   SHORTCUT_ACTION_IDS,
   type DefaultHomeView,
 } from '@/domain';
+import { lazyView } from '../../runtime/lazy-view';
+import { isNativeRuntime } from '../../runtime/platform';
 import { useMohasba } from '../../store/mohasba-provider';
 import {
   IconBell,
@@ -44,45 +45,50 @@ const SectionChunkLoading = () => (
   </div>
 );
 
-const AccountSecuritySection = dynamic(
+const AccountSecuritySection = lazyView(
   () =>
     import('../settings/account-security-section').then(
       (m) => m.AccountSecuritySection,
     ),
-  { loading: SectionChunkLoading },
+  SectionChunkLoading,
 );
-const ActionsSection = dynamic(
+const AlarmsSection = lazyView(
+  () =>
+    import('../settings/alarms/alarms-section').then((m) => m.AlarmsSection),
+  SectionChunkLoading,
+);
+const ActionsSection = lazyView(
   () => import('../settings/actions-section').then((m) => m.ActionsSection),
-  { loading: SectionChunkLoading },
+  SectionChunkLoading,
 );
-const BackupAuditSection = dynamic(
+const BackupAuditSection = lazyView(
   () =>
     import('../settings/backup-audit-section').then((m) => m.BackupAuditSection),
-  { loading: SectionChunkLoading },
+  SectionChunkLoading,
 );
-const NtfySection = dynamic(
+const NtfySection = lazyView(
   () => import('../settings/ntfy-section').then((m) => m.NtfySection),
-  { loading: SectionChunkLoading },
+  SectionChunkLoading,
 );
-const OwnerPanelSection = dynamic(
+const OwnerPanelSection = lazyView(
   () =>
     import('../settings/owner-panel-section').then((m) => m.OwnerPanelSection),
-  { loading: SectionChunkLoading },
+  SectionChunkLoading,
 );
-const PeriodsSection = dynamic(
+const PeriodsSection = lazyView(
   () => import('../settings/periods-section').then((m) => m.PeriodsSection),
-  { loading: SectionChunkLoading },
+  SectionChunkLoading,
 );
-const RolloverLocationSection = dynamic(
+const RolloverLocationSection = lazyView(
   () =>
     import('../settings/rollover-location-section').then(
       (m) => m.RolloverLocationSection,
     ),
-  { loading: SectionChunkLoading },
+  SectionChunkLoading,
 );
-const ShortcutsSection = dynamic(
+const ShortcutsSection = lazyView(
   () => import('../settings/shortcuts-section').then((m) => m.ShortcutsSection),
-  { loading: SectionChunkLoading },
+  SectionChunkLoading,
 );
 
 function IconServerShield() {
@@ -108,6 +114,7 @@ export type SettingsSectionKey =
   | 'periods'
   | 'actions'
   | 'rollover'
+  | 'alarms'
   | 'ntfy'
   | 'shortcuts'
   | 'backup'
@@ -119,6 +126,7 @@ const VALID_SECTION_KEYS = new Set<string>([
   'periods',
   'actions',
   'rollover',
+  'alarms',
   'ntfy',
   'shortcuts',
   'backup',
@@ -256,6 +264,16 @@ const NAV_SECTIONS: readonly NavSectionDefinition[] = [
     icon: <IconCalendar size="sm" />,
   },
   {
+    key: 'alarms',
+    groupId: 'timing',
+    navLabel: 'المنبهات وأوقات الهدوء',
+    paneTitle: 'المنبهات وأوقات الهدوء',
+    subtitle: 'منبهات مخصصة بأصوات طبيعية هادئة، وأوقات هدوء الصلوات، وأوقات هدوء المحاضرات والنوم.',
+    tooltipDesc: 'إدارة المنبهات المتزامنة، أوقات هدوء الصلوات، أوقات الهدوء المخصصة، ومعاينة الجدول المحلي.',
+    keywords: 'منبه منبهات صوت أصوات طبيعية هدوء صلاة محاضرات نوم غفوة snooze فجر تذكير offline',
+    icon: <IconNow size="sm" />,
+  },
+  {
     key: 'ntfy',
     groupId: 'timing',
     navLabel: 'التنبيهات',
@@ -331,14 +349,20 @@ export function SettingsView({
     settings,
     periods,
     actions,
+    alarmRules,
     ntfyConfigured,
     outbox,
   } = useMohasba();
 
   const isOwner = Boolean(currentUser?.is_owner);
+  const isNative = isNativeRuntime();
   const [rawActiveSection, setActiveSection] = useActiveSettingsSection();
   const activeSection: SettingsSectionKey =
-    rawActiveSection === 'owner' && !isOwner ? 'general' : rawActiveSection;
+    rawActiveSection === 'owner' && !isOwner
+      ? 'general'
+      : rawActiveSection === 'ntfy' && isNative
+        ? 'alarms'
+        : rawActiveSection;
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
@@ -437,8 +461,13 @@ export function SettingsView({
   );
 
   const visibleNavSections = useMemo(
-    () => NAV_SECTIONS.filter((sec) => sec.key !== 'owner' || isOwner),
-    [isOwner],
+    () =>
+      NAV_SECTIONS.filter(
+        (sec) =>
+          (sec.key !== 'owner' || isOwner) &&
+          !(isNative && sec.key === 'ntfy'),
+      ),
+    [isNative, isOwner],
   );
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -482,6 +511,19 @@ export function SettingsView({
           <span className="settings-nav-badge">
             {settings?.rollover_mode === 'MIDNIGHT' ? '00:00' : 'الفجر'}
           </span>
+        );
+      case 'alarms':
+        return alarmRules.length > 0 ? (
+          <span className="settings-nav-badge nums">{alarmRules.length}</span>
+        ) : (
+          <span
+            className={`settings-status-dot ${settings?.prayer_quiet_enabled !== false ? 'is-on' : 'is-off'}`}
+            aria-label={
+              settings?.prayer_quiet_enabled !== false
+                ? 'هدوء الصلوات مُفعّل'
+                : 'هدوء الصلوات مُعطّل'
+            }
+          />
         );
       case 'ntfy':
         return (
@@ -538,6 +580,19 @@ export function SettingsView({
             {settings?.city_name && (
               <span className="count-chip">{settings.city_name}</span>
             )}
+          </>
+        );
+      case 'alarms':
+        return (
+          <>
+            <span className="count-chip nums">{alarmRules.length} منبه</span>
+            <span
+              className={`rate-pill ${settings?.prayer_quiet_enabled !== false ? 'good' : 'warn'}`}
+            >
+              {settings?.prayer_quiet_enabled !== false
+                ? 'هدوء الصلوات مُفعّل'
+                : 'هدوء الصلوات مُعطّل'}
+            </span>
           </>
         );
       case 'ntfy':
@@ -599,8 +654,14 @@ export function SettingsView({
         );
       case 'rollover':
         return <RolloverLocationSection />;
+      case 'alarms':
+        return <AlarmsSection onStatusMessage={onStatusMessage} />;
       case 'ntfy':
-        return <NtfySection />;
+        return isNative ? (
+          <AlarmsSection onStatusMessage={onStatusMessage} />
+        ) : (
+          <NtfySection />
+        );
       case 'shortcuts':
         return <ShortcutsSection />;
       case 'backup':

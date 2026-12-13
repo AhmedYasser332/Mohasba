@@ -1,4 +1,4 @@
-# Architectural Invariants & Protected Paths (Baseline `v2.1.9`)
+# Architectural Invariants & Protected Paths (Baseline `v2.2.0`)
 
 Any change violating these invariants or touching the protected paths below requires **Lane 3 (Architectural Evolution)** review (Mini-RFC `design.md`, targeted Stage 4/5/6 re-entry, Auto-OCD when forked, Adaptive Saturation `gemini-4-neon-high` + `Opus 5.5` review, and an immutable ADR).
 
@@ -11,14 +11,16 @@ Any change violating these invariants or touching the protected paths below requ
    - `src/client/*` MUST NEVER import `src/server/*`.
    - Business formulas (prayer windows, 5-state availability, parent `Period` `active_from`/`archived_at` bounds, sync conflict precedence, scoring, Qadaa rules, Hijri White Days) MUST live once in `src/domain/*` — never duplicated in client/server/native wrappers.
 2. **Server-Only Database & Default-Deny RLS:**
-   - The browser and future native clients NEVER talk directly to Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys.
-   - All 18 PostgreSQL tables keep default-deny RLS (`anon` & `authenticated` get `401/403` / `42501`).
-   - All 21 atomic PostgreSQL RPCs MUST use `SECURITY INVOKER` + `SET search_path = ''` + `REVOKE ALL FROM PUBLIC, anon, authenticated` + `GRANT EXECUTE TO service_role`.
+   - The browser and native clients NEVER talk directly to Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys.
+   - All 21 PostgreSQL tables keep default-deny RLS (`anon` & `authenticated` get `401/403` / `42501`).
+   - All 26 atomic PostgreSQL RPCs MUST use `SECURITY INVOKER` + `SET search_path = ''` + `REVOKE ALL FROM PUBLIC, anon, authenticated` + `GRANT EXECUTE TO service_role`, with strictly **1 overload per RPC name** (zero `PGRST203` ambiguity).
    - Every user-owned row is tenant-isolated via `user_id` and composite `(user_id, ...)` foreign keys; Owner Panel endpoints MUST structurally exclude friends' deeds, logs, notes, and `ntfy` plaintext.
-3. **Auth, Session, CSRF & SSRF Integrity:**
-   - Session cookies (`mohasba_session`) are HMAC-SHA256 `v2` (`HttpOnly; Secure; SameSite=Lax`) validated against live `users.session_version` and `users.is_active`; password changes, recovery resets, and `signout-all` MUST atomically increment `session_version` and prune older `push_subscriptions`.
-   - Web Cookie Mode MUST enforce same-origin CSRF (`verifyCsrf`); any future native Bearer token mode (`v2.2+`) MUST isolate CORS explicitly without `Access-Control-Allow-Credentials` and ignore cookies on cross-origin requests.
-   - Sensitive operations for Google-only accounts require fresh 10-minute Google re-auth; password-bearing accounts require `current_password` (never Google re-auth bypass).
+3. **Dual-Mode Auth, CORS, Token Storage, CSRF & SSRF Integrity:**
+   - **Web Cookie Mode:** `mohasba_session` HMAC-SHA256 `v2` (`HttpOnly; Secure; SameSite=Lax`) validated against live `users.session_version` and `users.is_active`; MUST enforce same-origin CSRF (`verifyCsrf`) and standalone `415` JSON Content-Type validation.
+   - **Native Bearer Mode (`v2.2+`):** Per-device tokens (`device_tokens`, SHA-256 hashed, cap `20` with LRU eviction) authenticated fail-closed whenever *any* `Authorization` header is present inside `guardAppRequest` (preserving `Bearer <CRON_SECRET>` on cron/health); isolated CORS in `src/proxy.ts` with exact Native origin allowlist and **zero `Access-Control-Allow-Credentials`**; Bearer responses MUST strip `Set-Cookie`.
+   - **Client Token & Version Hygiene:** Native Bearer tokens MUST NEVER be persisted in `localStorage` or `IndexedDB` (`token-storage.ts` defaults to in-memory + `vite_native_dev` `sessionStorage`, overridden by OS Keyring / Android Keystore in `v2.3`/`v2.4`). `X-Mohasba-Client-Version` is sent strictly in Native mode so Web PWA tabs are never locked by `426 CLIENT_UPDATE_REQUIRED`; `426` pauses `OutboxEngine` non-destructively (`in_flight -> pending`, `0` attempt increment).
+   - Password changes, recovery resets, `signout-all`, and owner suspensions MUST atomically rotate `session_version` / revoke `device_tokens` and prune older `push_subscriptions`.
+   - Sensitive operations for Google-only accounts require fresh 10-minute Google re-auth (cookie on Web, single-use DB `reauth_verified_until` on Native); password-bearing accounts require `current_password`.
    - Outbound notification fetches (`Web Push`, `ntfy`) MUST pass through the non-blocking `c-ares` DNS-pinned SSRF guard (`src/server/security/ssrf.ts`).
    - Startup `src/instrumentation.ts` MUST fail fast in production if `SESSION_SECRET` (`>= 32` chars) is missing.
 4. **Offline-First Sync & `workspace_epoch` Safety:**
@@ -42,10 +44,12 @@ Any change violating these invariants or touching the protected paths below requ
 Built-in SFS tripwires already protect `supabase/migrations/**`, `**/auth/**`, `src/app/api/**/route.{ts,js}`, `next.config.*`, `vite.config.*`, `src-tauri/**`, `android/**`, `ios/**`, and `capacitor.config.*`. The project-specific globs below protect Mohasba's remaining security, sync, tenant-isolation, PWA, and container boundaries:
 
 ```sfs-globs
-# Auth, session cookies, PBKDF2, CSRF, rate limits & SSRF boundaries
+# Auth, CORS, session cookies, PBKDF2, CSRF, rate limits & SSRF boundaries
+src/proxy.ts
 src/server/access/**
 src/server/security/**
 src/server/db/supabase.ts
+src/server/services/auth/**
 src/server/services/auth-service.ts
 src/server/services/oauth/**
 src/server/services/google-oauth.ts
@@ -53,14 +57,18 @@ src/server/services/recovery-codes.ts
 src/server/services/owner/**
 src/server/services/owner-service.ts
 
-# Live sync orchestration & offline-first outbox / IndexedDB schema
+# Native runtime transport, token storage & live sync / IndexedDB schema
+src/client/runtime/**
+src/client/api/**
 src/server/services/sync-service.ts
 src/client/sync/**
 src/client/db/idb.ts
+src/client/db/emergency-export.ts
 
-# Deterministic conflict-resolution & prayer/rollover domain core
+# Deterministic conflict-resolution, prayer/rollover & offline scheduler domain core
 src/domain/conflict.ts
 src/domain/prayer-engine.ts
+src/domain/scheduler/**
 
 # Service Worker caching/push lifecycle & production container topology
 scripts/sw.template.js

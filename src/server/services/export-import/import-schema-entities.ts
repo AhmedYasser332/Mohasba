@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { AlarmRule } from '@/domain/scheduler';
 import type { Action, Period, TargetVersion } from '@/domain/types';
 import { normalizeTargetVersionRow } from '../../db/normalizers';
 import { chunkArray } from '../../db/pagination';
@@ -8,6 +9,7 @@ import {
   MAX_PERIODS_PER_USER,
   MAX_TARGET_VERSIONS_PER_USER,
 } from '../crud-service';
+import { prepareImportedAlarmRules } from './import-alarm-rules';
 import {
   scopeImportId,
   type ImportChunkInput,
@@ -21,6 +23,7 @@ export async function detectImportRemapMode(params: {
   incomingPeriods: readonly Period[];
   incomingActions: readonly Action[];
   incomingTargets: readonly TargetVersion[];
+  incomingAlarmRules?: readonly AlarmRule[];
 }): Promise<ImportRemapMode> {
   const {
     supabase,
@@ -29,13 +32,15 @@ export async function detectImportRemapMode(params: {
     incomingPeriods,
     incomingActions,
     incomingTargets,
+    incomingAlarmRules = [],
   } = params;
 
   let remapMode: ImportRemapMode = input.remap_mode ?? 'none';
   const hasSchemaEntities =
     incomingPeriods.length > 0 ||
     incomingActions.length > 0 ||
-    incomingTargets.length > 0;
+    incomingTargets.length > 0 ||
+    incomingAlarmRules.length > 0;
   const hasProbeIds =
     (input.probe_action_ids?.length ?? 0) > 0 ||
     (input.probe_tv_ids?.length ?? 0) > 0;
@@ -58,6 +63,9 @@ export async function detectImportRemapMode(params: {
               : [];
         return ids;
       }),
+      ...incomingAlarmRules
+        .map((r) => r.period_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
     ]),
   );
   const rawActionIds = Array.from(
@@ -206,6 +214,36 @@ export async function detectImportRemapMode(params: {
     }
   }
 
+  if (remapMode === 'none' && incomingAlarmRules.length > 0) {
+    const rawAlarmIds = Array.from(new Set(incomingAlarmRules.map((r) => r.id)));
+    const probeAlarmIds = Array.from(
+      new Set([...rawAlarmIds, ...rawAlarmIds.map((id) => scopeImportId(userId, id))]),
+    );
+    const { data: alarmOwnerRows, error: alarmProbeErr } = await supabase
+      .from('alarm_rules')
+      .select('id, user_id')
+      .in('id', probeAlarmIds);
+    if (alarmProbeErr) {
+      throw new Error(`Import probe failed on alarm_rules: ${alarmProbeErr.message}`);
+    }
+    if (Array.isArray(alarmOwnerRows)) {
+      const ownerById = new Map<string, string>();
+      for (const r of alarmOwnerRows as Array<{ id: string; user_id: string }>) {
+        ownerById.set(String(r.id), String(r.user_id));
+      }
+      for (const rawId of rawAlarmIds) {
+        const rawOwner = ownerById.get(rawId);
+        if (
+          (rawOwner && rawOwner !== userId) ||
+          (!rawOwner && ownerById.get(scopeImportId(userId, rawId)) === userId)
+        ) {
+          remapMode = 'deterministic_user_scope';
+          break;
+        }
+      }
+    }
+  }
+
   return remapMode;
 }
 
@@ -213,31 +251,42 @@ export async function importSchemaEntitiesChunk(params: {
   supabase: SupabaseClient;
   userId: string;
   remapMode: ImportRemapMode;
+  replaceExisting?: boolean;
   incomingPeriods: readonly Period[];
   incomingActions: readonly Action[];
   incomingTargets: readonly TargetVersion[];
+  incomingAlarmRules?: readonly AlarmRule[];
   targetIdRemap: Map<string, string>;
 }): Promise<{
   periodsCount: number;
   actionsCount: number;
   targetsCount: number;
+  alarmRulesCount: number;
 }> {
   const {
     supabase,
     userId,
     remapMode,
+    replaceExisting = false,
     incomingPeriods,
     incomingActions,
     incomingTargets,
+    incomingAlarmRules = [],
     targetIdRemap,
   } = params;
 
   const hasSchemaEntities =
     incomingPeriods.length > 0 ||
     incomingActions.length > 0 ||
-    incomingTargets.length > 0;
-  if (!hasSchemaEntities) {
-    return { periodsCount: 0, actionsCount: 0, targetsCount: 0 };
+    incomingTargets.length > 0 ||
+    incomingAlarmRules.length > 0;
+  if (!hasSchemaEntities && !replaceExisting) {
+    return {
+      periodsCount: 0,
+      actionsCount: 0,
+      targetsCount: 0,
+      alarmRulesCount: 0,
+    };
   }
 
   const mapId = (rawId: string): string =>
@@ -282,6 +331,9 @@ export async function importSchemaEntitiesChunk(params: {
     new Set([
       ...effectiveActions.map((a) => a.period_id),
       ...effectiveActions.flatMap((a) => a.bound_time_period_ids ?? []),
+      ...incomingAlarmRules
+        .filter((r) => r.anchor_type === 'period' && typeof r.period_id === 'string')
+        .map((r) => mapId(r.period_id as string)),
     ]),
   ).filter((id) => !periodSideById.has(id));
 
@@ -495,7 +547,17 @@ export async function importSchemaEntitiesChunk(params: {
     }
   }
 
+  const effectiveAlarmRules = await prepareImportedAlarmRules({
+    supabase,
+    userId,
+    incomingAlarmRules,
+    mapId,
+    periodSideById,
+    replaceExisting,
+  });
+
   // 1 atomic DB roundtrip with SQL-level `WHERE <table>.user_id = p_user_id` ownership guard
+  // and atomic `p_replace_alarm_rules` wipe inside the same transaction.
   const { data: rpcCounts, error: rpcErr } = await supabase.rpc(
     'upsert_import_entities_atomic',
     {
@@ -503,6 +565,8 @@ export async function importSchemaEntitiesChunk(params: {
       p_periods: effectivePeriods,
       p_actions: effectiveActions,
       p_target_versions: tvsToPersist,
+      p_alarm_rules: effectiveAlarmRules,
+      p_replace_alarm_rules: replaceExisting,
     },
   );
 
@@ -514,6 +578,16 @@ export async function importSchemaEntitiesChunk(params: {
         'Imported entity identifier conflicts with another account.',
       );
     }
+    if (
+      rpcErr.code === '23514' &&
+      rpcErr.message.toLowerCase().includes('alarm rules')
+    ) {
+      throw new ServiceError(
+        409,
+        'ALARM_RULE_LIMIT_REACHED',
+        rpcErr.message || 'Import exceeds maximum of 60 alarm rules per account.',
+      );
+    }
     throw new Error(`Import entities RPC failed: ${rpcErr.message}`);
   }
 
@@ -522,6 +596,7 @@ export async function importSchemaEntitiesChunk(params: {
         periods_written?: number;
         actions_written?: number;
         target_versions_written?: number;
+        alarm_rules_written?: number;
       }
     | null
     | undefined;
@@ -531,6 +606,9 @@ export async function importSchemaEntitiesChunk(params: {
     actionsCount: Number(written?.actions_written ?? effectiveActions.length),
     targetsCount: Number(
       written?.target_versions_written ?? tvsToPersist.length,
+    ),
+    alarmRulesCount: Number(
+      written?.alarm_rules_written ?? effectiveAlarmRules.length,
     ),
   };
 }

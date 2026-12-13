@@ -426,6 +426,7 @@ async function createAccountWithPolicy(params: {
     ok: true,
     user: createdUser,
     token,
+    sessionVersion,
   };
 }
 

@@ -1,6 +1,6 @@
 import type { AuthUser, DailyLog } from '@/domain';
+import { apiFetch } from '../api/api-client';
 import { DEFAULT_DB_NAME, runReadWriteTx } from '../db/idb';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 import {
   fetchAndCacheLogsRangeOp,
   mergeBootstrapIntoIdbOp,
@@ -89,7 +89,12 @@ export class OutboxEngine {
     this.dbName = options.dbName ?? DEFAULT_DB_NAME;
     this.senderId = options.senderId ?? generateUuid();
     this.fetchFn =
-      options.fetchFn ?? ((input, init) => fetchWithTimeout(input, init));
+      options.fetchFn ??
+      ((input, init) =>
+        apiFetch(
+          input instanceof Request ? input.url : input,
+          input instanceof Request ? { ...init, method: input.method } : init,
+        ));
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.isOnlineFn =
       options.isOnlineFn ??

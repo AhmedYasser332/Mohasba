@@ -8,6 +8,12 @@ import {
   UsernameSchema,
   getNewPasswordValidationErrorAr,
 } from '@/domain';
+import { apiFetch } from '../api/api-client';
+import {
+  getNativeOAuthBridge,
+  hasNativeOAuthBridge,
+} from '../runtime/native-oauth-bridge';
+import { isNativeRuntime } from '../runtime/platform';
 import { useOptionalMohasba } from '../store/mohasba-provider';
 import {
   DEFAULT_AUTH_CONFIG,
@@ -24,6 +30,7 @@ import {
 import { AuthGoogleSignupView } from './auth/auth-google-signup-view';
 import { AuthResetPasswordView } from './auth/auth-reset-password-view';
 import { AuthStandardView } from './auth/auth-standard-view';
+import { ServerSelectorCard } from './auth/server-selector-card';
 
 export type { AuthGateProps } from './auth/auth-gate-helpers';
 
@@ -50,6 +57,7 @@ export function AuthGate({
 
   const [authConfig, setAuthConfig] =
     useState<PublicAuthConfigState>(DEFAULT_AUTH_CONFIG);
+  const [serverConfigNonce, setServerConfigNonce] = useState(0);
   const [mode, setMode] = useState<GateMode>(initialUrlState.mode);
   const [tab, setTab] = useState<AuthTab>(initialUrlState.tab);
 
@@ -100,10 +108,8 @@ export function AuthGate({
 
     async function loadConfig() {
       try {
-        const res = await fetch('/api/auth/config', {
+        const res = await apiFetch('/api/auth/config', {
           method: 'GET',
-          credentials: 'same-origin',
-          cache: 'no-store',
           signal: controller.signal,
         });
         if (!res.ok || cancelled) return;
@@ -157,10 +163,8 @@ export function AuthGate({
       if (initialUrlState.isGoogleSignup && !initialUrlState.hasHashResetToken) {
         void (async () => {
           try {
-            const res = await fetch('/api/auth/google/pending', {
+            const res = await apiFetch('/api/auth/google/pending', {
               method: 'GET',
-              credentials: 'same-origin',
-              cache: 'no-store',
               signal: controller.signal,
             });
             if (cancelled) return;
@@ -199,7 +203,7 @@ export function AuthGate({
       cancelled = true;
       controller.abort();
     };
-  }, [initialUrlState]);
+  }, [initialUrlState, serverConfigNonce]);
 
   const switchTab = (next: AuthTab) => {
     if (busy || next === tab) return;
@@ -211,6 +215,31 @@ export function AuthGate({
   const navigateToGoogleStart = (withInviteCode?: string) => {
     if (busy || !isOnline || typeof window === 'undefined') return;
     const trimmedInvite = withInviteCode?.trim() ?? '';
+    if (isNativeRuntime()) {
+      const bridge = getNativeOAuthBridge();
+      if (!bridge) {
+        setErrorText(
+          'تسجيل الدخول بـ Google داخل التطبيقات الأصلية سيكون متاحاً في إصدار سطح المكتب وأندرويد (v2.3) — استخدم اسم المستخدم وكلمة المرور حالياً.',
+        );
+        return;
+      }
+      setBusy(true);
+      setErrorText(null);
+      void bridge
+        .startGoogleOAuth({
+          purpose: 'login',
+          inviteCode: trimmedInvite || undefined,
+        })
+        .then((res) => {
+          if (!res.ok) {
+            setErrorText(
+              res.errorMessage ?? 'تعذر إتمام تسجيل الدخول عبر Google.',
+            );
+          }
+        })
+        .finally(() => setBusy(false));
+      return;
+    }
     const target = trimmedInvite
       ? `/api/auth/google/start?invite=${encodeURIComponent(trimmedInvite)}`
       : '/api/auth/google/start';
@@ -552,12 +581,22 @@ export function AuthGate({
     );
   }
 
+  const effectiveAuthConfig: PublicAuthConfigState =
+    isNativeRuntime() && !hasNativeOAuthBridge()
+      ? { ...authConfig, google_enabled: false }
+      : authConfig;
+
   return (
-    <AuthStandardView
+    <>
+      <ServerSelectorCard
+        onBeforeServerSwitch={onClearLocalOfflineData}
+        onServerOriginChanged={() => setServerConfigNonce((n) => n + 1)}
+      />
+      <AuthStandardView
       tab={tab}
       isOnline={isOnline}
       outboxCount={outboxCount}
-      authConfig={authConfig}
+      authConfig={effectiveAuthConfig}
       username={username}
       displayName={displayName}
       password={password}
@@ -587,5 +626,6 @@ export function AuthGate({
       onDownloadEmergencyExport={onDownloadEmergencyExport}
       onClearLocalOfflineData={onClearLocalOfflineData}
     />
+    </>
   );
 }

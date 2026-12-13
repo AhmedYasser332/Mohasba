@@ -80,14 +80,16 @@ export async function POST(req: Request): Promise<Response> {
       }
 
       const headers = new Headers();
-      headers.append(
-        'Set-Cookie',
-        buildSessionSetCookieHeader(request, config, result.token),
-      );
-      headers.append(
-        'Set-Cookie',
-        buildClearGoogleReauthCookieHeader(request, config),
-      );
+      if (user.authMode !== 'bearer') {
+        headers.append(
+          'Set-Cookie',
+          buildSessionSetCookieHeader(request, config, result.token),
+        );
+        headers.append(
+          'Set-Cookie',
+          buildClearGoogleReauthCookieHeader(request, config),
+        );
+      }
 
       return jsonOk(
         { ok: true, user: result.user },

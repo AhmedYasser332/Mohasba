@@ -57,6 +57,7 @@ export async function POST(req: Request): Promise<Response> {
       requireAuth: false,
       requireCsrf: true,
       requireJsonContentType: false,
+      allowOutdatedClient: true,
     },
     async ({ req: request, requestId, config, supabase }) => {
       const parsedBody = await parseOptionalPushEndpoint(request);

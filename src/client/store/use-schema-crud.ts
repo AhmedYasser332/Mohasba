@@ -16,7 +16,7 @@ import {
   setLocalWorkspaceEpoch,
   type OutboxEngine,
 } from '../sync/outbox-engine';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
+import { apiFetch } from '../api/api-client';
 import {
   SCHEMA_OPTIMISTIC_TIMEOUT_MS,
   applyActionPatchLocally,
@@ -62,6 +62,7 @@ interface UseSchemaCrudParams {
   syncStateFromIdb: (options?: {
     allowDuringPostSync?: boolean;
   }) => Promise<Awaited<ReturnType<OutboxEngine['readHydrationState']>>>;
+  onPeriodDeleted?: (periodId: string) => Promise<void>;
 }
 
 export function useSchemaCrud({
@@ -80,6 +81,7 @@ export function useSchemaCrud({
   executeOnlineCrud,
   refreshBootstrap,
   syncStateFromIdb,
+  onPeriodDeleted,
 }: UseSchemaCrudParams) {
   const {
     mountedRef,
@@ -274,12 +276,12 @@ export function useSchemaCrud({
         bodyStr !== undefined ? new TextEncoder().encode(bodyStr).byteLength : 0;
       const netStart = performance.now();
       try {
-        const res = await fetchWithTimeout(url, {
+        const res = await apiFetch(url, {
           method,
           headers,
-          credentials: 'same-origin',
           // Browsers enforce a strict 64 KiB cap across concurrent keepalive requests;
           // only enable keepalive for compact payloads (< 32 KiB) so large reorders/settings never fail.
+          // (apiFetch automatically strips keepalive in Native cross-origin mode.)
           ...(bodyBytes < 32_768 ? { keepalive: true } : {}),
           signal,
           body: bodyStr,
@@ -462,6 +464,9 @@ export function useSchemaCrud({
         options?.force ? { force: true } : undefined,
         {
           onSuccessBeforeRefresh: async (data) => {
+            if (onPeriodDeleted) {
+              await onPeriodDeleted(id);
+            }
             if (typeof data?.workspace_epoch === 'number') {
               await setLocalWorkspaceEpoch(data.workspace_epoch, engine.dbName);
               if (mountedRef.current) {
@@ -471,7 +476,13 @@ export function useSchemaCrud({
           },
         },
       ),
-    [engine.dbName, executeOnlineCrud, mountedRef, setEpochMismatch],
+    [
+      engine.dbName,
+      executeOnlineCrud,
+      mountedRef,
+      onPeriodDeleted,
+      setEpochMismatch,
+    ],
   );
 
   const createAction = useCallback(

@@ -1,8 +1,8 @@
 'use client';
 
-import Link from 'next/link';
 import React from 'react';
 import { IconEye, IconEyeOff, IconLock } from '../icons';
+import { LegalDocumentLinks } from '../legal/legal-modal';
 import {
   AuthEmergencyExportSection,
   GoogleGlyph,
@@ -419,12 +419,7 @@ export function AuthStandardView({
         />
 
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2 border-t border-[var(--border-hairline)] text-xs panel-meta">
-          <Link href="/privacy" className="underline">
-            سياسة الخصوصية
-          </Link>
-          <Link href="/terms" className="underline">
-            شروط الاستخدام
-          </Link>
+          <LegalDocumentLinks variant="inline" />
           {authConfig.support_url && (
             <a
               href={authConfig.support_url}

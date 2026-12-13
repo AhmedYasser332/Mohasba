@@ -2,9 +2,15 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetchJson } from '../../api/http-client';
+import {
+  getNativeOAuthBridge,
+  hasNativeOAuthBridge,
+} from '../../runtime/native-oauth-bridge';
+import { isNativeRuntime } from '../../runtime/platform';
 import { useMohasba } from '../../store/mohasba-provider';
 import { downloadJsonBlob } from '../../utils/download';
 import { DeleteAccountCard } from './account-security/delete-account-card';
+import { ConnectedDevicesCard } from './account-security/connected-devices-card';
 import { GoogleLinkCard } from './account-security/google-link-card';
 import {
   readGoogleCallbackBanner,
@@ -97,6 +103,26 @@ export function AccountSecuritySection({
     setReauthBusy(true);
     setGoogleFeedback(null);
     try {
+      if (isNativeRuntime()) {
+        const bridge = getNativeOAuthBridge();
+        if (!bridge || !hasNativeOAuthBridge()) {
+          setGoogleFeedback({
+            text: 'تأكيد الهوية عبر Google من تطبيقات الأجهزة سيكون متاحاً في إصدار v2.3 — يمكنك إتمامه من المتصفح الآن.',
+            isError: true,
+          });
+          setReauthBusy(false);
+          return;
+        }
+        const nativeRes = await bridge.startGoogleOAuth({ purpose: 'reauth' });
+        if (!nativeRes.ok) {
+          setGoogleFeedback({
+            text: nativeRes.errorMessage ?? 'تعذر تأكيد الهوية عبر Google.',
+            isError: true,
+          });
+        }
+        setReauthBusy(false);
+        return;
+      }
       const res = await apiFetchJson<{ authorize_url: string }>(
         '/api/auth/google/reauth-start',
         { method: 'POST' },
@@ -168,6 +194,8 @@ export function AccountSecuritySection({
         onGoogleReauthConsumed={handleGoogleReauthConsumed}
         onStatusMessage={onStatusMessage}
       />
+
+      <ConnectedDevicesCard onStatusMessage={onStatusMessage} />
 
       <RecoveryCodesCard
         recoveryRemainingCount={recoveryRemainingCount}

@@ -15,6 +15,7 @@ import {
   STARTER_PACK_ACTION_IDS,
   STARTER_PACK_PERIOD_IDS,
 } from '@/domain/starter-pack';
+import { cloneDefaultPrayerQuietWindows } from '@/domain/scheduler';
 import { makeCellKey, type AppSettings, type DailyLog } from '@/domain/types';
 
 function makeSettings(): AppSettings {
@@ -58,6 +59,9 @@ function makeSettings(): AppSettings {
     app_badge_mode: 'current_period',
     last_seen_changelog_version: null,
     show_hijri_date: true,
+    prayer_quiet_enabled: true,
+    prayer_quiet_windows: cloneDefaultPrayerQuietWindows(),
+    quiet_windows: [],
   };
 }
 

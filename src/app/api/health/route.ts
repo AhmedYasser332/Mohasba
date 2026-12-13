@@ -1,4 +1,4 @@
-import { APP_VERSION } from '@/domain/changelog';
+import { APP_VERSION, MIN_CLIENT_VERSION } from '@/domain/changelog';
 import {
   constantTimeStringEqual,
   isSetupIncomplete,
@@ -112,6 +112,7 @@ export async function GET(req: Request): Promise<Response> {
     {
       ok: true,
       app_version: APP_VERSION,
+      min_client_version: config.minClientVersion ?? MIN_CLIENT_VERSION,
       db: 'ok',
     },
     { requestId },

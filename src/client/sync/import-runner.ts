@@ -79,6 +79,9 @@ export async function runChunkedBackupImport(params: {
   const targetsToImport = Array.isArray(snapshot.target_versions)
     ? snapshot.target_versions
     : [];
+  const alarmRulesToImport = Array.isArray(snapshot.alarm_rules)
+    ? snapshot.alarm_rules
+    : [];
   const logsToImport = Array.isArray(snapshot.daily_logs)
     ? snapshot.daily_logs
     : [];
@@ -155,6 +158,7 @@ export async function runChunkedBackupImport(params: {
     settings: baseSettings,
     periods: periodsToImport,
     actions: actionsToImport,
+    ...(alarmRulesToImport.length > 0 ? { alarm_rules: alarmRulesToImport } : {}),
     ...(probeTvIds.length > 0 ? { probe_tv_ids: probeTvIds } : {}),
   };
   const combinedBytes = utf8Encoder.encode(
@@ -175,6 +179,9 @@ export async function runChunkedBackupImport(params: {
         schema_version: 1,
         settings: baseSettings,
         periods: periodsToImport,
+        ...(alarmRulesToImport.length > 0
+          ? { alarm_rules: alarmRulesToImport }
+          : {}),
         ...(probeActionIds.length > 0
           ? { probe_action_ids: probeActionIds }
           : {}),

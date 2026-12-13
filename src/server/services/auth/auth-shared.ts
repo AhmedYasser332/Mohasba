@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthUser } from '@/domain/auth-rules';
-import { APP_VERSION } from '@/domain/changelog';
+import { APP_VERSION, MIN_CLIENT_VERSION } from '@/domain/changelog';
 import {
   AllowedAuthMethodsSchema,
   RegistrationModeSchema,
@@ -24,6 +24,7 @@ export type AuthServiceResult =
       ok: true;
       user: AuthUser;
       token: string;
+      sessionVersion?: number;
       recoveryCodes?: string[];
       remainingCodes?: number;
     }
@@ -60,6 +61,7 @@ export interface PublicAuthConfig {
   registration_mode: RegistrationMode;
   allowed_auth_methods: AllowedAuthMethods;
   app_version: string;
+  min_client_version: string;
   support_url: string | null;
 }
 
@@ -188,6 +190,7 @@ export async function getAuthConfig(params: {
     registration_mode: policy.registration_mode,
     allowed_auth_methods: policy.allowed_auth_methods,
     app_version: APP_VERSION,
+    min_client_version: params.config.minClientVersion ?? MIN_CLIENT_VERSION,
     support_url: params.config.supportUrl ?? null,
   };
 }

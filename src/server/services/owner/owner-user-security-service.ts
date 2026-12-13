@@ -206,6 +206,18 @@ export async function ownerSignoutAllUser(params: {
     );
   }
 
+  const { error: deviceRevokeErr } = await supabase
+    .from('device_tokens')
+    .update({ revoked_at: new Date().toISOString() })
+    .eq('user_id', targetUserId)
+    .is('revoked_at', null);
+
+  if (deviceRevokeErr) {
+    throw new Error(
+      `Failed to revoke target user device tokens: ${deviceRevokeErr.message}`,
+    );
+  }
+
   const { error: pushErr } = await supabase
     .from('push_subscriptions')
     .delete()

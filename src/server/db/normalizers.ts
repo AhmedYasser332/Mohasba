@@ -1,6 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { AppBadgeModeSchema } from '@/domain/badge';
 import {
+  AlarmRuleSchema,
+  normalizeAlarmRuleDefaults,
+  normalizeQuietSettingsFields,
+  type AlarmRule,
+} from '@/domain/scheduler';
+import {
   DefaultHomeViewSchema,
   DefaultWeekModeSchema,
   DisabledDaysScheduleEntrySchema,
@@ -104,6 +110,7 @@ export function normalizeAppSettingsRow(
       String(row.last_seen_changelog_version).trim() === ''
         ? null
         : String(row.last_seen_changelog_version).trim(),
+    ...normalizeQuietSettingsFields(row),
     created_at:
       row.created_at === undefined ? undefined : String(row.created_at),
     updated_at:
@@ -266,6 +273,71 @@ export function normalizeTargetVersionRow(
     created_at:
       row.created_at === undefined ? undefined : String(row.created_at),
   };
+}
+
+export function normalizeAlarmRuleRow(row: Record<string, unknown>): AlarmRule {
+  const daysRaw = Array.isArray(row.days_of_week)
+    ? row.days_of_week
+        .map((d) => Number(d))
+        .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+    : [0, 1, 2, 3, 4, 5, 6];
+  const uniqueDays =
+    daysRaw.length > 0
+      ? Array.from(new Set(daysRaw)).sort((a, b) => a - b)
+      : [0, 1, 2, 3, 4, 5, 6];
+
+  const soundRaw = String(row.sound_id ?? 'water_drop');
+  const candidate = {
+    id: String(row.id),
+    title: String(row.title ?? '').trim() || 'منبه',
+    enabled: row.enabled === undefined ? true : Boolean(row.enabled),
+    anchor_type: row.anchor_type as AlarmRule['anchor_type'],
+    prayer_anchor:
+      row.prayer_anchor === null || row.prayer_anchor === undefined
+        ? null
+        : (String(row.prayer_anchor) as AlarmRule['prayer_anchor']),
+    period_id:
+      row.period_id === null || row.period_id === undefined
+        ? null
+        : String(row.period_id),
+    period_edge:
+      row.period_edge === null || row.period_edge === undefined
+        ? null
+        : (String(row.period_edge) as AlarmRule['period_edge']),
+    offset_min: Number(row.offset_min ?? 0),
+    fixed_hhmm:
+      row.fixed_hhmm === null || row.fixed_hhmm === undefined
+        ? null
+        : String(row.fixed_hhmm),
+    days_of_week: uniqueDays,
+    alert_style: (row.alert_style === 'alarm' ? 'alarm' : 'gentle') as AlarmRule['alert_style'],
+    snooze_min: Number.isInteger(Number(row.snooze_min))
+      ? Math.min(30, Math.max(1, Number(row.snooze_min)))
+      : 5,
+    sound_id: soundRaw as AlarmRule['sound_id'],
+    only_if_unlogged: Boolean(row.only_if_unlogged),
+    bypass_sleep_quiet: Boolean(row.bypass_sleep_quiet),
+    respect_prayer_quiet:
+      typeof row.respect_prayer_quiet === 'boolean'
+        ? row.respect_prayer_quiet
+        : undefined,
+    sort_order: Number(row.sort_order ?? 0),
+    created_at:
+      row.created_at === undefined ? undefined : String(row.created_at),
+    updated_at:
+      row.updated_at === undefined ? undefined : String(row.updated_at),
+  };
+
+  try {
+    return normalizeAlarmRuleDefaults(candidate);
+  } catch {
+    return AlarmRuleSchema.parse({
+      ...candidate,
+      sound_id: 'water_drop',
+      respect_prayer_quiet:
+        candidate.respect_prayer_quiet ?? candidate.anchor_type !== 'prayer',
+    });
+  }
 }
 
 export async function fetchAppSettings(

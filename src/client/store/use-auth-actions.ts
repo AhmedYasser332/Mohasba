@@ -2,9 +2,19 @@
 
 import { useCallback, useMemo } from 'react';
 import type { AuthUser } from '@/domain';
+import { apiFetch } from '../api/api-client';
 import { clearDebugEvents } from '../observability/debug-log';
+import {
+  getAppClientVersion,
+  getClientPlatformTag,
+  isNativeRuntime,
+} from '../runtime/platform';
+import {
+  clearStoredDeviceToken,
+  setStoredDeviceToken,
+} from '../runtime/token-storage';
 import type { FlushResult, OutboxEngine } from '../sync/outbox-engine';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
+import { detectFriendlyDeviceLabel } from '../utils/device-label';
 import {
   clearBrowserAppBadge,
   clearUiLocalStorageKeys,
@@ -87,12 +97,25 @@ export function useAuthActions({
       password: string,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
-        const res = await fetchWithTimeout('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ username, password }),
-        });
+        const native = isNativeRuntime();
+        const res = await apiFetch(
+          native ? '/api/auth/native/login' : '/api/auth/login',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(
+              native
+                ? {
+                    username,
+                    password,
+                    device_label: detectFriendlyDeviceLabel(),
+                    platform: getClientPlatformTag(),
+                    client_version: getAppClientVersion(),
+                  }
+                : { username, password },
+            ),
+          },
+        );
         if (!res.ok) {
           const err = await parseApiError(res);
           return {
@@ -102,7 +125,15 @@ export function useAuthActions({
             retryAfterSec: parseRetryAfterHeader(res),
           };
         }
-        const data = (await res.json()) as { ok: true; user: AuthUser };
+        const data = (await res.json()) as {
+          ok: true;
+          user: AuthUser;
+          device_token?: string;
+          device_id?: string;
+        };
+        if (native && typeof data.device_token === 'string') {
+          await setStoredDeviceToken(data.device_token, data.device_id ?? null);
+        }
         await abortInFlightSessionWork();
 
         const existingState = await engine.readHydrationState();
@@ -166,24 +197,33 @@ export function useAuthActions({
       CrudResponse<{ ok: true; user: AuthUser; recovery_codes?: string[] }>
     > => {
       try {
+        const native = isNativeRuntime();
         const trimmedDisplayName =
           typeof displayName === 'string' && displayName.trim().length > 0
             ? displayName.trim()
             : null;
-        const res = await fetchWithTimeout('/api/auth/register', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'fetch',
+        const res = await apiFetch(
+          native ? '/api/auth/native/register' : '/api/auth/register',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              username,
+              password,
+              invite_code: inviteCode,
+              ...(trimmedDisplayName ? { display_name: trimmedDisplayName } : {}),
+              ...(native
+                ? {
+                    device_label: detectFriendlyDeviceLabel(),
+                    platform: getClientPlatformTag(),
+                    client_version: getAppClientVersion(),
+                  }
+                : {}),
+            }),
           },
-          credentials: 'same-origin',
-          body: JSON.stringify({
-            username,
-            password,
-            invite_code: inviteCode,
-            ...(trimmedDisplayName ? { display_name: trimmedDisplayName } : {}),
-          }),
-        });
+        );
         if (!res.ok) {
           const err = await parseApiError(res);
           return {
@@ -197,7 +237,12 @@ export function useAuthActions({
           ok: true;
           user: AuthUser;
           recovery_codes?: string[];
+          device_token?: string;
+          device_id?: string;
         };
+        if (native && typeof data.device_token === 'string') {
+          await setStoredDeviceToken(data.device_token, data.device_id ?? null);
+        }
         await abortInFlightSessionWork();
         clearDebugEvents();
         clearUiLocalStorageKeys();
@@ -253,13 +298,11 @@ export function useAuthActions({
           payload.display_name.trim().length > 0
             ? payload.display_name.trim()
             : null;
-        const res = await fetchWithTimeout('/api/auth/google/complete', {
+        const res = await apiFetch('/api/auth/google/complete', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-Requested-With': 'fetch',
           },
-          credentials: 'same-origin',
           body: JSON.stringify({
             username: payload.username,
             display_name: trimmedDisplay,
@@ -322,15 +365,26 @@ export function useAuthActions({
       CrudResponse<{ ok: true; user: AuthUser; remaining_codes?: number }>
     > => {
       try {
-        const res = await fetchWithTimeout('/api/auth/reset-password', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'fetch',
+        const native = isNativeRuntime();
+        const res = await apiFetch(
+          native ? '/api/auth/native/reset-password' : '/api/auth/reset-password',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(
+              native
+                ? {
+                    ...payload,
+                    device_label: detectFriendlyDeviceLabel(),
+                    platform: getClientPlatformTag(),
+                    client_version: getAppClientVersion(),
+                  }
+                : payload,
+            ),
           },
-          credentials: 'same-origin',
-          body: JSON.stringify(payload),
-        });
+        );
         if (!res.ok) {
           const err = await parseApiError(res);
           return {
@@ -344,7 +398,12 @@ export function useAuthActions({
           ok: true;
           user: AuthUser;
           remaining_codes?: number;
+          device_token?: string;
+          device_id?: string;
         };
+        if (native && typeof data.device_token === 'string') {
+          await setStoredDeviceToken(data.device_token, data.device_id ?? null);
+        }
         await abortInFlightSessionWork();
 
         const existingState = await engine.readHydrationState();
@@ -399,6 +458,9 @@ export function useAuthActions({
   );
 
   const clearLocalOfflineData = useCallback(async (): Promise<void> => {
+    if (isNativeRuntime()) {
+      await clearStoredDeviceToken().catch(() => {});
+    }
     clearBrowserAppBadge();
     setPendingRecoveryCodes(null);
     await engine.wipeForAccountSwitch({
@@ -427,18 +489,22 @@ export function useAuthActions({
     const pushEndpoint = pushSub?.endpoint?.trim() || null;
 
     let logoutSucceeded = false;
+    const native = isNativeRuntime();
     try {
-      const res = await fetchWithTimeout('/api/logout', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'X-Requested-With': 'fetch',
-          ...(pushEndpoint ? { 'Content-Type': 'application/json' } : {}),
+      const res = await apiFetch(
+        native ? '/api/auth/native/logout' : '/api/logout',
+        {
+          method: 'POST',
+          headers: {
+            ...(pushEndpoint && !native
+              ? { 'Content-Type': 'application/json' }
+              : {}),
+          },
+          ...(pushEndpoint && !native
+            ? { body: JSON.stringify({ push_endpoint: pushEndpoint }) }
+            : {}),
         },
-        ...(pushEndpoint
-          ? { body: JSON.stringify({ push_endpoint: pushEndpoint }) }
-          : {}),
-      });
+      );
       if (res.ok || res.status === 401) {
         logoutSucceeded = true;
       }
@@ -446,6 +512,9 @@ export function useAuthActions({
     } catch {
       logoutSucceeded = false;
     } finally {
+      if (native && logoutSucceeded) {
+        await clearStoredDeviceToken().catch(() => {});
+      }
       await pushSub?.unsubscribe().catch(() => {});
       clearBrowserAppBadge();
       if (inFlightBootstrapRef.current) {

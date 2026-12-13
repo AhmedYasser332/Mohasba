@@ -5,11 +5,12 @@ import {
   type Action,
   type Period,
 } from '@/domain';
+import { apiFetch } from '../api/api-client';
+import { isNativeRuntime } from '../runtime/platform';
 import { resetCelebrationSessionHistory } from '../utils/celebration';
 import { detectFriendlyDeviceLabel } from '../utils/device-label';
 import { clearDisclosureStoragePrefix } from '../utils/disclosure-storage';
 import { downloadJsonBlob } from '../utils/download';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 import type { ApiErrorPayload } from './mohasba-store-types';
 
 export const DEFAULT_PROVIDER_HOLD_MS = 0;
@@ -117,7 +118,7 @@ export async function syncBrowserPushSubscriptionHygiene(params: {
   webPushConfigured: boolean;
   webPushEnabled: boolean;
 }): Promise<void> {
-  if (!params.webPushEnabled || !params.webPushConfigured) {
+  if (isNativeRuntime() || !params.webPushEnabled || !params.webPushConfigured) {
     return;
   }
 
@@ -150,12 +151,10 @@ export async function syncBrowserPushSubscriptionHygiene(params: {
     // ignore storage errors
   }
 
-  const res = await fetchWithTimeout('/api/push/subscribe', {
+  const res = await apiFetch('/api/push/subscribe', {
     method: 'POST',
-    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      'X-Requested-With': 'fetch',
     },
     body: JSON.stringify({
       endpoint,

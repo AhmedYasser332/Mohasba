@@ -17,13 +17,22 @@ import type { RuntimeConfig } from '../../config';
 import { writeAuditLog } from '../../observability/logger';
 import {
   GOOGLE_ONLY_HASH,
-  advanceAndPrunePushSubscriptions,
   buildAuthUserFromRow,
   getPasswordCheckBucketKey,
   writeSecurityNotification,
   type AuthProfileResult,
   type AuthServiceResult,
 } from './auth-shared';
+
+function normalizePushEndpointForKeep(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).href;
+  } catch {
+    return trimmed;
+  }
+}
 
 export async function loginUser(params: {
   supabase: SupabaseClient;
@@ -179,6 +188,7 @@ export async function loginUser(params: {
     ok: true,
     user: authedUser,
     token,
+    sessionVersion,
   };
 }
 
@@ -301,28 +311,27 @@ export async function changeUserPassword(params: {
   }
 
   const newHash = await hashPassword(newPassword);
-  const nextSessionVersion = user.sessionVersion + 1;
 
-  // PostgREST-valid Compare-And-Swap on session_version prevents lost updates
-  const { data: updated, error: updateErr } = await supabase
-    .from('users')
-    .update({
-      password_hash: newHash,
-      session_version: nextSessionVersion,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', user.id)
-    .eq('session_version', user.sessionVersion)
-    .select(
-      'id, username, display_name, password_hash, google_sub, google_email, session_version',
-    )
-    .maybeSingle();
+  const { data: rpcData, error: rpcErr } = await supabase.rpc(
+    'advance_session_and_prune_devices_atomic',
+    {
+      p_user_id: user.id,
+      p_expected_version: user.sessionVersion,
+      p_keep_device_token_id: user.deviceTokenId ?? null,
+      p_keep_push_endpoint: normalizePushEndpointForKeep(currentPushEndpoint),
+      p_new_password_hash: newHash,
+    },
+  );
 
-  if (updateErr) {
-    throw new Error(`Failed updating password: ${updateErr.message}`);
+  if (rpcErr) {
+    throw new Error(`Failed updating password: ${rpcErr.message}`);
   }
 
-  if (!updated) {
+  const rpcRes = (rpcData ?? {}) as {
+    outcome?: string;
+    session_version?: number;
+  };
+  if (rpcRes.outcome !== 'ok' || !rpcRes.session_version) {
     return {
       ok: false,
       status: 401,
@@ -331,14 +340,21 @@ export async function changeUserPassword(params: {
     };
   }
 
-  const rotatedVersion = Number(updated.session_version);
+  const rotatedVersion = Number(rpcRes.session_version);
 
-  await advanceAndPrunePushSubscriptions({
-    supabase,
-    userId: user.id,
-    newSessionVersion: rotatedVersion,
-    currentPushEndpoint,
-  });
+  const { data: updated, error: fetchUpdatedErr } = await supabase
+    .from('users')
+    .select(
+      'id, username, display_name, password_hash, google_sub, google_email, session_version',
+    )
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (fetchUpdatedErr || !updated) {
+    throw new Error(
+      `Failed loading updated user profile: ${fetchUpdatedErr?.message ?? 'missing row'}`,
+    );
+  }
 
   await supabase
     .from('password_reset_tokens')
@@ -374,6 +390,7 @@ export async function changeUserPassword(params: {
       session_version: rotatedVersion,
       was_google_only: isGoogleOnly,
       preserved_current_push: Boolean(currentPushEndpoint?.trim()),
+      preserved_device_token: Boolean(user.deviceTokenId),
     },
   });
 
@@ -381,6 +398,7 @@ export async function changeUserPassword(params: {
     ok: true,
     user: buildAuthUserFromRow(updated, config),
     token,
+    sessionVersion: rotatedVersion,
   };
 }
 
@@ -393,25 +411,26 @@ export async function signOutAllOtherSessions(params: {
 }): Promise<AuthServiceResult> {
   const { supabase, config, user, currentPushEndpoint, requestId } = params;
 
-  const nextSessionVersion = user.sessionVersion + 1;
-  const { data: updated, error: updateErr } = await supabase
-    .from('users')
-    .update({
-      session_version: nextSessionVersion,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', user.id)
-    .eq('session_version', user.sessionVersion)
-    .select(
-      'id, username, display_name, password_hash, google_sub, google_email, session_version',
-    )
-    .maybeSingle();
+  const { data: rpcData, error: rpcErr } = await supabase.rpc(
+    'advance_session_and_prune_devices_atomic',
+    {
+      p_user_id: user.id,
+      p_expected_version: user.sessionVersion,
+      p_keep_device_token_id: user.deviceTokenId ?? null,
+      p_keep_push_endpoint: normalizePushEndpointForKeep(currentPushEndpoint),
+      p_new_password_hash: null,
+    },
+  );
 
-  if (updateErr) {
-    throw new Error(`Failed revoking other sessions: ${updateErr.message}`);
+  if (rpcErr) {
+    throw new Error(`Failed revoking other sessions: ${rpcErr.message}`);
   }
 
-  if (!updated) {
+  const rpcRes = (rpcData ?? {}) as {
+    outcome?: string;
+    session_version?: number;
+  };
+  if (rpcRes.outcome !== 'ok' || !rpcRes.session_version) {
     return {
       ok: false,
       status: 401,
@@ -420,14 +439,21 @@ export async function signOutAllOtherSessions(params: {
     };
   }
 
-  const rotatedVersion = Number(updated.session_version);
+  const rotatedVersion = Number(rpcRes.session_version);
 
-  await advanceAndPrunePushSubscriptions({
-    supabase,
-    userId: user.id,
-    newSessionVersion: rotatedVersion,
-    currentPushEndpoint,
-  });
+  const { data: updated, error: fetchUpdatedErr } = await supabase
+    .from('users')
+    .select(
+      'id, username, display_name, password_hash, google_sub, google_email, session_version',
+    )
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (fetchUpdatedErr || !updated) {
+    throw new Error(
+      `Failed loading updated user profile: ${fetchUpdatedErr?.message ?? 'missing row'}`,
+    );
+  }
 
   await supabase
     .from('password_reset_tokens')
@@ -456,6 +482,7 @@ export async function signOutAllOtherSessions(params: {
     context: {
       session_version: rotatedVersion,
       preserved_current_push: Boolean(currentPushEndpoint?.trim()),
+      preserved_device_token: Boolean(user.deviceTokenId),
     },
   });
 
@@ -463,6 +490,7 @@ export async function signOutAllOtherSessions(params: {
     ok: true,
     user: buildAuthUserFromRow(updated, config),
     token,
+    sessionVersion: rotatedVersion,
   };
 }
 

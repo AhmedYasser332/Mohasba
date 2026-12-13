@@ -19,6 +19,7 @@ import {
   makeCellKey,
   resolveActiveWindow,
   type Action,
+  type AlarmRule,
   type AppSettings,
   type AuthUser,
   type KeyboardShortcutsMap,
@@ -48,6 +49,7 @@ import type {
   RefreshBootstrapFn,
 } from './mohasba-store-types';
 import { useAccountActions } from './use-account-actions';
+import { useAlarmRules } from './use-alarm-rules';
 import { useAuthActions } from './use-auth-actions';
 import { useBellNotifications } from './use-bell-notifications';
 import { useBootstrapSync } from './use-bootstrap-sync';
@@ -108,6 +110,7 @@ export function MohasbaProvider({
   const [periods, setPeriods] = useState<Period[]>([]);
   const [actions, setActions] = useState<Action[]>([]);
   const [targetVersions, setTargetVersions] = useState<TargetVersion[]>([]);
+  const [alarmRules, setAlarmRules] = useState<AlarmRule[]>([]);
   const [logs, setLogs] = useState<LocalDailyLog[]>([]);
   const [outbox, setOutbox] = useState<OutboxItem[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
@@ -256,6 +259,9 @@ export function MohasbaProvider({
         setTargetVersions((prev) =>
           isJsonEqual(prev, state.targetVersions) ? prev : state.targetVersions,
         );
+        setAlarmRules((prev) =>
+          isJsonEqual(prev, state.alarmRules) ? prev : state.alarmRules,
+        );
       }
       setLogs(state.logs);
       setOutbox(state.outbox);
@@ -285,6 +291,7 @@ export function MohasbaProvider({
     setPeriods([]);
     setActions([]);
     setTargetVersions([]);
+    setAlarmRules([]);
     setLogs([]);
     setOutbox([]);
     setLastSyncedAt(null);
@@ -381,9 +388,18 @@ export function MohasbaProvider({
     setPeriods,
     setActions,
     setTargetVersions,
+    setAlarmRules,
     setLogs,
     setOutbox,
     setActiveUndoToast,
+  });
+
+  const alarmRulesActions = useAlarmRules({
+    engine,
+    refs,
+    setAlarmRules,
+    setAuthStatus,
+    setEpochMismatch,
   });
 
   const schemaCrud = useSchemaCrud({
@@ -402,6 +418,7 @@ export function MohasbaProvider({
     executeOnlineCrud: lifecycle.executeOnlineCrud,
     refreshBootstrap,
     syncStateFromIdb,
+    onPeriodDeleted: alarmRulesActions.pruneAlarmRulesForPeriod,
   });
 
   const authActions = useAuthActions({
@@ -659,6 +676,7 @@ export function MohasbaProvider({
       periods,
       actions,
       targetVersions,
+      alarmRules,
       logs,
       logsByKey,
       outbox,
@@ -722,6 +740,9 @@ export function MohasbaProvider({
       createTargetVersion: schemaCrud.createTargetVersion,
       updateTargetVersion: schemaCrud.updateTargetVersion,
       deleteTargetVersion: schemaCrud.deleteTargetVersion,
+      createAlarmRule: alarmRulesActions.createAlarmRule,
+      updateAlarmRule: alarmRulesActions.updateAlarmRule,
+      deleteAlarmRule: alarmRulesActions.deleteAlarmRule,
       reorderSchema: schemaCrud.reorderSchema,
       importBackupChunk: lifecycle.importBackupChunk,
       signOut: authActions.signOut,
@@ -732,6 +753,8 @@ export function MohasbaProvider({
       actions,
       activeUndoToast,
       adaptingActionIds,
+      alarmRules,
+      alarmRulesActions,
       appVersion,
       applySwUpdate,
       authActions,

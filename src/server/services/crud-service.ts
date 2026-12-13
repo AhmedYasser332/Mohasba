@@ -1,8 +1,18 @@
 export {
   MAX_ACTIONS_PER_USER,
+  MAX_ALARM_RULES_PER_USER,
   MAX_PERIODS_PER_USER,
   MAX_TARGET_VERSIONS_PER_USER,
 } from './crud/crud-shared';
+
+export {
+  CreateAlarmRuleInputSchema,
+  UpdateAlarmRuleInputSchema,
+  createAlarmRule,
+  deleteAlarmRule,
+  listAlarmRules,
+  updateAlarmRule,
+} from './crud/alarm-rules-crud';
 
 export {
   ListAuditLogsQuerySchema,

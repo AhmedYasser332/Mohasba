@@ -1,9 +1,9 @@
 'use client';
 
-import Link from 'next/link';
 import React, { useState } from 'react';
 import { useMohasba } from '../../../store/mohasba-provider';
 import { IconDownload } from '../../icons';
+import { LegalDocumentLinks } from '../../legal/legal-modal';
 import { GoogleReauthBanner, type FeedbackMessage } from './google-shared';
 
 interface DeleteAccountCardProps {
@@ -259,12 +259,7 @@ export function DeleteAccountCard({
             </span>
           </div>
           <div className="settings-row-control">
-            <Link href="/privacy" className="btn">
-              سياسة الخصوصية
-            </Link>
-            <Link href="/terms" className="btn">
-              شروط الاستخدام
-            </Link>
+            <LegalDocumentLinks variant="buttons" />
           </div>
         </div>
       </div>

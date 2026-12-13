@@ -1,6 +1,12 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { apiFetch } from '../../../api/api-client';
+import {
+  getNativeOAuthBridge,
+  hasNativeOAuthBridge,
+} from '../../../runtime/native-oauth-bridge';
+import { isNativeRuntime } from '../../../runtime/platform';
 import { useMohasba } from '../../../store/mohasba-provider';
 import { GoogleGlyph, type FeedbackMessage } from './google-shared';
 
@@ -36,9 +42,8 @@ export function GoogleLinkCard({
       return;
     }
     const controller = new AbortController();
-    fetch('/api/auth/config', {
+    apiFetch('/api/auth/config', {
       method: 'GET',
-      credentials: 'same-origin',
       signal: controller.signal,
     })
       .then(async (res) => {
@@ -71,6 +76,32 @@ export function GoogleLinkCard({
     setGoogleBusy(true);
     setGoogleFeedback(null);
     try {
+      if (isNativeRuntime()) {
+        const bridge = getNativeOAuthBridge();
+        if (!bridge || !hasNativeOAuthBridge()) {
+          setGoogleFeedback({
+            text: 'ربط حساب Google من تطبيقات الأجهزة سيكون متاحاً في إصدار v2.3 — يمكنك إتمام الربط من المتصفح الآن.',
+            isError: true,
+          });
+          setGoogleBusy(false);
+          return;
+        }
+        const nativeRes = await bridge.startGoogleOAuth({
+          purpose: 'link',
+          currentPassword: linkPassword,
+        });
+        if (!nativeRes.ok) {
+          setGoogleFeedback({
+            text: nativeRes.errorMessage ?? 'تعذر ربط حساب Google.',
+            isError: true,
+          });
+        } else {
+          setLinkPassword('');
+          setConfirmLinkGoogle(false);
+        }
+        setGoogleBusy(false);
+        return;
+      }
       const res = await startGoogleLink(linkPassword);
       if (res.ok && res.data?.authorize_url) {
         setLinkPassword('');
@@ -277,34 +308,40 @@ export function GoogleLinkCard({
                   <span>تسجيل الدخول عبر Google</span>
                 </span>
                 <span className="settings-row-desc">
-                  {googleEnabled
-                    ? 'اربط حسابك في Google لتسجيل الدخول السريع من أي جهاز.'
-                    : effectiveGoogleConfigLoaded
-                      ? 'ربط Google غير مفعّل في إعدادات الخادم حالياً.'
-                      : 'جاري التحقق من إعدادات Google...'}
+                  {isNativeRuntime() && !hasNativeOAuthBridge()
+                    ? 'ربط حساب Google من تطبيقات الأجهزة سيكون متاحاً في إصدار v2.3 — يمكنك إتمام الربط من المتصفح الآن.'
+                    : googleEnabled
+                      ? 'اربط حسابك في Google لتسجيل الدخول السريع من أي جهاز.'
+                      : effectiveGoogleConfigLoaded
+                        ? 'ربط Google غير مفعّل في إعدادات الخادم حالياً.'
+                        : 'جاري التحقق من إعدادات Google...'}
                 </span>
               </div>
               <div className="settings-row-control">
-                {googleEnabled && !confirmLinkGoogle && (
-                  <button
-                    type="button"
-                    className="btn btn-live"
-                    data-testid="google-link-start-btn"
-                    disabled={!isOnline || googleBusy}
-                    aria-busy={googleBusy}
-                    onClick={() => {
-                      setGoogleFeedback(null);
-                      setConfirmLinkGoogle(true);
-                    }}
-                  >
-                    <GoogleGlyph />
-                    <span>ربط حساب Google</span>
-                  </button>
-                )}
+                {googleEnabled &&
+                  !(isNativeRuntime() && !hasNativeOAuthBridge()) &&
+                  !confirmLinkGoogle && (
+                    <button
+                      type="button"
+                      className="btn btn-live"
+                      data-testid="google-link-start-btn"
+                      disabled={!isOnline || googleBusy}
+                      aria-busy={googleBusy}
+                      onClick={() => {
+                        setGoogleFeedback(null);
+                        setConfirmLinkGoogle(true);
+                      }}
+                    >
+                      <GoogleGlyph />
+                      <span>ربط حساب Google</span>
+                    </button>
+                  )}
               </div>
             </div>
 
-            {googleEnabled && confirmLinkGoogle && (
+            {googleEnabled &&
+              !(isNativeRuntime() && !hasNativeOAuthBridge()) &&
+              confirmLinkGoogle && (
               <form
                 className="confirm-banner flex flex-col gap-2"
                 data-testid="google-link-confirm-form"

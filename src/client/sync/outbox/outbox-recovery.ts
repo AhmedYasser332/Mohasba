@@ -1,10 +1,13 @@
-import type {
-  Action,
-  AppSettings,
-  AuthUser,
-  Period,
-  TargetVersion,
+import {
+  normalizeClientAppSettingsDefaults,
+  type Action,
+  type AlarmRule,
+  type AppSettings,
+  type AuthUser,
+  type Period,
+  type TargetVersion,
 } from '@/domain';
+import { exportLocalEmergencyBackupFromIdb } from '../../db/emergency-export';
 import {
   openClientDb,
   runReadOnlyTx,
@@ -15,7 +18,6 @@ import {
 } from '../../db/idb';
 import {
   normalizeEpochValue,
-  stripLocalLogMeta,
   type OfflineEmergencyExport,
   type OutboxRuntimeContext,
 } from './outbox-types';
@@ -29,12 +31,33 @@ export async function wipeForAccountSwitchOp(
   } = {},
 ): Promise<void> {
   await ctx.withDrainLock(false, async () => {
+    let preservedServerOrigin: unknown = null;
+    try {
+      preservedServerOrigin = await runReadOnlyTx(
+        ['meta'],
+        async (tx) => (await tx.objectStore('meta').get('server_origin'))?.value ?? null,
+        ctx.dbName,
+      );
+    } catch {
+      preservedServerOrigin = null;
+    }
+
     await wipeAllLocalData(ctx.dbName);
-    if (options.nextUser || options.pendingLogout) {
+    if (
+      options.nextUser ||
+      options.pendingLogout ||
+      typeof preservedServerOrigin === 'string'
+    ) {
       await runReadWriteTx(
         ['meta'],
         async (tx) => {
           const metaStore = tx.objectStore('meta');
+          if (typeof preservedServerOrigin === 'string') {
+            await metaStore.put({
+              key: 'server_origin',
+              value: preservedServerOrigin,
+            });
+          }
           if (options.nextUser) {
             await metaStore.put({
               key: 'current_user_id',
@@ -137,73 +160,61 @@ export async function discardAttentionItemOp(
 export async function buildOfflineEmergencyExportOp(
   ctx: OutboxRuntimeContext,
 ): Promise<OfflineEmergencyExport> {
-  const nowIso = new Date(ctx.nowFn()).toISOString();
+  const [restorable, meta] = await Promise.all([
+    exportLocalEmergencyBackupFromIdb(ctx.dbName),
+    runReadOnlyTx(
+      ['outbox', 'meta'],
+      async (tx) => {
+        const [outbox, deviceRec, syncedRec] = await Promise.all([
+          tx.objectStore('outbox').index('by_created_at').getAll(),
+          tx.objectStore('meta').get('device_id'),
+          tx.objectStore('meta').get('last_synced_at'),
+        ]);
+        return {
+          outbox,
+          deviceId:
+            typeof deviceRec?.value === 'string' ? deviceRec.value : null,
+          lastSyncedAt:
+            typeof syncedRec?.value === 'string' ? syncedRec.value : null,
+        };
+      },
+      ctx.dbName,
+    ),
+  ]);
 
-  return runReadOnlyTx(
-    ['snapshot', 'logs', 'outbox', 'meta'],
-    async (tx) => {
-      const snapshotStore = tx.objectStore('snapshot');
-      const logsStore = tx.objectStore('logs');
-      const outboxStore = tx.objectStore('outbox');
-      const metaStore = tx.objectStore('meta');
+  const periods = restorable.periods ?? [];
+  const actions = restorable.actions ?? [];
+  const targetVersions = restorable.target_versions ?? [];
+  const alarmRules = restorable.alarm_rules ?? [];
+  const domainLogs = restorable.daily_logs ?? [];
+  const pendingOutbox = meta.outbox.map((item) => {
+    const { undo_prior_snapshot: _snap, ...rest } = item;
+    void _snap;
+    return rest;
+  });
 
-      const [
-        settingsRec,
-        periodsRec,
-        actionsRec,
-        targetsRec,
-        logs,
-        outbox,
-        deviceRec,
-        syncedRec,
-      ] = await Promise.all([
-        snapshotStore.get('settings'),
-        snapshotStore.get('periods'),
-        snapshotStore.get('actions'),
-        snapshotStore.get('target_versions'),
-        logsStore.getAll(),
-        outboxStore.index('by_created_at').getAll(),
-        metaStore.get('device_id'),
-        metaStore.get('last_synced_at'),
-      ]);
-
-      const settings = (settingsRec?.value as AppSettings | undefined) ?? null;
-      const periods = (periodsRec?.value as Period[] | undefined) ?? [];
-      const actions = (actionsRec?.value as Action[] | undefined) ?? [];
-      const targetVersions =
-        (targetsRec?.value as TargetVersion[] | undefined) ?? [];
-      const domainLogs = logs.map(stripLocalLogMeta);
-      const pendingOutbox = outbox.map((item) => {
-        const { undo_prior_snapshot: _snap, ...rest } = item;
-        void _snap;
-        return rest;
-      });
-
-      return {
-        schema_version: 1,
-        export_kind: 'offline_emergency_backup',
-        exported_at: nowIso,
-        device_id:
-          typeof deviceRec?.value === 'string' ? deviceRec.value : null,
-        last_synced_at:
-          typeof syncedRec?.value === 'string' ? syncedRec.value : null,
-        settings,
-        periods,
-        actions,
-        target_versions: targetVersions,
-        daily_logs: domainLogs,
-        pending_outbox: pendingOutbox,
-        counts: {
-          periods: periods.length,
-          actions: actions.length,
-          target_versions: targetVersions.length,
-          daily_logs: domainLogs.length,
-          pending_outbox: pendingOutbox.length,
-        },
-      };
+  return {
+    schema_version: 1,
+    export_kind: 'offline_emergency_backup',
+    exported_at: new Date(ctx.nowFn()).toISOString(),
+    device_id: meta.deviceId,
+    last_synced_at: meta.lastSyncedAt,
+    settings: restorable.settings ?? null,
+    periods,
+    actions,
+    target_versions: targetVersions,
+    alarm_rules: alarmRules,
+    daily_logs: domainLogs,
+    pending_outbox: pendingOutbox,
+    counts: {
+      periods: periods.length,
+      actions: actions.length,
+      target_versions: targetVersions.length,
+      alarm_rules: alarmRules.length,
+      daily_logs: domainLogs.length,
+      pending_outbox: pendingOutbox.length,
     },
-    ctx.dbName,
-  );
+  };
 }
 
 export async function exportAndDiscardAttentionItemOp(
@@ -237,6 +248,7 @@ export async function readHydrationStateOp(dbName: string): Promise<{
   periods: Period[];
   actions: Action[];
   targetVersions: TargetVersion[];
+  alarmRules: AlarmRule[];
   logs: LocalDailyLog[];
   outbox: OutboxItem[];
   lastSyncedAt: string | null;
@@ -257,6 +269,7 @@ export async function readHydrationStateOp(dbName: string): Promise<{
         periodsRec,
         actionsRec,
         targetsRec,
+        alarmRulesRec,
         logs,
         outbox,
         syncedRec,
@@ -273,6 +286,7 @@ export async function readHydrationStateOp(dbName: string): Promise<{
         snapshotStore.get('periods'),
         snapshotStore.get('actions'),
         snapshotStore.get('target_versions'),
+        snapshotStore.get('alarm_rules'),
         logsStore.getAll(),
         outboxStore.index('by_created_at').getAll(),
         metaStore.get('last_synced_at'),
@@ -301,16 +315,20 @@ export async function readHydrationStateOp(dbName: string): Promise<{
           : currentUserId && currentUsername
             ? { id: currentUserId, username: currentUsername }
             : null;
+      const rawSettings = (settingsRec?.value as AppSettings | undefined) ?? null;
 
       return {
         currentUser,
         pendingLogout: pendingLogoutRec?.value === true,
         workspaceEpoch: normalizeEpochValue(epochRec?.value),
-        settings: (settingsRec?.value as AppSettings | undefined) ?? null,
+        settings: rawSettings
+          ? normalizeClientAppSettingsDefaults(rawSettings)
+          : null,
         periods: (periodsRec?.value as Period[] | undefined) ?? [],
         actions: (actionsRec?.value as Action[] | undefined) ?? [],
         targetVersions:
           (targetsRec?.value as TargetVersion[] | undefined) ?? [],
+        alarmRules: (alarmRulesRec?.value as AlarmRule[] | undefined) ?? [],
         logs,
         outbox,
         lastSyncedAt:

@@ -181,6 +181,9 @@ describe('v2 HMAC session tokens & setup readiness', () => {
       googleLinked: true,
       googleEmail: 'ahmed@example.com',
       lastSeenAt: null,
+      authMode: 'cookie',
+      deviceTokenId: null,
+      reauthVerifiedUntil: null,
     });
 
     expect(requireOwner(guard.user, 'req-1')).toBeNull();

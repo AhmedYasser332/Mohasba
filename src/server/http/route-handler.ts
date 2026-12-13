@@ -1,5 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  APP_VERSION,
+  MIN_CLIENT_VERSION,
+  isClientVersionSupported,
+} from '@/domain/changelog';
+import {
   guardAppRequest,
   requireOwner,
   type AuthenticatedUser,
@@ -51,6 +56,8 @@ function attachTimingHeaders(
     dbMs: number;
     dbCalls: number;
     requestId: string;
+    minClientVersion?: string;
+    stripSetCookie?: boolean;
   },
 ): Response {
   const total = Math.max(0, Math.round(metrics.totalMs * 10) / 10);
@@ -60,11 +67,17 @@ function attachTimingHeaders(
     metrics.dbCalls > 0
       ? `total;dur=${total}, db;dur=${db};desc="calls=${metrics.dbCalls}", app;dur=${app}`
       : `total;dur=${total}, app;dur=${total}`;
+  const minClientVer = metrics.minClientVersion ?? MIN_CLIENT_VERSION;
 
   try {
     response.headers.set('server-timing', serverTiming);
     if (!response.headers.has('x-request-id')) {
       response.headers.set('x-request-id', metrics.requestId);
+    }
+    response.headers.set('x-mohasba-app-version', APP_VERSION);
+    response.headers.set('x-mohasba-min-client-version', minClientVer);
+    if (metrics.stripSetCookie) {
+      response.headers.delete('set-cookie');
     }
     return response;
   } catch {
@@ -72,6 +85,11 @@ function attachTimingHeaders(
     headers.set('server-timing', serverTiming);
     if (!headers.has('x-request-id')) {
       headers.set('x-request-id', metrics.requestId);
+    }
+    headers.set('x-mohasba-app-version', APP_VERSION);
+    headers.set('x-mohasba-min-client-version', minClientVer);
+    if (metrics.stripSetCookie) {
+      headers.delete('set-cookie');
     }
     return new Response(response.body, {
       status: response.status,
@@ -88,6 +106,7 @@ export async function handleAppRoute(
     requireAuth?: boolean;
     requireCsrf?: boolean;
     requireJsonContentType?: boolean;
+    allowOutdatedClient?: boolean;
   },
   handler: (ctx: RouteContext) => Promise<Response>,
 ): Promise<Response> {
@@ -123,6 +142,44 @@ export async function handleAppRoute(
       errorStack: err,
     });
     return res;
+  }
+
+  const minClientVersion = config.minClientVersion ?? MIN_CLIENT_VERSION;
+  const isMutating =
+    req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE';
+  const clientVersionHeader = req.headers.get('x-mohasba-client-version')?.trim();
+
+  // Centralized 426 gate for outdated native clients across ALL mutating routes (public + authed)
+  if (
+    isMutating &&
+    !options.allowOutdatedClient &&
+    clientVersionHeader &&
+    !isClientVersionSupported(clientVersionHeader, minClientVersion)
+  ) {
+    const totalMs = performance.now() - startMs;
+    logAccess({
+      requestId,
+      route: options.route,
+      method: req.method,
+      status: 426,
+      ms: totalMs,
+      dbMs: 0,
+      dbCalls: 0,
+      code: 'CLIENT_UPDATE_REQUIRED',
+    });
+    return attachTimingHeaders(
+      jsonError({
+        status: 426,
+        code: 'CLIENT_UPDATE_REQUIRED',
+        message: `Client version ${clientVersionHeader} is outdated. Minimum supported version is ${minClientVersion}.`,
+        details: {
+          min_client_version: minClientVersion,
+          app_version: APP_VERSION,
+        },
+        requestId,
+      }),
+      { totalMs, dbMs: 0, dbCalls: 0, requestId, minClientVersion },
+    );
   }
 
   const dbIntervals: Array<{ startMs: number; endMs: number }> = [];
@@ -168,8 +225,11 @@ export async function handleAppRoute(
       dbMs,
       dbCalls,
       requestId,
+      minClientVersion,
     });
   }
+
+  const stripSetCookie = guard.user?.authMode === 'bearer';
 
   try {
     const response = await handler({
@@ -196,6 +256,8 @@ export async function handleAppRoute(
       dbMs,
       dbCalls,
       requestId,
+      minClientVersion,
+      stripSetCookie,
     });
   } catch (err) {
     if (err instanceof ServiceError) {
@@ -211,7 +273,7 @@ export async function handleAppRoute(
           headers: err.headers,
           requestId,
         }),
-        { totalMs, dbMs, dbCalls, requestId },
+        { totalMs, dbMs, dbCalls, requestId, minClientVersion, stripSetCookie },
       );
       logAccess({
         requestId,
@@ -252,7 +314,7 @@ export async function handleAppRoute(
         message: 'An unexpected server error occurred.',
         requestId,
       }),
-      { totalMs, dbMs, dbCalls, requestId },
+      { totalMs, dbMs, dbCalls, requestId, minClientVersion, stripSetCookie },
     );
     logAccess({
       level: 'ERROR',
@@ -282,6 +344,7 @@ export async function handleAuthedAppRoute(
     route: string;
     requireCsrf?: boolean;
     requireJsonContentType?: boolean;
+    allowOutdatedClient?: boolean;
   },
   handler: (ctx: AuthedRouteContext) => Promise<Response>,
 ): Promise<Response> {
@@ -315,6 +378,7 @@ export async function handleOwnerAppRoute(
     route: string;
     requireCsrf?: boolean;
     requireJsonContentType?: boolean;
+    allowOutdatedClient?: boolean;
   },
   handler: (ctx: AuthedRouteContext) => Promise<Response>,
 ): Promise<Response> {

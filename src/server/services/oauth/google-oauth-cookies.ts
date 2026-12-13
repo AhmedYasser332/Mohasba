@@ -429,9 +429,24 @@ export async function verifyGoogleReauthCookie(
 export async function verifyGoogleReauthFromRequest(
   req: Request,
   config: RuntimeConfig,
-  user: { id: string; sessionVersion: number; googleLinked?: boolean },
+  user: {
+    id: string;
+    sessionVersion: number;
+    googleLinked?: boolean;
+    authMode?: 'cookie' | 'bearer';
+    reauthVerifiedUntil?: string | null;
+  },
 ): Promise<boolean> {
   if (!user.googleLinked) return false;
+
+  // Native Bearer Mode: verify live 10-minute stamp on the caller's device_tokens row
+  if (user.authMode === 'bearer') {
+    if (!user.reauthVerifiedUntil) return false;
+    const untilMs = Date.parse(user.reauthVerifiedUntil);
+    return Number.isFinite(untilMs) && untilMs > Date.now();
+  }
+
+  // Web Cookie Mode: verify signed HttpOnly re-auth cookie
   const rawToken = parseCookieHeader(
     req.headers.get('cookie'),
     GOOGLE_REAUTH_COOKIE_NAME,

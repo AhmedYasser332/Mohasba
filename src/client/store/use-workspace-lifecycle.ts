@@ -1,7 +1,13 @@
 'use client';
 
 import { useCallback, useMemo } from 'react';
-import type { Action, AppSettings, Period, TargetVersion } from '@/domain';
+import type {
+  Action,
+  AlarmRule,
+  AppSettings,
+  Period,
+  TargetVersion,
+} from '@/domain';
 import type { LocalDailyLog, OutboxItem } from '../db/idb';
 import {
   parseServerTimingHeader,
@@ -12,7 +18,7 @@ import {
   type DrainBeforeCrudResult,
   type OutboxEngine,
 } from '../sync/outbox-engine';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
+import { apiFetch } from '../api/api-client';
 import {
   clearUiLocalStorageKeys,
   parseApiError,
@@ -61,6 +67,7 @@ interface UseWorkspaceLifecycleParams {
   setPeriods: React.Dispatch<React.SetStateAction<Period[]>>;
   setActions: React.Dispatch<React.SetStateAction<Action[]>>;
   setTargetVersions: React.Dispatch<React.SetStateAction<TargetVersion[]>>;
+  setAlarmRules: React.Dispatch<React.SetStateAction<AlarmRule[]>>;
   setLogs: React.Dispatch<React.SetStateAction<LocalDailyLog[]>>;
   setOutbox: React.Dispatch<React.SetStateAction<OutboxItem[]>>;
   setActiveUndoToast: React.Dispatch<
@@ -82,6 +89,7 @@ export function useWorkspaceLifecycle({
   setPeriods,
   setActions,
   setTargetVersions,
+  setAlarmRules,
   setLogs,
   setOutbox,
   setActiveUndoToast,
@@ -121,21 +129,25 @@ export function useWorkspaceLifecycle({
             errorCode:
               drainResult.reason === 'auth_required'
                 ? 'AUTH_REQUIRED'
-                : drainResult.reason === 'user_mismatch'
-                  ? 'USER_MISMATCH'
-                  : drainResult.reason === 'workspace_epoch_mismatch'
-                    ? 'WORKSPACE_EPOCH_MISMATCH'
-                    : 'DRAIN_BLOCKED',
+                : drainResult.reason === 'client_update_required'
+                  ? 'CLIENT_UPDATE_REQUIRED'
+                  : drainResult.reason === 'user_mismatch'
+                    ? 'USER_MISMATCH'
+                    : drainResult.reason === 'workspace_epoch_mismatch'
+                      ? 'WORKSPACE_EPOCH_MISMATCH'
+                      : 'DRAIN_BLOCKED',
             errorMessage:
               drainResult.reason === 'offline'
                 ? 'Offline: connect to internet before editing settings or targets.'
                 : drainResult.reason === 'auth_required'
                   ? 'Sign in required to sync pending edits.'
-                  : drainResult.reason === 'user_mismatch'
-                    ? 'Active session switched to another account. Reloading...'
-                    : drainResult.reason === 'workspace_epoch_mismatch'
-                      ? 'تم تحديث الجدول أو تصفيره من جهاز آخر — يرجى حل تعارض المزامنة أولاً.'
-                      : 'Pending edits could not finish syncing yet.',
+                  : drainResult.reason === 'client_update_required'
+                    ? 'يلزم تحديث التطبيق قبل حفظ تعديلات جديدة.'
+                    : drainResult.reason === 'user_mismatch'
+                      ? 'Active session switched to another account. Reloading...'
+                      : drainResult.reason === 'workspace_epoch_mismatch'
+                        ? 'تم تحديث الجدول أو تصفيره من جهاز آخر — يرجى حل تعارض المزامنة أولاً.'
+                        : 'Pending edits could not finish syncing yet.',
             drainResult,
           };
         }
@@ -149,7 +161,7 @@ export function useWorkspaceLifecycle({
         if (body !== undefined) {
           headers['Content-Type'] = 'application/json';
         }
-        const res = await fetchWithTimeout(url, {
+        const res = await apiFetch(url, {
           method,
           headers,
           credentials: 'same-origin',
@@ -282,7 +294,7 @@ export function useWorkspaceLifecycle({
   const resetWorkspace = useCallback(async (): Promise<CrudResponse> => {
     flushPausedRef.current += 1;
     try {
-      const res = await fetchWithTimeout('/api/bootstrap/reset', {
+      const res = await apiFetch('/api/bootstrap/reset', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -352,6 +364,7 @@ export function useWorkspaceLifecycle({
         setPeriods([]);
         setActions([]);
         setTargetVersions([]);
+        setAlarmRules((prev) => prev.filter((r) => r.period_id === null));
         setLogs([]);
         setOutbox([]);
         lastUndoTargetRef.current = null;
@@ -399,6 +412,7 @@ export function useWorkspaceLifecycle({
     setOutbox,
     setPeriods,
     setTargetVersions,
+    setAlarmRules,
   ]);
 
   const importBackupChunk = useCallback(

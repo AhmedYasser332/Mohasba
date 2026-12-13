@@ -42,8 +42,10 @@ export async function POST(req: Request): Promise<Response> {
       // bucket exclusively for target_versions-only and daily_logs-only chunks.
       const isInitialChunk = Boolean(
         body.data.settings ||
+          body.data.replace_existing === true ||
           (body.data.periods && body.data.periods.length > 0) ||
-          (body.data.actions && body.data.actions.length > 0),
+          (body.data.actions && body.data.actions.length > 0) ||
+          (body.data.alarm_rules && body.data.alarm_rules.length > 0),
       );
       const bucketPrefix = isInitialChunk ? 'import' : 'import_cont';
       const policy = isInitialChunk

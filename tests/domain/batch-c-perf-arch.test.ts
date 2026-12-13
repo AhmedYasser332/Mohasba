@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { apiFetchJson } from '@/client/api/http-client';
 import {
+  cloneDefaultPrayerQuietWindows,
   isPeriodReminderDue,
   isWithinDispatchWindow,
   resolveNightlyDigestWindow,
@@ -52,6 +53,9 @@ function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     app_badge_mode: 'off',
     last_seen_changelog_version: null,
     show_hijri_date: true,
+    prayer_quiet_enabled: true,
+    prayer_quiet_windows: cloneDefaultPrayerQuietWindows(),
+    quiet_windows: [],
     updated_at: '2026-11-28T00:00:00.000Z',
     ...overrides,
   };

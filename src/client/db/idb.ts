@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb';
 import type {
   Action,
+  AlarmRule,
   AppSettings,
   AuthUser,
   AvailabilityOverride,
@@ -13,13 +14,19 @@ import type {
 export const DEFAULT_DB_NAME = 'mohasba-db';
 export const DB_VERSION = 1;
 
-export type SnapshotKey = 'settings' | 'periods' | 'actions' | 'target_versions';
+export type SnapshotKey =
+  | 'settings'
+  | 'periods'
+  | 'actions'
+  | 'target_versions'
+  | 'alarm_rules';
 
 export interface SnapshotValueMap {
   settings: AppSettings;
   periods: Period[];
   actions: Action[];
   target_versions: TargetVersion[];
+  alarm_rules: AlarmRule[];
 }
 
 export type SnapshotRecord<K extends SnapshotKey = SnapshotKey> = {
@@ -79,7 +86,8 @@ export type MetaKey =
   | 'schema_version'
   | 'consecutive_failures'
   | 'last_auth_error'
-  | 'workspace_epoch';
+  | 'workspace_epoch'
+  | 'server_origin';
 
 export interface MetaValueMap {
   device_id: string;
@@ -93,6 +101,7 @@ export interface MetaValueMap {
   consecutive_failures: number;
   last_auth_error: string | null;
   workspace_epoch: number | null;
+  server_origin: string | null;
 }
 
 export type MetaRecord<K extends MetaKey = MetaKey> = {

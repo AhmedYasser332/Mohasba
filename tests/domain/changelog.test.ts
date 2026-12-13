@@ -10,13 +10,13 @@ import {
 } from '@/domain';
 
 describe('domain/changelog', () => {
-  it('defines APP_VERSION 2.1.9 and structured 2.1.9 + 2.1.8 + 2.1.7 + 2.1.6 + 2.1.5 + 2.1.4 + 2.1.3 + 2.1.2 + 2.1.1 + 2.1.0 + 2.0.0 releases', () => {
-    expect(APP_VERSION).toBe('2.1.9');
-    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(11);
+  it('defines APP_VERSION 2.2.0 and structured 2.2.0 + 2.1.9..2.0.0 releases', () => {
+    expect(APP_VERSION).toBe('2.2.0');
+    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(12);
 
     const latest = CHANGELOG_RELEASES[0];
-    expect(latest?.version).toBe('2.1.9');
-    expect(latest?.kind).toBe('patch');
+    expect(latest?.version).toBe('2.2.0');
+    expect(latest?.kind).toBe('minor');
     expect(latest?.highlights.length).toBeGreaterThan(0);
 
     const v210 = CHANGELOG_RELEASES.find((r) => r.version === '2.1.0');
@@ -88,7 +88,7 @@ describe('domain/changelog', () => {
         onboardingCompleted: true,
         tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
       }),
-    ).toBe(false);
+    ).toBe(true);
 
     expect(
       shouldShowWhatsNewModal({
@@ -159,7 +159,8 @@ describe('domain/changelog', () => {
     expect(hasUnreadChangelog('2.1.6')).toBe(true);
     expect(hasUnreadChangelog('2.1.7')).toBe(true);
     expect(hasUnreadChangelog('2.1.8')).toBe(true);
-    expect(hasUnreadChangelog('2.1.9')).toBe(false);
+    expect(hasUnreadChangelog('2.1.9')).toBe(true);
     expect(hasUnreadChangelog('2.2.0')).toBe(false);
+    expect(hasUnreadChangelog('2.3.0')).toBe(false);
   });
 });

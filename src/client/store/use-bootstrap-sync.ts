@@ -14,7 +14,9 @@ import {
   type FlushResult,
   type OutboxEngine,
 } from '../sync/outbox-engine';
-import { fetchWithTimeout } from '../utils/fetch-with-timeout';
+import { apiFetch } from '../api/api-client';
+import { isNativeRuntime } from '../runtime/platform';
+import { clearStoredDeviceToken } from '../runtime/token-storage';
 import {
   MAX_DELTA_BOOTSTRAP_AGE_MS,
   WAKE_BOOTSTRAP_RETRY_MS,
@@ -162,6 +164,13 @@ export function useBootstrapSync({
         if (res.reason === 'auth_required') {
           setEpochMismatch(null);
           setAuthStatus('locked');
+          break;
+        }
+        if (res.reason === 'client_update_required') {
+          if (retryTimerRef.current) {
+            clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = null;
+          }
           break;
         }
         if (res.reason === 'user_mismatch') {
@@ -350,6 +359,9 @@ export function useBootstrapSync({
               return false;
             }
             if (currentLocal.outbox.length === 0) {
+              if (isNativeRuntime()) {
+                await clearStoredDeviceToken().catch(() => {});
+              }
               clearBrowserAppBadge();
               await engine.wipeForAccountSwitch({
                 nextUser: null,
@@ -386,7 +398,7 @@ export function useBootstrapSync({
           };
 
           const netStart = performance.now();
-          const response = await fetchWithTimeout(
+          const response = await apiFetch(
             url,
             {
               method: 'GET',
@@ -487,7 +499,7 @@ export function useBootstrapSync({
               return false;
             }
             if (effectiveIsDelta) {
-              const fullRes = await fetchWithTimeout('/api/bootstrap', {
+              const fullRes = await apiFetch('/api/bootstrap', {
                 method: 'GET',
                 credentials: 'same-origin',
                 cache: 'no-store',
@@ -529,7 +541,7 @@ export function useBootstrapSync({
               state.workspaceEpoch &&
             state.outbox.length === 0
           ) {
-            const fullRes = await fetchWithTimeout('/api/bootstrap', {
+            const fullRes = await apiFetch('/api/bootstrap', {
               method: 'GET',
               credentials: 'same-origin',
               cache: 'no-store',
@@ -570,7 +582,7 @@ export function useBootstrapSync({
             !mergeRes.applied &&
             mergeRes.reason === 'epoch_requires_full_bootstrap'
           ) {
-            const fullRes = await fetchWithTimeout('/api/bootstrap', {
+            const fullRes = await apiFetch('/api/bootstrap', {
               method: 'GET',
               credentials: 'same-origin',
               cache: 'no-store',

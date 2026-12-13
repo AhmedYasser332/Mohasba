@@ -7,6 +7,7 @@ import {
   type AuditLogEntry,
   type AuditLogLevel,
 } from '@/domain';
+import { apiFetch } from '../../../api/api-client';
 import { IconRefresh } from '../../icons';
 
 const AUDIT_CATEGORIES: ReadonlyArray<AuditLogCategory> = [
@@ -39,9 +40,8 @@ export function BackupAuditLogsPanel({ isOnline }: { isOnline: boolean }) {
       if (nextLevel) params.set('level', nextLevel);
       if (nextCategory) params.set('category', nextCategory);
       params.set('limit', '50');
-      const res = await fetch(`/api/audit-logs?${params.toString()}`, {
+      const res = await apiFetch(`/api/audit-logs?${params.toString()}`, {
         method: 'GET',
-        credentials: 'same-origin',
       });
       if (!res.ok) {
         setAuditError(`تعذر تحميل سجل الأحداث (HTTP ${res.status}).`);

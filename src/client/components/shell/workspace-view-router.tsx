@@ -1,7 +1,7 @@
 'use client';
 
-import dynamic from 'next/dynamic';
 import React from 'react';
+import { lazyView } from '../../runtime/lazy-view';
 import type { CellEditorTarget } from '../cell-editor-dialog';
 import { ViewErrorBoundary } from '../view-error-boundary';
 import { NowView } from '../views/now-view';
@@ -15,21 +15,21 @@ const ViewChunkLoading = () => (
   </section>
 );
 
-const WeekView = dynamic(
+const WeekView = lazyView(
   () => import('../views/week-view').then((m) => m.WeekView),
-  { loading: ViewChunkLoading },
+  ViewChunkLoading,
 );
-const QadaaView = dynamic(
+const QadaaView = lazyView(
   () => import('../views/qadaa-view').then((m) => m.QadaaView),
-  { loading: ViewChunkLoading },
+  ViewChunkLoading,
 );
-const AnalyticsView = dynamic(
+const AnalyticsView = lazyView(
   () => import('../views/analytics-view').then((m) => m.AnalyticsView),
-  { loading: ViewChunkLoading },
+  ViewChunkLoading,
 );
-const SettingsView = dynamic(
+const SettingsView = lazyView(
   () => import('../views/settings-view').then((m) => m.SettingsView),
-  { loading: ViewChunkLoading },
+  ViewChunkLoading,
 );
 
 interface WorkspaceViewRouterProps {

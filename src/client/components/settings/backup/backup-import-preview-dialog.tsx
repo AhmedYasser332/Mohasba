@@ -10,6 +10,7 @@ export interface PendingImportPreview {
   periodsCount: number;
   actionsCount: number;
   targetsCount: number;
+  alarmRulesCount: number;
   logsCount: number;
 }
 
@@ -59,6 +60,12 @@ export function BackupImportPreviewDialog({
                 السجلات اليومية:{' '}
                 <strong className="nums">{preview.logsCount}</strong>
               </div>
+              {preview.alarmRulesCount > 0 && (
+                <div className="rounded border border-[var(--border-hairline)] p-2 col-span-2">
+                  المنبهات المخصصة:{' '}
+                  <strong className="nums">{preview.alarmRulesCount}</strong>
+                </div>
+              )}
             </div>
             <p className="m-0 text-xs text-[var(--ink-secondary)] leading-relaxed">
               سيتم دمج السجلات والأعمال مع جدولك الحالي، وتحديث إعدادات الموقع

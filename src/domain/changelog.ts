@@ -1,4 +1,54 @@
-export const APP_VERSION = '2.1.9' as const;
+export const APP_VERSION = '2.2.0' as const;
+
+/**
+ * Minimum native client semver allowed to send mutating requests (`/api/sync`, CRUD, import).
+ * Can be overridden at runtime via `MIN_CLIENT_VERSION` env var on the server.
+ */
+export const MIN_CLIENT_VERSION = '2.2.0' as const;
+
+export interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+const SEMVER_REGEX = /^(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:-([0-9A-Za-z.-]+))?$/;
+
+export function parseSemver(version: string): ParsedSemver | null {
+  const trimmed = version.trim();
+  const match = SEMVER_REGEX.exec(trimmed);
+  if (!match) return null;
+  const major = Number.parseInt(match[1]!, 10);
+  const minor = Number.parseInt(match[2]!, 10);
+  const patch = Number.parseInt(match[3]!, 10);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return null;
+  }
+  const rawPre = match[4] ? match[4].split('.') : [];
+  if (rawPre.some((part) => part.length === 0)) {
+    return null;
+  }
+  return { major, minor, patch, prerelease: rawPre };
+}
+
+/**
+ * Returns `true` if `clientVersion` is strict valid semver and `>= minVersion`
+ * (honoring SemVer 2.0.0 §11.3 pre-release precedence, e.g. `2.2.0-alpha.1 < 2.2.0`).
+ */
+export function isClientVersionSupported(
+  clientVersion: string,
+  minVersion: string = MIN_CLIENT_VERSION,
+): boolean {
+  if (!parseSemver(clientVersion) || !parseSemver(minVersion)) {
+    return false;
+  }
+  return compareSemver(clientVersion, minVersion) >= 0;
+}
 
 export interface ChangelogItem {
   area: string;
@@ -22,6 +72,61 @@ export interface ChangelogRelease {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: '2.2.0',
+    date: '2026-12-13',
+    kind: 'minor',
+    title: 'المنبهات المخصصة، أوقات هدوء الصلوات والمحاضرات، والأساس المشترك لتطبيقات الأجهزة',
+    summary: [
+      'أضفنا نظام المنبهات المتزامنة مع 12 صوتاً طبيعياً صافياً (بدون أي موسيقى) ومعاينة الجدول المحلي القادم لمدة 14 يوماً.',
+      'فعّلنا أوقات الهدوء التلقائية أثناء الصلوات الخمس (الفجر 40 د، الظهر والعصر والعشاء 30 د، المغرب 25 د) وأوقات الهدوء المخصصة للمحاضرات والعمل والنوم.',
+      'أنجزنا الأساس المشترك الكامل لتطبيقات سطح المكتب وأندرويد (مصادقة الأجهزة المتصلة، إدارة الأجهزة في الأمان، واستضافة الخطوط محلياً بدون إنترنت).',
+    ].join('\n'),
+    highlights: [
+      'قسم «المنبهات وأوقات الهدوء» في الإعدادات لإنشاء منبهات مرتبطة بالصلوات أو الفترات أو أوقات ثابتة مع غفوة و12 صوتاً طبيعياً بدون موسيقى',
+      'أوقات هدوء تلقائية أثناء الصلوات الخمس (قابلة للتخصيص لكل صلاة) + أوقات هدوء مخصصة للمحاضرات والعمل والنوم',
+      'معاينة حية للجدول المحلي القادم (7 أو 14 يوماً) مع إظهار المنبهات المؤجلة تلقائياً بعد انتهاء وقت الهدوء',
+      'إدارة الأجهزة والتطبيقات المتصلة من إعدادات «الحساب والأمان» مع إمكانية فصل أي جهاز فوراً',
+    ],
+    sections: {
+      new: [
+        {
+          area: 'المنبهات المخصصة وأصوات الطبيعة',
+          text: 'إنشاء وتعديل ومزامنة حتى 60 منبهاً (تذكير هادئ ~3 ثوانٍ أو منبه مستمر مع غفوة 1–30 دقيقة) مع 12 صوتاً طبيعياً صافياً مدمجاً محلياً بدون أي موسيقى.',
+          ctaLabel: 'افتح المنبهات وأوقات الهدوء',
+          ctaHref: '/?view=settings&section=alarms',
+        },
+        {
+          area: 'أوقات هدوء الصلوات والأوقات المخصصة',
+          text: 'تأجيل أو كتم المنبهات تلقائياً أثناء الصلوات الخمس (مفعّل افتراضياً: الفجر 40 د، الظهر/العصر/العشاء 30 د، المغرب 25 د) بالإضافة إلى حتى 20 وقت هدوء مخصص للمحاضرات والعمل والنوم.',
+          ctaLabel: 'تخصيص أوقات الهدوء',
+          ctaHref: '/?view=settings&section=alarms',
+        },
+        {
+          area: 'إدارة الأجهزة المتصلة وأساس تطبيقات الأجهزة',
+          text: 'بطاقة «الأجهزة والتطبيقات المتصلة» في الحساب والأمان لفصل أي جهاز متصل فوراً، مع حزمة تشغيل محلية مستقلة وتخزين محلي للخطوط والنسخ الاحتياطي الطارئ.',
+          ctaLabel: 'إدارة الأجهزة المتصلة',
+          ctaHref: '/?view=settings&section=account',
+        },
+      ],
+      improved: [
+        {
+          area: 'النسخ الاحتياطي والاستيراد',
+          text: 'شمول المنبهات المخصصة وأوقات الهدوء بالكامل في التصدير والاستيراد ونسخ الطوارئ المحلية مع الحفاظ الكامل على التوافق مع نسخ v2.1 السابقة.',
+        },
+        {
+          area: 'الأداء والعمل دون إنترنت',
+          text: 'استضافة خط Readex Pro محلياً بالكامل وتخزين أصوات التنبيه محلياً دون أي طلبات خارجية.',
+        },
+      ],
+      fixed: [
+        {
+          area: 'حماية التعديلات غير المتزامنة عند تحديث التطبيق',
+          text: 'إيقاف المزامنة مؤقتاً وبأمان عند وجود إصدار خادم أحدث دون فقدان أو تعطيل أي تعديل محلي مع خيار تنزيل نسخة احتياطية فورية بدون إنترنت.',
+        },
+      ],
+    },
+  },
   {
     version: '2.1.9',
     date: '2026-12-12',
@@ -528,8 +633,38 @@ function parseSemverParts(version: string): [number, number, number] {
   return [toPart(0), toPart(1), toPart(2)];
 }
 
+function comparePrereleaseIdentifiers(a: string[], b: string[]): number {
+  if (a.length === 0 && b.length === 0) return 0;
+  // SemVer 2.0.0 §11.3: a normal version has higher precedence than a pre-release version
+  if (a.length === 0) return 1;
+  if (b.length === 0) return -1;
+
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const ai = a[i];
+    const bi = b[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    if (ai === bi) continue;
+
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) {
+      const av = Number.parseInt(ai, 10);
+      const bv = Number.parseInt(bi, 10);
+      if (av !== bv) return av > bv ? 1 : -1;
+    } else if (aNum !== bNum) {
+      // Numeric identifiers always have lower precedence than non-numeric identifiers
+      return aNum ? -1 : 1;
+    } else {
+      return ai > bi ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
 /**
- * Compares two semantic version strings numerically.
+ * Compares two semantic version strings numerically (including SemVer 2.0.0 pre-release precedence).
  * Returns 1 if a > b, -1 if a < b, and 0 if equal.
  */
 export function compareSemver(a: string, b: string): number {
@@ -545,7 +680,9 @@ export function compareSemver(a: string, b: string): number {
       return -1;
     }
   }
-  return 0;
+  const preA = parseSemver(a.trim().replace(/^v/i, ''))?.prerelease ?? [];
+  const preB = parseSemver(b.trim().replace(/^v/i, ''))?.prerelease ?? [];
+  return comparePrereleaseIdentifiers(preA, preB);
 }
 
 export interface ShouldShowWhatsNewModalParams {

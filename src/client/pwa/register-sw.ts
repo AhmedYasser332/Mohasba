@@ -1,3 +1,5 @@
+import { isNativeRuntime } from '../runtime/platform';
+
 export interface ServiceWorkerRegistrationHandle {
   registration: ServiceWorkerRegistration | null;
   dispose: () => void;
@@ -59,6 +61,7 @@ export async function registerServiceWorker(
   options: RegisterServiceWorkerOptions = {},
 ): Promise<ServiceWorkerRegistrationHandle> {
   if (
+    isNativeRuntime() ||
     typeof window === 'undefined' ||
     typeof navigator === 'undefined' ||
     !('serviceWorker' in navigator)

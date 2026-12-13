@@ -215,6 +215,7 @@ export async function resetPasswordWithToken(params: {
     ok: true,
     user: buildAuthUserFromRow(updatedRow, config),
     token: sessionToken,
+    sessionVersion: rotatedVersion,
   };
 }
 
@@ -405,6 +406,7 @@ export async function resetPasswordWithRecoveryCode(params: {
     ok: true,
     user: buildAuthUserFromRow(rpcResult.user, config),
     token: sessionToken,
+    sessionVersion: Number(rpcResult.user.session_version ?? 1),
     remainingCodes: rpcResult.remaining_codes,
   };
 }
