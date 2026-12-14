@@ -96,10 +96,13 @@ export function planMosqueDone(params: {
  * - For `TIME_BOUND` periods: marks all remaining `EMPTY` enabled Right-side items in `periodId` as `DONE`,
  *   and optionally includes bound `DAILY_GROUP` items currently assigned to `periodId` (respecting
  *   `excludeMultiBoundFromBulkDone` for multi-bound items before their final bound period).
- * - For `DAILY_GROUP` periods: marks all remaining `EMPTY` enabled non-percentage items in `periodId` as `DONE`.
+ * - For `DAILY_GROUP` periods: marks all remaining `EMPTY` enabled items in `periodId` as `DONE`.
+ * - Includes `supports_percentage` items by default (`excludePercentageFromBulkDone = false`), emitting
+ *   canonical `DONE` (`percent_value: null`). When `excludePercentageFromBulkDone = true`, skips
+ *   `supports_percentage` items consistently across `TIME_BOUND` (direct & bound) and `DAILY_GROUP`.
  * Never overwrites non-null/DISABLED cells.
  */
-export function planPeriodDone(params: {
+export interface PlanPeriodDoneParams {
   periodId: string;
   logDate: string;
   actions: readonly Action[];
@@ -108,8 +111,11 @@ export function planPeriodDone(params: {
   includeBoundActions?: boolean;
   effectiveBoundPeriodByActionId?: ReadonlyMap<string, string | null>;
   excludeMultiBoundFromBulkDone?: boolean;
+  excludePercentageFromBulkDone?: boolean;
   windowLookup?: ReadonlyMap<string, ResolvedPeriodWindow>;
-}): PlannedCellMutation[] {
+}
+
+export function planPeriodDone(params: PlanPeriodDoneParams): PlannedCellMutation[] {
   const {
     periodId,
     logDate,
@@ -119,6 +125,7 @@ export function planPeriodDone(params: {
     includeBoundActions = false,
     effectiveBoundPeriodByActionId,
     excludeMultiBoundFromBulkDone = false,
+    excludePercentageFromBulkDone = false,
     windowLookup,
   } = params;
   const periodsById = periods
@@ -146,11 +153,11 @@ export function planPeriodDone(params: {
   const sorted = [...actions].sort((a, b) => a.sort_order - b.sort_order);
 
   for (const action of sorted) {
+    if (excludePercentageFromBulkDone && action.supports_percentage) continue;
+
     if (isDailyGroup) {
       if (action.period_id !== periodId) continue;
-      if (action.supports_percentage) continue;
     } else {
-      if (action.supports_percentage) continue;
       const isDirect = action.period_id === periodId;
       let isEligibleBound = false;
 
@@ -162,7 +169,7 @@ export function planPeriodDone(params: {
             p && p.side === 'TIME_BOUND' && isPeriodActiveOnDate(p, logDate),
           );
         });
-        if (boundIds.length > 0 && !action.supports_percentage) {
+        if (boundIds.length > 0) {
           const effectiveBoundId = effectiveBoundPeriodByActionId
             ? effectiveBoundPeriodByActionId.get(action.id)
             : boundIds.includes(periodId)
@@ -213,6 +220,25 @@ export function planPeriodDone(params: {
   }
 
   return planned;
+}
+
+/**
+ * Computes how many eligible empty actions in a period/group are currently excluded
+ * specifically due to `excludePercentageFromBulkDone = true`, under the identical
+ * multi-bound and bound-action filters.
+ */
+export function countExcludedPercentageInPeriod(
+  params: Omit<PlanPeriodDoneParams, 'excludePercentageFromBulkDone'>,
+): number {
+  const withPercentage = planPeriodDone({
+    ...params,
+    excludePercentageFromBulkDone: false,
+  }).length;
+  const withoutPercentage = planPeriodDone({
+    ...params,
+    excludePercentageFromBulkDone: true,
+  }).length;
+  return Math.max(0, withPercentage - withoutPercentage);
 }
 
 /**

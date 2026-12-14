@@ -121,6 +121,7 @@ export function PasswordCard({
     <section
       className="settings-group"
       aria-labelledby="account-password-group"
+      data-setting-id="account-password"
     >
       <div className="settings-group-header">
         <div className="settings-group-heading">

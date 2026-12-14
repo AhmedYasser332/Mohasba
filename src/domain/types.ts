@@ -166,6 +166,7 @@ export const AppSettingsSchema = z.object({
   show_normal_day_badge: z.boolean().default(true),
   show_hijri_date: z.boolean().default(true),
   exclude_multi_bound_from_bulk_done: z.boolean().default(false),
+  exclude_percentage_from_bulk_done: z.boolean().default(false),
   ntfy_multi_bound_last_only: z.boolean().default(false),
   tutorial_completed_at: z.string().nullable().default(null),
   default_home_view: DefaultHomeViewSchema.default('now'),

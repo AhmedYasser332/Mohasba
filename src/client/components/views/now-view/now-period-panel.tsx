@@ -3,6 +3,7 @@
 import React from 'react';
 import {
   AR_STRINGS,
+  countExcludedPercentageInPeriod,
   isActionActiveOnDate,
   isPeriodActiveOnDate,
   planMosqueDone,
@@ -28,6 +29,7 @@ import type { RenamingTarget } from './now-view-types';
 interface NowGroupBulkDoneButtonProps {
   period: Period;
   eligibleCount: number;
+  excludedPctCount?: number;
   bulkBusyKey: string | null;
   includeTourAnchor?: boolean;
   onBulkPeriod: (
@@ -40,22 +42,42 @@ interface NowGroupBulkDoneButtonProps {
 export function NowGroupBulkDoneButton({
   period,
   eligibleCount,
+  excludedPctCount = 0,
   bulkBusyKey,
   includeTourAnchor,
   onBulkPeriod,
 }: NowGroupBulkDoneButtonProps) {
   const isGroupBusy = bulkBusyKey === `period:${period.id}`;
+  const isOnlyPctRemaining = eligibleCount === 0 && excludedPctCount > 0;
+  const tooltipDescription = isOnlyPctRemaining
+    ? 'المتبقي أعمال بنسبة (%) — مستبعدة بالإعدادات'
+    : excludedPctCount > 0
+      ? 'تحديد الأعمال المتبقية غير النسبية بحالة «تم» (الأعمال ذات النسبة % مستبعدة بالإعدادات)'
+      : 'تحديد جميع الأعمال المتبقية في هذه المجموعة بحالة «تم»';
+  const ariaLabel = isOnlyPctRemaining
+    ? `المتبقي أعمال بنسبة (%) لمجموعة ${period.title} — مستبعدة بالإعدادات`
+    : `تم الكل لمجموعة ${period.title}`;
+  const buttonText = isGroupBusy
+    ? 'جاري التسجيل...'
+    : eligibleCount > 0 && excludedPctCount > 0
+      ? `تم المجموعة (${eligibleCount} — عدا النسب)`
+      : eligibleCount > 0
+        ? `تم الكل (${eligibleCount})`
+        : excludedPctCount > 0
+          ? `عدا النسب (${excludedPctCount})`
+          : 'تم الكل';
+
   return (
     <Tooltip
       content="تسجيل جميع الأعمال المتبقية في هذه المجموعة"
-      description="تحديد الأعمال المتبقية غير النسبية في هذه المجموعة بحالة «تم»"
+      description={tooltipDescription}
     >
       <button
         type="button"
         className={`btn btn-bulk-group-done ${eligibleCount > 0 ? 'btn-live' : ''}`}
         data-testid={`bulk-group-done-${period.id}`}
         data-tour={includeTourAnchor ? 'now-bulk-actions' : undefined}
-        aria-label={`تم الكل لمجموعة ${period.title}`}
+        aria-label={ariaLabel}
         aria-busy={isGroupBusy}
         disabled={eligibleCount === 0 || bulkBusyKey !== null}
         onClick={() => onBulkPeriod(period.id, 'DAILY_GROUP')}
@@ -65,13 +87,7 @@ export function NowGroupBulkDoneButton({
         ) : (
           <IconCheckAll size="sm" />
         )}
-        <span>
-          {isGroupBusy
-            ? 'جاري التسجيل...'
-            : eligibleCount > 0
-              ? `تم الكل (${eligibleCount})`
-              : 'تم الكل'}
-        </span>
+        <span>{buttonText}</span>
       </button>
     </Tooltip>
   );
@@ -243,6 +259,9 @@ export function NowPeriodPanel({
         }).length
       : 0;
 
+  const excludePercentageFromBulkDone =
+    settings.exclude_percentage_from_bulk_done ?? false;
+
   const eligiblePeriodCount =
     period.side === 'TIME_BOUND'
       ? planPeriodDone({
@@ -255,6 +274,7 @@ export function NowPeriodPanel({
           effectiveBoundPeriodByActionId,
           excludeMultiBoundFromBulkDone:
             settings.exclude_multi_bound_from_bulk_done ?? false,
+          excludePercentageFromBulkDone,
           windowLookup: dayWindowsByPeriodId,
         }).length
       : planPeriodDone({
@@ -263,7 +283,31 @@ export function NowPeriodPanel({
           actions,
           periods,
           logsByKey,
+          excludePercentageFromBulkDone,
         }).length;
+
+  const excludedPctCount = excludePercentageFromBulkDone
+    ? period.side === 'TIME_BOUND'
+      ? countExcludedPercentageInPeriod({
+          periodId: period.id,
+          logDate: selectedDate,
+          actions,
+          periods,
+          logsByKey,
+          includeBoundActions: includeBoundInPeriod,
+          effectiveBoundPeriodByActionId,
+          excludeMultiBoundFromBulkDone:
+            settings.exclude_multi_bound_from_bulk_done ?? false,
+          windowLookup: dayWindowsByPeriodId,
+        })
+      : countExcludedPercentageInPeriod({
+          periodId: period.id,
+          logDate: selectedDate,
+          actions,
+          periods,
+          logsByKey,
+        })
+    : 0;
 
   const isRenamingPeriod =
     renamingTarget?.kind === 'period' && renamingTarget.id === period.id;
@@ -419,6 +463,7 @@ export function NowPeriodPanel({
             <NowGroupBulkDoneButton
               period={period}
               eligibleCount={eligiblePeriodCount}
+              excludedPctCount={excludedPctCount}
               bulkBusyKey={bulkBusyKey}
               includeTourAnchor={!isFullDayItem}
               onBulkPeriod={onBulkPeriod}
@@ -496,7 +541,13 @@ export function NowPeriodPanel({
 
             <Tooltip
               content={AR_STRINGS.street.periodDoneButton}
-              description="تسجيل جميع الأعمال المتبقية في هذه الفترة بضغطة واحدة"
+              description={
+                eligiblePeriodCount === 0 && excludedPctCount > 0
+                  ? 'المتبقي أعمال بنسبة (%) — مستبعدة بالإعدادات'
+                  : excludedPctCount > 0
+                    ? 'تسجيل الأعمال المتبقية غير النسبية بضغطة واحدة (الأعمال ذات النسبة % مستبعدة بالإعدادات)'
+                    : 'تسجيل جميع الأعمال المتبقية في هذه الفترة بضغطة واحدة'
+              }
             >
               <button
                 type="button"
@@ -517,9 +568,13 @@ export function NowPeriodPanel({
                 <span>
                   {isPeriodBusy
                     ? 'جاري التسجيل...'
-                    : eligiblePeriodCount > 0
-                      ? `${AR_STRINGS.street.periodDoneButton} (${eligiblePeriodCount})`
-                      : 'تم تسجيل الفترة بالكامل'}
+                    : eligiblePeriodCount > 0 && excludedPctCount > 0
+                      ? `${AR_STRINGS.street.periodDoneButton} (${eligiblePeriodCount} — عدا النسب)`
+                      : eligiblePeriodCount > 0
+                        ? `${AR_STRINGS.street.periodDoneButton} (${eligiblePeriodCount})`
+                        : excludedPctCount > 0
+                          ? 'المتبقي أعمال بنسبة (%) — مستبعدة بالإعدادات'
+                          : 'تم تسجيل الفترة بالكامل'}
                 </span>
               </button>
             </Tooltip>

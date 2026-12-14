@@ -66,53 +66,65 @@ export function DesktopUpdatesCard({
       </div>
 
       <div className="settings-group-body">
-        <label className="settings-row cursor-pointer">
+        <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-title">
+            <label
+              htmlFor="desktop-auto-download-input"
+              className="settings-row-title"
+            >
               تنزيل التحديثات تلقائياً في الخلفية
-            </span>
+            </label>
             <span className="settings-row-desc">
               يُجهّز الحزمة الموقّعة بالخلفية لتكون جاهزة للتثبيت فوراً.
             </span>
           </div>
           <div className="settings-row-control">
-            <input
-              type="checkbox"
-              className="w-5 h-5 accent-[var(--accent-live)]"
-              checked={autoDownloadUpdates}
-              disabled={saving}
-              onChange={(e) =>
-                void onPersistPrefs({ autoDownloadUpdates: e.target.checked })
-              }
-            />
+            <label className="settings-switch-wrap">
+              <input
+                id="desktop-auto-download-input"
+                type="checkbox"
+                className="settings-switch"
+                checked={autoDownloadUpdates}
+                disabled={saving}
+                onChange={(e) =>
+                  void onPersistPrefs({ autoDownloadUpdates: e.target.checked })
+                }
+              />
+            </label>
           </div>
-        </label>
+        </div>
 
-        <label className="settings-row cursor-pointer">
+        <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-title">
+            <label
+              htmlFor="desktop-auto-install-input"
+              className="settings-row-title"
+            >
               تطبيق التحديث تلقائياً عند الخروج{' '}
               <bdi dir="ltr" className="whitespace-nowrap">
                 (macOS / Linux)
               </bdi>
-            </span>
+            </label>
             <span className="settings-row-desc">
               على <bdi dir="ltr">Windows</bdi> يظهر شريط هادئ لتأكيد التثبيت
               وإعادة التشغيل بضغطة واحدة.
             </span>
           </div>
           <div className="settings-row-control">
-            <input
-              type="checkbox"
-              className="w-5 h-5 accent-[var(--accent-live)]"
-              checked={autoInstallOnQuit}
-              disabled={saving}
-              onChange={(e) =>
-                void onPersistPrefs({ autoInstallOnQuit: e.target.checked })
-              }
-            />
+            <label className="settings-switch-wrap">
+              <input
+                id="desktop-auto-install-input"
+                type="checkbox"
+                className="settings-switch"
+                checked={autoInstallOnQuit}
+                disabled={saving}
+                onChange={(e) =>
+                  void onPersistPrefs({ autoInstallOnQuit: e.target.checked })
+                }
+              />
+            </label>
           </div>
-        </label>
+        </div>
 
         <div className="px-4 py-3">
           <button

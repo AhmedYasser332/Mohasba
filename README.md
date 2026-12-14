@@ -1,6 +1,6 @@
 # Mohasba Tracker v2 (`جدول المحاسبة`)
 
-Mohasba Tracker v2 (`v2.3.0`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app and native desktop application for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
+Mohasba Tracker v2 (`v2.3.1`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app and native desktop application for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
 
 ## What Mohasba does
 
@@ -8,7 +8,7 @@ Mohasba Tracker v2 (`v2.3.0`) is an open-source, self-hostable, offline-first Ar
 
 The `الآن` (Now) screen writes directly to local IndexedDB (`idb`) in under `50ms` with a 5-second undo bar, then drains changes through an offline outbox that uses frozen-on-send `mutation_id` and causal `parent_mutation_id` fields so edits survive flaky connections and cross-tab activity. A template-stamped Service Worker caches the application shell, self-hosted `Readex Pro` fonts, and bundled natural alert sounds so reloads and deep links continue working without network access.
 
-On desktop, the weekly ledger (`الجدول الأسبوعي`) switches between Standard Mode (`العرض المريح`) and zero-scroll side-by-side One-Glance Mode (`نظرة واحدة`), paired with a collapsible RTL sidebar (`Ctrl+I` / `Ctrl+ه`) and per-device crosshair customisation covering mode, opacity (`20%` to `220%`), motion, and period-column highlights. Inside the Now screen, you can navigate actions with the arrow keys, log states directly via `1`, `Space`, `2`, `3`, `4`, `X`, and `Enter`, or trigger customisable bulk shortcuts (`Alt+M` for mosque completion and `Alt+A` for finishing the entire period). On mobile viewports down to `360px`, the weekly view switches to compact 7-day cards with touch-sized controls.
+On desktop, the weekly ledger (`الجدول الأسبوعي`) switches between Standard Mode (`العرض المريح`) and zero-scroll side-by-side One-Glance Mode (`نظرة واحدة`), paired with a collapsible RTL sidebar (`Ctrl+I` / `Ctrl+ه`) and per-device crosshair customisation covering mode, opacity (`20%` to `220%`), motion, and period-column highlights. Inside the Now screen, you can navigate actions with the arrow keys, log states directly via `1`, `Space`, `2`, `3`, `4`, `X`, and `Enter`, or trigger customisable bulk shortcuts (`Alt+M` for mosque completion and `Alt+A` for finishing the entire period, which includes percentage-tracked actions by default unless you opt into excluding them in Settings). On mobile viewports down to `360px`, the weekly view switches to compact 7-day cards with touch-sized controls, while Settings switches to a vertical drill-down home list paired with Arabic setting-level search and contextual advanced drawers.
 
 ### Prayer engine, Hijri calendar, and Qadaa
 
@@ -80,7 +80,7 @@ For a deeper technical inventory of tables, RPCs, modules, and invariants, see [
 
 ### 1. Create a Supabase project and run migrations
 
-When creating your free Supabase project, set **Enable Data API** to `ON`, **Grant API access to new tables automatically** to `OFF`, and **Enable Row Level Security (RLS) on new tables automatically** to `ON`. Then open the **SQL Editor** and execute all 15 migrations in exact numerical order:
+When creating your free Supabase project, set **Enable Data API** to `ON`, **Grant API access to new tables automatically** to `OFF`, and **Enable Row Level Security (RLS) on new tables automatically** to `ON`. Then open the **SQL Editor** and execute all 16 migrations in exact numerical order:
 
 1. [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) (core workspace tables, `commit_sync_batch`, `trim_audit_logs_if_needed`, default-deny RLS, and privilege lockdown)
 2. [`supabase/migrations/0002_ux_preferences.sql`](supabase/migrations/0002_ux_preferences.sql) (UX preferences, `enter_key_mode`, `keyboard_shortcuts`, and per-user `ntfy` columns)
@@ -97,8 +97,9 @@ When creating your free Supabase project, set **Enable Data API** to `ON`, **Gra
 13. [`supabase/migrations/0013_v216_security_rpc_hardening.sql`](supabase/migrations/0013_v216_security_rpc_hardening.sql) (closes env-invite fallback TOCTOU and adds atomic `consume_reset_token_and_reset_password_atomic`)
 14. [`supabase/migrations/0014_v22_shared_native_foundation.sql`](supabase/migrations/0014_v22_shared_native_foundation.sql) (prayer and custom quiet windows, `device_tokens`, `oauth_native_flows`, `alarm_rules`, and native atomic RPCs)
 15. [`supabase/migrations/0015_v23_alarm_controls.sql`](supabase/migrations/0015_v23_alarm_controls.sql) (additive `target_devices`, `max_snoozes`, and `follow_up_check_min` columns and single-overload RPC updates)
+16. [`supabase/migrations/0016_v231_bulk_done_percentage_setting.sql`](supabase/migrations/0016_v231_bulk_done_percentage_setting.sql) (additive `exclude_percentage_from_bulk_done` preference on `app_settings`)
 
-After applying all 15 files, check **Database -> Advisors** in the Supabase Dashboard to confirm there are zero exposed-table warnings.
+After applying all 16 files, check **Database -> Advisors** in the Supabase Dashboard to confirm there are zero exposed-table warnings.
 
 ### 2. Configure environment variables
 

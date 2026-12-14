@@ -314,6 +314,7 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
 
     // 2f. Open Backup & Templates Lifecycle tab -> TemplateMergeDialog (Level 2) -> WorkspaceResetDialog
     await page.getByTestId('settings-nav-backup').click();
+    await page.getByTestId('settings-drawer-backup-diagnostics-trigger').click();
     await page.getByTestId('open-template-merge-btn').click();
     const mergeDialog = page.locator('dialog[data-testid="template-merge-dialog"][open]');
     await expect(mergeDialog).toBeVisible({ timeout: 10_000 });
@@ -323,6 +324,7 @@ test.describe('2-Step 3-Level Onboarding Wizard & Smart 2-Tier Permanent Delete'
     await expect(mergeDialog).toHaveCount(0, { timeout: 20_000 });
 
     // Verify Safe Workspace Reset with typed 'تصفير' guard returns cleanly to onboarding-wizard
+    await page.getByTestId('settings-drawer-backup-danger-trigger').click();
     await page.getByTestId('open-workspace-reset-btn').click();
     const resetDialog = page.locator('dialog[data-testid="workspace-reset-dialog"][open]');
     await expect(resetDialog).toBeVisible({ timeout: 10_000 });

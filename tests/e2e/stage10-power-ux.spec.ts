@@ -188,9 +188,9 @@ test.describe('Stage 10 Power UX: Icons, Group Done All, Prev/Next + Save All, M
     // (4) Settings: Inset Grouped Cards, new toggles, replay tutorial button
     // =========================================================================
     await page.getByRole('button', { name: 'الإعدادات' }).click();
-    await expect(page.getByTestId('settings-nav-group-app')).toBeVisible();
-    await expect(page.getByTestId('settings-nav-group-timing')).toBeVisible();
+    await expect(page.getByTestId('settings-nav-group-core')).toBeVisible();
     await expect(page.getByTestId('settings-nav-group-system')).toBeVisible();
+    await page.getByTestId('settings-drawer-general-advanced-trigger').click();
     await expect(page.getByTestId('pref-show-normal-day-badge')).toBeVisible();
     await expect(
       page.getByTestId('pref-exclude-multi-bound-bulk-done'),
@@ -205,6 +205,7 @@ test.describe('Stage 10 Power UX: Icons, Group Done All, Prev/Next + Save All, M
 
     // Toggle it back on
     await page.getByRole('button', { name: 'الإعدادات' }).click();
+    await page.getByTestId('settings-drawer-general-advanced-trigger').click();
     await page.getByTestId('pref-show-normal-day-badge').click();
 
     // =========================================================================

@@ -289,6 +289,8 @@ export function useLogMutations({
         effectiveBoundPeriodByActionId: options?.effectiveBoundPeriodByActionId,
         excludeMultiBoundFromBulkDone:
           settings?.exclude_multi_bound_from_bulk_done ?? false,
+        excludePercentageFromBulkDone:
+          settings?.exclude_percentage_from_bulk_done ?? false,
         windowLookup: options?.windowLookup,
       });
       return enqueuePlannedMutations(planned, DEFAULT_UNDO_HOLD_MS, true);
@@ -299,6 +301,7 @@ export function useLogMutations({
       logsByKey,
       periods,
       settings?.exclude_multi_bound_from_bulk_done,
+      settings?.exclude_percentage_from_bulk_done,
     ],
   );
 

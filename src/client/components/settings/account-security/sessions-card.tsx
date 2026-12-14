@@ -79,6 +79,7 @@ export function SessionsCard({
     <section
       className="settings-group"
       aria-labelledby="account-sessions-group"
+      data-setting-id="account-sessions"
     >
       <div className="settings-group-header">
         <div className="settings-group-heading">

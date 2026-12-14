@@ -199,6 +199,7 @@ export function GoogleLinkCard({
     <section
       className="settings-group"
       data-testid="settings-google-link-section"
+      data-setting-id="account-google-link"
       aria-labelledby="account-google-group"
     >
       <div className="settings-group-header">

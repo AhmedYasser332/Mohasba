@@ -10,6 +10,7 @@ import { runChunkedBackupImport } from '../../sync/import-runner';
 import { apiFetch } from '../../api/api-client';
 import { downloadBlobFile, downloadJsonBlob } from '../../utils/download';
 import { IconDownload, IconPlus, IconTrash, IconUpload } from '../icons';
+import { SettingsAdvancedDrawer } from './settings-advanced-drawer';
 import { BackupAuditLogsPanel } from './backup/backup-audit-logs-panel';
 import { BackupDiagnosticsPanel } from './backup/backup-diagnostics-panel';
 import {
@@ -299,7 +300,7 @@ export function BackupAuditSection({
             </div>
           )}
 
-          <div className="settings-row">
+          <div className="settings-row" data-setting-id="backup-export">
             <div className="settings-row-info">
               <span className="settings-row-title">
                 تصدير نسخة احتياطية كاملة
@@ -348,7 +349,7 @@ export function BackupAuditSection({
             </div>
           </div>
 
-          <div className="settings-row">
+          <div className="settings-row" data-setting-id="backup-import">
             <div className="settings-row-info">
               <span className="settings-row-title">
                 استيراد نسخة احتياطية JSON
@@ -437,96 +438,93 @@ export function BackupAuditSection({
         </div>
       </section>
 
-      {/* Group 2: Templates & Safe Workspace Reset */}
-      <section
-        className="settings-group"
-        data-testid="settings-templates-lifecycle-section"
-        aria-labelledby="templates-lifecycle-group"
+      {/* Contextual Advanced Drawer 1: Templates, Audit Logs & Diagnostics */}
+      <SettingsAdvancedDrawer
+        id="backup-diagnostics"
+        title="القوالب وسجل الأحداث والتشخيص"
+        subtitle="ترقية أو دمج أعمال من القوالب الـ 3 بأمان، سجل العمليات، وتقرير التشخيص للدعم الفني."
       >
-        <div className="settings-group-header">
-          <div className="settings-group-heading">
-            <h3 id="templates-lifecycle-group" className="settings-group-title">
-              القوالب وإعادة التهيئة
-            </h3>
-            <p className="settings-group-desc">
-              الترقية من القوالب الـ 3 دون المساس بسجلاتك، أو تصفير الجدول للبدء من الصفر.
-            </p>
-          </div>
-        </div>
-
-        <div className="settings-group-body">
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-title">
-                ترقية أو إضافة أعمال من القوالب الـ 3 (آمن)
-              </span>
-              <span className="settings-row-desc">
-                تقدر تترقّى لمستوى أعلى أو تختار أعمال إضافية من أي مستوى — يُضاف الجديد فقط داخل فتراتك الحالية بدون مسح أو تكرار أي عمل أو سجل سابق.
-              </span>
+        <section
+          className="settings-group"
+          data-testid="settings-templates-lifecycle-section"
+          aria-labelledby="templates-lifecycle-group"
+        >
+          <div className="settings-group-body">
+            <div className="settings-row" data-setting-id="backup-templates">
+              <div className="settings-row-info">
+                <span
+                  id="templates-lifecycle-group"
+                  className="settings-row-title"
+                >
+                  ترقية أو إضافة أعمال من القوالب الـ 3 (آمن)
+                </span>
+                <span className="settings-row-desc">
+                  تقدر تترقّى لمستوى أعلى أو تختار أعمال إضافية من أي مستوى — يُضاف الجديد فقط داخل فتراتك الحالية بدون مسح أو تكرار أي عمل أو سجل سابق.
+                </span>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  className="btn btn-live"
+                  data-testid="open-template-merge-btn"
+                  disabled={!isOnline}
+                  onClick={() => {
+                    setMergeError(null);
+                    setMergeDialogOpen(true);
+                  }}
+                >
+                  <IconPlus size="sm" />
+                  <span>ترقية / إضافة من القوالب</span>
+                </button>
+              </div>
             </div>
-            <div className="settings-row-control">
-              <button
-                type="button"
-                className="btn btn-live"
-                data-testid="open-template-merge-btn"
-                disabled={!isOnline}
-                onClick={() => {
-                  setMergeError(null);
-                  setMergeDialogOpen(true);
-                }}
-              >
-                <IconPlus size="sm" />
-                <span>ترقية / إضافة من القوالب</span>
-              </button>
+
+            <BackupAuditLogsPanel isOnline={isOnline} />
+            <BackupDiagnosticsPanel />
+          </div>
+        </section>
+      </SettingsAdvancedDrawer>
+
+      {/* Contextual Advanced Drawer 2 (Danger): Safe Workspace Reset */}
+      <SettingsAdvancedDrawer
+        id="backup-danger"
+        variant="danger"
+        title="منطقة الخطر — تصفير الجدول والعودة للبداية"
+        subtitle="يمسح الفترات والأعمال والسجلات الحالية ويفتح معالج اختيار القالب من جديد."
+      >
+        <section className="settings-group" aria-label="تصفير الجدول">
+          <div className="settings-group-body">
+            <div
+              className="settings-row is-danger"
+              data-setting-id="backup-workspace-reset"
+            >
+              <div className="settings-row-info">
+                <span className="settings-row-title">
+                  تصفير الجدول والعودة لاختيار المستوى من الصفر
+                </span>
+                <span className="settings-row-desc">
+                  يمسح الفترات والأعمال والسجلات الحالية ويفتح لك شاشة اختيار المستويات الـ 3 للتخصيص من البداية، مع الاحتفاظ بإعدادات المدينة و ntfy والاختصارات.
+                </span>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  data-testid="open-workspace-reset-btn"
+                  disabled={!isOnline}
+                  onClick={() => {
+                    setResetError(null);
+                    setResetDialogOpen(true);
+                  }}
+                >
+                  <IconTrash size="sm" />
+                  <span>تصفير وإعادة اختيار القالب</span>
+                </button>
+              </div>
             </div>
           </div>
-
-          <div className="settings-row is-danger">
-            <div className="settings-row-info">
-              <span className="settings-row-title">
-                تصفير الجدول والعودة لاختيار المستوى من الصفر
-              </span>
-              <span className="settings-row-desc">
-                يمسح الفترات والأعمال والسجلات الحالية ويفتح لك شاشة اختيار المستويات الـ 3 للتخصيص من البداية، مع الاحتفاظ بإعدادات المدينة و ntfy والاختصارات.
-              </span>
-            </div>
-            <div className="settings-row-control">
-              <button
-                type="button"
-                className="btn btn-danger"
-                data-testid="open-workspace-reset-btn"
-                disabled={!isOnline}
-                onClick={() => {
-                  setResetError(null);
-                  setResetDialogOpen(true);
-                }}
-              >
-                <IconTrash size="sm" />
-                <span>تصفير وإعادة اختيار القالب</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Group 3: Audit Logs & Client Diagnostics */}
-      <section className="settings-group" aria-labelledby="audit-diag-group">
-        <div className="settings-group-header">
-          <div className="settings-group-heading">
-            <h3 id="audit-diag-group" className="settings-group-title">
-              سجل الأحداث والتشخيص
-            </h3>
-            <p className="settings-group-desc">
-              سجلات قراءة فقط لتتبع المزامنة والأخطاء وزمن الاستجابة دون نصوص الملاحظات الخاصة.
-            </p>
-          </div>
-        </div>
-
-        <div className="settings-group-body">
-          <BackupAuditLogsPanel isOnline={isOnline} />
-          <BackupDiagnosticsPanel />
-        </div>
-      </section>
+        </section>
+      </SettingsAdvancedDrawer>
 
       <BackupImportPreviewDialog
         preview={pendingImportPreview}

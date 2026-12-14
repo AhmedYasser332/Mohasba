@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyDisabledDaysScheduleUpdate,
+  countExcludedPercentageInPeriod,
   getActionBoundPeriodIds,
   getGoverningWindowForAction,
   planPeriodDone,
@@ -258,17 +259,65 @@ describe('Stage 10 Power UX — Domain Rules', () => {
 
     const testActions = [...pack.actions, multiBoundAction, pctGroupAction];
 
-    it('plans DONE for all remaining active non-percentage actions in a DAILY_GROUP', () => {
-      const planned = planPeriodDone({
+    it('plans DONE for all remaining active actions (including percentage by default) in a DAILY_GROUP and skips percentage only when opted in', () => {
+      const defaultPlanned = planPeriodDone({
         periodId: dailyGroupId,
         logDate,
         actions: testActions,
         periods,
         logsByKey: new Map(),
       });
-      const ids = planned.map((p) => p.action_id);
-      expect(ids).toContain(multiBoundAction.id);
-      expect(ids).not.toContain(pctGroupAction.id);
+      const defaultIds = defaultPlanned.map((p) => p.action_id);
+      expect(defaultIds).toContain(multiBoundAction.id);
+      expect(defaultIds).toContain(pctGroupAction.id);
+
+      const excludedPlanned = planPeriodDone({
+        periodId: dailyGroupId,
+        logDate,
+        actions: testActions,
+        periods,
+        logsByKey: new Map(),
+        excludePercentageFromBulkDone: true,
+      });
+      const excludedIds = excludedPlanned.map((p) => p.action_id);
+      expect(excludedIds).toContain(multiBoundAction.id);
+      expect(excludedIds).not.toContain(pctGroupAction.id);
+    });
+
+    it('countExcludedPercentageInPeriod respects excludeMultiBoundFromBulkDone so multi-bound exclusions are not misattributed to percentage exclusion', () => {
+      const multiBoundPctAction: Action = {
+        ...multiBoundAction,
+        id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        title: 'ورد متعدد الفترات بنسبة',
+        supports_percentage: true,
+      };
+      const effMap = new Map<string, string | null>([
+        [multiBoundPctAction.id, STARTER_PACK_PERIOD_IDS.FAJR],
+      ]);
+
+      // When excludeMultiBoundFromBulkDone = true in FAJR (not last bound period),
+      // multiBoundPctAction is excluded by multi-bound rule, NOT percentage rule!
+      const excludedWhenMultiBoundOff = countExcludedPercentageInPeriod({
+        periodId: STARTER_PACK_PERIOD_IDS.FAJR,
+        logDate,
+        actions: [...testActions, multiBoundPctAction],
+        periods,
+        logsByKey: new Map(),
+        includeBoundActions: true,
+        effectiveBoundPeriodByActionId: effMap,
+        excludeMultiBoundFromBulkDone: false,
+      });
+      const excludedWhenMultiBoundOn = countExcludedPercentageInPeriod({
+        periodId: STARTER_PACK_PERIOD_IDS.FAJR,
+        logDate,
+        actions: [...testActions, multiBoundPctAction],
+        periods,
+        logsByKey: new Map(),
+        includeBoundActions: true,
+        effectiveBoundPeriodByActionId: effMap,
+        excludeMultiBoundFromBulkDone: true,
+      });
+      expect(excludedWhenMultiBoundOff).toBe(excludedWhenMultiBoundOn + 1);
     });
 
     it('includes multi-bound action in Fajr Done All by default (exclude=false) and excludes it before last bound when exclude=true', () => {

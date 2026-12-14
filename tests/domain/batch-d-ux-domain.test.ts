@@ -264,7 +264,7 @@ describe('Batch D Domain Hardening (v2.1.3)', () => {
     expect(resolvedLogged).toBe('p-late');
   });
 
-  it('skips supports_percentage actions consistently inside planPeriodDone for direct TIME_BOUND actions (UX-06)', () => {
+  it('includes supports_percentage actions by default in planPeriodDone and skips them when excludePercentageFromBulkDone is true (v2.3.1)', () => {
     const p1 = makePeriod({ id: 'p1', title: 'الضحى' });
     const aNormal = makeAction({
       id: 'a1',
@@ -278,14 +278,26 @@ describe('Batch D Domain Hardening (v2.1.3)', () => {
       title: 'قراءة',
       supports_percentage: true,
     });
-    const planned = planPeriodDone({
+    const defaultPlanned = planPeriodDone({
       periodId: 'p1',
       logDate: '2026-12-01',
       actions: [aNormal, aPct],
       periods: [p1],
       logsByKey: new Map(),
     });
-    expect(planned.map((m) => m.action_id)).toEqual(['a1']);
+    expect(defaultPlanned.map((m) => m.action_id)).toEqual(['a1', 'a2']);
+    expect(defaultPlanned[1]?.status).toBe('DONE');
+    expect(defaultPlanned[1]?.percent_value).toBeNull();
+
+    const excludedPlanned = planPeriodDone({
+      periodId: 'p1',
+      logDate: '2026-12-01',
+      actions: [aNormal, aPct],
+      periods: [p1],
+      logsByKey: new Map(),
+      excludePercentageFromBulkDone: true,
+    });
+    expect(excludedPlanned.map((m) => m.action_id)).toEqual(['a1']);
   });
 
   it('plans compassionate excuse-day mutations only for unlogged active enabled cells (M-13)', () => {

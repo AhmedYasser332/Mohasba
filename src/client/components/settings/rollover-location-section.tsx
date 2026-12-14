@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AR_STRINGS,
   computePrayerTimesForDay,
@@ -11,8 +11,19 @@ import {
   type RolloverMode,
 } from '@/domain';
 import { useMohasba, useMohasbaClock } from '../../store/mohasba-provider';
-import { CALC_METHODS, CITY_PRESETS } from '../../utils/presets';
-import { formatInstant12hAr } from './period-schedule-fields';
+import { CITY_PRESETS } from '../../utils/presets';
+import {
+  clampOffsetMinutes,
+  findMatchingCityPresetId,
+  OFFSET_FIELDS,
+  resolveOffsetsWithDraftText,
+  RolloverAdvancedOffsetsCard,
+  ZERO_OFFSETS,
+} from './rollover-advanced-offsets-card';
+import {
+  SettingsAdvancedDrawer,
+  useSettingsNavigation,
+} from './settings-advanced-drawer';
 import '../../../app/ux-periods.css';
 
 interface RolloverFormDraft {
@@ -27,75 +38,10 @@ interface RolloverFormDraft {
   offsets?: PrayerOffsets;
 }
 
-const OFFSET_FIELDS: ReadonlyArray<{
-  key: keyof PrayerOffsets;
-  label: string;
-}> = [
-  { key: 'fajr', label: 'الفجر' },
-  { key: 'sunrise', label: 'الشروق' },
-  { key: 'dhuhr', label: 'الظهر' },
-  { key: 'asr', label: 'العصر' },
-  { key: 'maghrib', label: 'المغرب' },
-  { key: 'isha', label: 'العشاء' },
-];
-
-function clampOffsetMinutes(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(180, Math.max(-180, Math.round(value)));
-}
-
-function formatSignedOffsetAr(minutes: number): string {
-  if (minutes > 0) return `+${minutes} د`;
-  if (minutes < 0) return `${minutes} د`;
-  return '0';
-}
-
-function describeOffsetDirectionAr(minutes: number): {
-  text: string;
-  toneClass: string;
-} {
-  if (minutes < 0) {
-    return {
-      text: `تقديم ${Math.abs(minutes)} د للوراء`,
-      toneClass: 'is-earlier',
-    };
-  }
-  if (minutes > 0) {
-    return {
-      text: `تأخير ${minutes} د للأمام`,
-      toneClass: 'is-later',
-    };
-  }
-  return {
-    text: 'بالضبط',
-    toneClass: '',
-  };
-}
-
-function findMatchingPresetId(params: {
-  city_name: string;
-  iana_timezone: string;
-  latitude: number;
-  longitude: number;
-  calc_method: CalcMethod;
-}): string {
-  if (!Number.isFinite(params.latitude) || !Number.isFinite(params.longitude)) {
-    return '';
-  }
-  const match = CITY_PRESETS.find(
-    (p) =>
-      p.city_name === params.city_name &&
-      p.iana_timezone === params.iana_timezone &&
-      Math.abs(p.latitude - params.latitude) < 0.0001 &&
-      Math.abs(p.longitude - params.longitude) < 0.0001 &&
-      p.calc_method === params.calc_method,
-  );
-  return match?.id ?? '';
-}
-
 export function RolloverLocationSection() {
   const { settings, isOnline, todayIslamicDate, updateSettings } = useMohasba();
   const { nowMs } = useMohasbaClock();
+  const { navigateToSection, setUnsavedGuard } = useSettingsNavigation();
 
   const [draft, setDraft] = useState<RolloverFormDraft>({});
   const [draftOffsetText, setDraftOffsetText] = useState<
@@ -118,23 +64,63 @@ export function RolloverLocationSection() {
   const calcMethod = draft.calcMethod ?? settings?.calc_method ?? 'Egyptian';
   const asrMadhhab = draft.asrMadhhab ?? settings?.asr_madhhab ?? 'Shafi';
   const offsets = useMemo(
-    () =>
-      draft.offsets ??
-      settings?.prayer_offsets ?? {
-        fajr: 0,
-        sunrise: 0,
-        dhuhr: 0,
-        asr: 0,
-        maghrib: 0,
-        isha: 0,
-      },
+    () => draft.offsets ?? settings?.prayer_offsets ?? ZERO_OFFSETS,
     [draft.offsets, settings?.prayer_offsets],
   );
+  const resolvedOffsets = useMemo<PrayerOffsets>(
+    () => resolveOffsetsWithDraftText(offsets, draftOffsetText),
+    [draftOffsetText, offsets],
+  );
+
+  // Dirty check spans ALL fields (both visible essentials and hidden advanced drawer fields)
+  const isDirty = useMemo(() => {
+    if (!settings) return false;
+    const savedOffsets = settings.prayer_offsets ?? ZERO_OFFSETS;
+    const offsetsChanged = OFFSET_FIELDS.some(
+      (f) => resolvedOffsets[f.key] !== savedOffsets[f.key],
+    );
+    return (
+      rolloverMode !== settings.rollover_mode ||
+      weekStartDay !== settings.week_start_day ||
+      cityName.trim() !== settings.city_name.trim() ||
+      ianaTimezone.trim() !== settings.iana_timezone.trim() ||
+      latitude.trim() !== String(settings.latitude) ||
+      longitude.trim() !== String(settings.longitude) ||
+      calcMethod !== settings.calc_method ||
+      asrMadhhab !== settings.asr_madhhab ||
+      offsetsChanged
+    );
+  }, [
+    asrMadhhab,
+    calcMethod,
+    cityName,
+    ianaTimezone,
+    latitude,
+    longitude,
+    resolvedOffsets,
+    rolloverMode,
+    settings,
+    weekStartDay,
+  ]);
+
+  useEffect(() => {
+    setUnsavedGuard(
+      isDirty
+        ? {
+            isDirty: true,
+            message: 'تغييرات غير محفوظة في المواقيت — تجاهلها والمغادرة؟',
+          }
+        : null,
+    );
+    return () => setUnsavedGuard(null);
+  }, [isDirty, setUnsavedGuard]);
 
   const livePrayerTimes = useMemo(() => {
     if (!settings) return null;
-    const latNum = Number(latitude);
-    const lonNum = Number(longitude);
+    const latNum =
+      latitude.trim() === '' ? Number.NaN : Number(latitude.trim());
+    const lonNum =
+      longitude.trim() === '' ? Number.NaN : Number(longitude.trim());
     if (
       !Number.isFinite(latNum) ||
       latNum < -90 ||
@@ -148,8 +134,7 @@ export function RolloverLocationSection() {
     }
     try {
       const tz = ianaTimezone.trim();
-      const isoDate =
-        todayIslamicDate ?? formatLocalIsoDate(nowMs, tz);
+      const isoDate = todayIslamicDate ?? formatLocalIsoDate(nowMs, tz);
       return computePrayerTimesForDay(isoDate, {
         rollover_mode: rolloverMode,
         iana_timezone: tz,
@@ -157,7 +142,7 @@ export function RolloverLocationSection() {
         longitude: lonNum,
         calc_method: calcMethod,
         asr_madhhab: asrMadhhab,
-        prayer_offsets: offsets,
+        prayer_offsets: resolvedOffsets,
       });
     } catch {
       return null;
@@ -169,7 +154,7 @@ export function RolloverLocationSection() {
     latitude,
     longitude,
     nowMs,
-    offsets,
+    resolvedOffsets,
     rolloverMode,
     settings,
     todayIslamicDate,
@@ -177,13 +162,18 @@ export function RolloverLocationSection() {
 
   if (!settings) return null;
 
-  const selectedPreset = findMatchingPresetId({
+  const selectedPreset = findMatchingCityPresetId({
     city_name: cityName,
     iana_timezone: ianaTimezone,
-    latitude: Number(latitude),
-    longitude: Number(longitude),
+    latitude: latitude.trim() === '' ? Number.NaN : Number(latitude.trim()),
+    longitude: longitude.trim() === '' ? Number.NaN : Number(longitude.trim()),
     calc_method: calcMethod,
   });
+
+  const nonZeroOffsetsCount = OFFSET_FIELDS.filter(
+    (f) => resolvedOffsets[f.key] !== 0,
+  ).length;
+  const hasNonZeroOffset = nonZeroOffsetsCount > 0;
 
   const applyPreset = (presetId: string) => {
     const preset = CITY_PRESETS.find((c) => c.id === presetId);
@@ -253,21 +243,9 @@ export function RolloverLocationSection() {
     );
   };
 
-  const hasNonZeroOffset = OFFSET_FIELDS.some((f) => offsets[f.key] !== 0);
-
   const handleResetOffsets = () => {
     setDraftOffsetText({});
-    setDraft((prev) => ({
-      ...prev,
-      offsets: {
-        fajr: 0,
-        sunrise: 0,
-        dhuhr: 0,
-        asr: 0,
-        maghrib: 0,
-        isha: 0,
-      },
-    }));
+    setDraft((prev) => ({ ...prev, offsets: { ...ZERO_OFFSETS } }));
     setFeedback({
       text: 'تم تصفير جميع إزاحات الدقائق — اضغط «حفظ» لاعتماد التغيير.',
       isError: false,
@@ -279,7 +257,7 @@ export function RolloverLocationSection() {
     setDraft((prev) => ({
       ...prev,
       offsets: {
-        ...(prev.offsets ?? settings.prayer_offsets),
+        ...(prev.offsets ?? settings.prayer_offsets ?? ZERO_OFFSETS),
         [key]: clamped,
       },
     }));
@@ -289,8 +267,10 @@ export function RolloverLocationSection() {
     e.preventDefault();
     if (!isOnline || busy) return;
 
-    const latNum = Number(latitude);
-    const lonNum = Number(longitude);
+    const latNum =
+      latitude.trim() === '' ? Number.NaN : Number(latitude.trim());
+    const lonNum =
+      longitude.trim() === '' ? Number.NaN : Number(longitude.trim());
     if (
       !Number.isFinite(latNum) ||
       latNum < -90 ||
@@ -302,6 +282,12 @@ export function RolloverLocationSection() {
       setFeedback({
         text: 'إحداثيات خط العرض والطول غير صالحة.',
         isError: true,
+      });
+      navigateToSection('rollover', {
+        jump: {
+          settingId: 'rollover-coords-tz',
+          drawerId: 'rollover-advanced',
+        },
       });
       return;
     }
@@ -315,6 +301,12 @@ export function RolloverLocationSection() {
         text: 'المنطقة الزمنية غير صالحة (مثال: Africa/Cairo أو Asia/Riyadh).',
         isError: true,
       });
+      navigateToSection('rollover', {
+        jump: {
+          settingId: 'rollover-coords-tz',
+          drawerId: 'rollover-advanced',
+        },
+      });
       return;
     }
 
@@ -325,12 +317,12 @@ export function RolloverLocationSection() {
         rollover_mode: rolloverMode,
         week_start_day: weekStartDay,
         city_name: cityName.trim(),
-        iana_timezone: ianaTimezone.trim(),
+        iana_timezone: trimmedTz,
         latitude: latNum,
         longitude: lonNum,
         calc_method: calcMethod,
         asr_madhhab: asrMadhhab,
-        prayer_offsets: offsets,
+        prayer_offsets: resolvedOffsets,
       });
 
       if (res.ok) {
@@ -367,7 +359,7 @@ export function RolloverLocationSection() {
         </div>
       )}
 
-      {/* Group 1: Rollover & Week Start */}
+      {/* Essentials: Rollover & Week Start */}
       <section className="settings-group" aria-labelledby="rollover-group-title">
         <div className="settings-group-header">
           <div className="settings-group-heading">
@@ -381,7 +373,7 @@ export function RolloverLocationSection() {
         </div>
 
         <div className="settings-group-body">
-          <div className="settings-row">
+          <div className="settings-row" data-setting-id="rollover-mode">
             <div className="settings-row-info">
               <span className="settings-row-title">بداية اليوم المحاسبي</span>
               <span className="settings-row-desc">
@@ -409,7 +401,7 @@ export function RolloverLocationSection() {
             </div>
           </div>
 
-          <div className="settings-row">
+          <div className="settings-row" data-setting-id="rollover-week-start">
             <div className="settings-row-info">
               <span className="settings-row-title">بداية الأسبوع</span>
               <span className="settings-row-desc">
@@ -439,15 +431,19 @@ export function RolloverLocationSection() {
         </div>
       </section>
 
-      {/* Group 2: Location & Calculation Method */}
-      <section className="settings-group" aria-labelledby="location-group-title">
+      {/* Essentials: City & GPS */}
+      <section
+        className="settings-group"
+        aria-labelledby="location-group-title"
+        data-setting-id="rollover-city"
+      >
         <div className="settings-group-header">
           <div className="settings-group-heading">
             <h3 className="settings-group-title" id="location-group-title">
-              الموقع الجغرافي وطريقة الحساب
+              المدينة والموقع الجغرافي
             </h3>
             <p className="settings-group-desc">
-              حساب محلي لمواقيت الصلاة دون اتصال بالإنترنت حسب إحداثيات مدينتك وطريقة الحساب المعتمدة.
+              حساب محلي لمواقيت الصلاة دون اتصال بالإنترنت حسب مدينتك.
             </p>
           </div>
           <div className="settings-group-actions">
@@ -458,30 +454,32 @@ export function RolloverLocationSection() {
               disabled={gpsBusy || busy}
               onClick={handleDetectGpsAndTimezone}
             >
-              {gpsBusy ? 'جاري تحديد الموقع...' : 'استخدام موقعي (GPS) والمنطقة الزمنية'}
+              {gpsBusy
+                ? 'جاري تحديد الموقع...'
+                : 'استخدام موقعي (GPS) والمنطقة الزمنية'}
             </button>
           </div>
         </div>
 
         <div className="settings-group-body is-padded">
-          <label className="field-label">
-            <span>مدينة جاهزة</span>
-            <select
-              className="field-select"
-              data-testid="settings-city-preset-select"
-              value={selectedPreset}
-              onChange={(e) => applyPreset(e.target.value)}
-            >
-              <option value="">اختر مدينة لتعبئة الإحداثيات...</option>
-              {CITY_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.city_name}
-                </option>
-              ))}
-            </select>
-          </label>
-
           <div className="field-grid">
+            <label className="field-label">
+              <span>مدينة جاهزة</span>
+              <select
+                className="field-select"
+                data-testid="settings-city-preset-select"
+                value={selectedPreset}
+                onChange={(e) => applyPreset(e.target.value)}
+              >
+                <option value="">اختر مدينة لتعبئة الإحداثيات...</option>
+                {CITY_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.city_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             <label className="field-label">
               <span>اسم المدينة</span>
               <input
@@ -495,275 +493,81 @@ export function RolloverLocationSection() {
                 }
               />
             </label>
-
-            <label className="field-label">
-              <span>المنطقة الزمنية (IANA)</span>
-              <input
-                type="text"
-                className="field-input nums"
-                dir="ltr"
-                required
-                maxLength={64}
-                value={ianaTimezone}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    ianaTimezone: e.target.value,
-                  }))
-                }
-              />
-            </label>
-          </div>
-
-          <div className="field-grid">
-            <label className="field-label">
-              <span>خط العرض (Latitude)</span>
-              <input
-                type="number"
-                className="field-input nums"
-                dir="ltr"
-                step="any"
-                min={-90}
-                max={90}
-                required
-                value={latitude}
-                onChange={(e) =>
-                  setDraft((prev) => ({ ...prev, latitude: e.target.value }))
-                }
-              />
-            </label>
-
-            <label className="field-label">
-              <span>خط الطول (Longitude)</span>
-              <input
-                type="number"
-                className="field-input nums"
-                dir="ltr"
-                step="any"
-                min={-180}
-                max={180}
-                required
-                value={longitude}
-                onChange={(e) =>
-                  setDraft((prev) => ({ ...prev, longitude: e.target.value }))
-                }
-              />
-            </label>
-          </div>
-
-          <div className="field-grid">
-            <label className="field-label">
-              <span>طريقة الحساب</span>
-              <select
-                className="field-select"
-                value={calcMethod}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    calcMethod: e.target.value as CalcMethod,
-                  }))
-                }
-              >
-                {CALC_METHODS.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="field-label">
-              <span>مذهب العصر</span>
-              <select
-                className="field-select"
-                value={asrMadhhab}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    asrMadhhab: e.target.value as AsrMadhhab,
-                  }))
-                }
-              >
-                <option value="Shafi">
-                  الجمهور (الشافعي / المالكي / الحنبلي)
-                </option>
-                <option value="Hanafi">الحنفي</option>
-              </select>
-            </label>
           </div>
         </div>
       </section>
 
-      {/* Group 3: Live Prayer Timetable & Offset Fine-Tuning */}
-      <section className="settings-group" aria-labelledby="offsets-group-title">
-        <div className="settings-group-header">
-          <div className="settings-group-heading">
-            <h3 className="settings-group-title" id="offsets-group-title">
-              ضبط دقيق لمواقيت الصلاة (إزاحة الدقائق)
-            </h3>
-            <p className="settings-group-desc">
-              قارن وقت الأذان المحسوب لليوم بتقويم بلدك وقدّم أو أخّر كل صلاة بالدقائق عند الحاجة.
-            </p>
-          </div>
-          <div className="settings-group-actions">
+      {/* Contextual Advanced Drawer: Calc Method, Madhhab, Raw Coords, 6 Prayer Offsets */}
+      <SettingsAdvancedDrawer
+        id="rollover-advanced"
+        title="ضبط دقيق للمواقيت وإزاحة الأذان"
+        subtitle="طريقة الحساب، مذهب العصر، الإحداثيات اليدوية، وتقديم أو تأخير كل صلاة بالدقائق."
+        modifiedCount={nonZeroOffsetsCount}
+        defaultOpen={OFFSET_FIELDS.some(
+          (f) => (settings.prayer_offsets?.[f.key] ?? 0) !== 0,
+        )}
+      >
+        <RolloverAdvancedOffsetsCard
+          ianaTimezone={ianaTimezone}
+          latitude={latitude}
+          longitude={longitude}
+          calcMethod={calcMethod}
+          asrMadhhab={asrMadhhab}
+          offsets={resolvedOffsets}
+          draftOffsetText={draftOffsetText}
+          livePrayerTimes={livePrayerTimes}
+          hasNonZeroOffset={hasNonZeroOffset}
+          busy={busy}
+          onChangeField={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+          onChangeOffsetText={setDraftOffsetText}
+          onUpdateSingleOffset={updateSingleOffset}
+          onResetOffsets={handleResetOffsets}
+        />
+      </SettingsAdvancedDrawer>
+
+      {/* Persistent Save Bar outside the drawer */}
+      <div
+        className={`settings-sticky-save-bar ${isDirty ? 'is-dirty' : ''}`}
+        data-testid="settings-rollover-save-bar"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          {isDirty ? (
+            <span
+              className="settings-dirty-pill"
+              data-testid="settings-rollover-dirty-badge"
+            >
+              تغييرات غير محفوظة
+            </span>
+          ) : (
+            <span className="panel-meta">جميع إعدادات المواقيت محفوظة</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {isDirty && (
             <button
               type="button"
               className="btn btn-sm"
-              data-testid="settings-reset-offsets-btn"
-              disabled={busy || !hasNonZeroOffset}
-              onClick={handleResetOffsets}
+              disabled={busy}
+              onClick={() => {
+                setDraft({});
+                setDraftOffsetText({});
+                setFeedback(null);
+              }}
             >
-              تصفير الإزاحات
+              تراجع
             </button>
-          </div>
+          )}
+          <button
+            type="submit"
+            className="btn btn-live"
+            data-testid="settings-rollover-save"
+            aria-busy={busy}
+            disabled={!isOnline || busy}
+          >
+            {busy && <span className="btn-spinner" aria-hidden="true" />}
+            <span>{busy ? 'جاري الحفظ...' : 'حفظ إعدادات اليوم والمواقيت'}</span>
+          </button>
         </div>
-
-        <div className="settings-group-body is-padded">
-          <div className="prayer-offset-rule-banner" role="note">
-            <span className="prayer-offset-rule-item">
-              <span className="prayer-offset-rule-badge is-earlier" dir="ltr">
-                -
-              </span>
-              <span>السالب (-) يُقدّم الأذان للوراء (أبكر)</span>
-            </span>
-            <span className="prayer-offset-rule-item">
-              <span className="prayer-offset-rule-badge is-later" dir="ltr">
-                +
-              </span>
-              <span>الموجب (+) يُؤخّر الأذان للأمام (أبعد)</span>
-            </span>
-          </div>
-
-          <div className="prayer-offsets-grid">
-            {OFFSET_FIELDS.map((field) => {
-              const offsetVal = offsets[field.key];
-              const liveTimeText =
-                livePrayerTimes !== null
-                  ? formatInstant12hAr(
-                      livePrayerTimes[field.key],
-                      ianaTimezone.trim(),
-                    )
-                  : '--:--';
-              const dirInfo = describeOffsetDirectionAr(offsetVal);
-
-              return (
-                <div key={field.key} className="prayer-offset-card">
-                  <div className="prayer-offset-card-head">
-                    <span className="prayer-offset-name">{field.label}</span>
-                    <span
-                      className="prayer-live-time nums"
-                      aria-live="polite"
-                    >
-                      {liveTimeText}
-                    </span>
-                  </div>
-
-                  <div className="prayer-offset-stepper">
-                    <button
-                      type="button"
-                      className="prayer-step-btn"
-                      aria-label={`تقديم ${field.label} دقيقة للوراء`}
-                      disabled={busy || offsetVal <= -180}
-                      onClick={() => {
-                        setDraftOffsetText((prev) => {
-                          const next = { ...prev };
-                          delete next[field.key];
-                          return next;
-                        });
-                        updateSingleOffset(field.key, offsetVal - 1);
-                      }}
-                    >
-                      -
-                    </button>
-
-                    <input
-                      type="number"
-                      dir="ltr"
-                      className="field-input nums prayer-offset-input"
-                      aria-label={`إزاحة ${field.label} بالدقائق`}
-                      min={-180}
-                      max={180}
-                      disabled={busy}
-                      value={draftOffsetText[field.key] ?? String(offsetVal)}
-                      onFocus={() =>
-                        setDraftOffsetText((prev) => ({
-                          ...prev,
-                          [field.key]: String(offsetVal),
-                        }))
-                      }
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setDraftOffsetText((prev) => ({
-                          ...prev,
-                          [field.key]: raw,
-                        }));
-                        if (raw.trim() === '' || raw.trim() === '-') return;
-                        const parsed = Number(raw);
-                        if (Number.isFinite(parsed)) {
-                          updateSingleOffset(field.key, parsed);
-                        }
-                      }}
-                      onBlur={() => {
-                        const raw = draftOffsetText[field.key];
-                        setDraftOffsetText((prev) => {
-                          const next = { ...prev };
-                          delete next[field.key];
-                          return next;
-                        });
-                        if (raw !== undefined) {
-                          const parsed = Number(raw);
-                          updateSingleOffset(
-                            field.key,
-                            Number.isFinite(parsed) ? parsed : 0,
-                          );
-                        }
-                      }}
-                    />
-
-                    <button
-                      type="button"
-                      className="prayer-step-btn"
-                      aria-label={`تأخير ${field.label} دقيقة للأمام`}
-                      disabled={busy || offsetVal >= 180}
-                      onClick={() => {
-                        setDraftOffsetText((prev) => {
-                          const next = { ...prev };
-                          delete next[field.key];
-                          return next;
-                        });
-                        updateSingleOffset(field.key, offsetVal + 1);
-                      }}
-                    >
-                      +
-                    </button>
-                  </div>
-
-                  <div className="prayer-offset-status-line">
-                    <bdi dir="ltr" className="prayer-offset-signed nums">
-                      {formatSignedOffsetAr(offsetVal)}
-                    </bdi>
-                    <span className={`prayer-offset-tag ${dirInfo.toneClass}`}>
-                      {dirInfo.text}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      <div className="flex justify-end">
-        <button
-          type="submit"
-          className="btn btn-live"
-          data-testid="settings-rollover-save"
-          aria-busy={busy}
-          disabled={!isOnline || busy}
-        >
-          {busy && <span className="btn-spinner" aria-hidden="true" />}
-          <span>{busy ? 'جاري الحفظ...' : 'حفظ إعدادات اليوم والمواقيت'}</span>
-        </button>
       </div>
     </form>
   );

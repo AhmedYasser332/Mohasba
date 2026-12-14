@@ -2,6 +2,7 @@
 
 import React from 'react';
 import {
+  countExcludedPercentageInPeriod,
   planPeriodDone,
   type Action,
   type DailyGroupWrapUpSummary,
@@ -19,6 +20,7 @@ interface NowDailyWrapUpPanelProps {
   actions: Action[];
   periods: Period[];
   logsByKey: ReadonlyMap<string, LocalDailyLog>;
+  excludePercentageFromBulkDone: boolean;
   bulkBusyKey: string | null;
   onBulkPeriod: (
     periodId: string,
@@ -37,6 +39,7 @@ export function NowDailyWrapUpPanel({
   actions,
   periods,
   logsByKey,
+  excludePercentageFromBulkDone,
   bulkBusyKey,
   onBulkPeriod,
   renderActionRow,
@@ -132,7 +135,17 @@ export function NowDailyWrapUpPanel({
               actions,
               periods,
               logsByKey,
+              excludePercentageFromBulkDone,
             }).length;
+            const excludedPctCount = excludePercentageFromBulkDone
+              ? countExcludedPercentageInPeriod({
+                  periodId: group.period.id,
+                  logDate: selectedDate,
+                  actions,
+                  periods,
+                  logsByKey,
+                })
+              : 0;
             return (
               <div key={group.period.id} className="now-wrapup-group">
                 <div className="window-header">
@@ -148,6 +161,7 @@ export function NowDailyWrapUpPanel({
                     <NowGroupBulkDoneButton
                       period={group.period}
                       eligibleCount={eligibleGroupCount}
+                      excludedPctCount={excludedPctCount}
                       bulkBusyKey={bulkBusyKey}
                       onBulkPeriod={onBulkPeriod}
                     />

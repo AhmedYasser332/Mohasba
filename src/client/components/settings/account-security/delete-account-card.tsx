@@ -3,7 +3,6 @@
 import React, { useState } from 'react';
 import { useMohasba } from '../../../store/mohasba-provider';
 import { IconDownload } from '../../icons';
-import { LegalDocumentLinks } from '../../legal/legal-modal';
 import { GoogleReauthBanner, type FeedbackMessage } from './google-shared';
 
 interface DeleteAccountCardProps {
@@ -104,6 +103,7 @@ export function DeleteAccountCard({
       className="settings-group"
       aria-labelledby="account-delete-group"
       data-testid="settings-delete-account-section"
+      data-setting-id="account-delete"
     >
       <div className="settings-group-header">
         <div className="settings-group-heading">
@@ -249,18 +249,6 @@ export function DeleteAccountCard({
               </div>
             </form>
           )}
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <span className="settings-row-title">الخصوصية وشروط الاستخدام</span>
-            <span className="settings-row-desc">
-              اطّلع على سياسة حفظ البيانات وشروط استخدام جدول المحاسبة.
-            </span>
-          </div>
-          <div className="settings-row-control">
-            <LegalDocumentLinks variant="buttons" />
-          </div>
         </div>
       </div>
     </section>

@@ -163,6 +163,7 @@ export function CustomQuietCard({
       className="settings-group"
       aria-labelledby="custom-quiet-heading"
       data-testid="settings-custom-quiet-card"
+      data-setting-id="alarms-custom-quiet"
     >
       <div className="settings-group-header">
         <div className="settings-group-heading">
@@ -204,9 +205,10 @@ export function CustomQuietCard({
           >
             <div className="settings-row-info">
               <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
+                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[44px]">
                   <input
                     type="checkbox"
+                    className="settings-switch"
                     checked={win.enabled}
                     disabled={!isOnline || busy}
                     onChange={() => {

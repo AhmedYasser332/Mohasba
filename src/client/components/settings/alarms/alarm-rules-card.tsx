@@ -76,6 +76,7 @@ export function AlarmRulesCard({
       className="settings-group"
       aria-labelledby="alarm-rules-heading"
       data-testid="settings-alarm-rules-card"
+      data-setting-id="alarms-rules-list"
     >
       <div className="settings-group-header">
         <div className="settings-group-heading">
@@ -122,9 +123,10 @@ export function AlarmRulesCard({
               >
                 <div className="settings-row-info">
                   <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
+                    <label className="inline-flex items-center gap-2 cursor-pointer min-h-[44px]">
                       <input
                         type="checkbox"
+                        className="settings-switch"
                         checked={rule.enabled}
                         disabled={!isOnline || busy}
                         onChange={() => {

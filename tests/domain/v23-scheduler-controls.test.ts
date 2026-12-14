@@ -41,6 +41,7 @@ const BASE_SETTINGS: AppSettings = {
   show_normal_day_badge: true,
   show_hijri_date: true,
   exclude_multi_bound_from_bulk_done: false,
+  exclude_percentage_from_bulk_done: false,
   ntfy_multi_bound_last_only: false,
   tutorial_completed_at: null,
   default_home_view: 'now',

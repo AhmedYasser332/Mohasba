@@ -20,8 +20,12 @@ import {
   type QuickAlarmEntry,
 } from '../../runtime/tauri/tauri-desktop-prefs';
 import { isTauriDesktopRuntime } from '../../runtime/tauri/tauri-invoke';
+import {
+  countDesktopAdvancedModified,
+  DesktopAdvancedCard,
+} from './desktop-advanced-card';
 import { DesktopHotkeysQuickCards } from './desktop-hotkeys-quick-cards';
-import { DesktopUpdatesCard } from './desktop-updates-card';
+import { SettingsAdvancedDrawer } from './settings-advanced-drawer';
 
 interface DesktopSectionProps {
   onStatusMessage?: (msg: string) => void;
@@ -55,12 +59,25 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
   const lastCommittedRef = useRef<DesktopPrefs>(DEFAULT_DESKTOP_PREFS);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
 
-  const applySyncedPrefs = useCallback((loaded: DesktopPrefs) => {
-    latestPrefsRef.current = loaded;
-    lastCommittedRef.current = loaded;
-    setPrefs(loaded);
-    setIdleDraft(String(loaded.idleThresholdMin));
-  }, []);
+  const applySyncedPrefs = useCallback(
+    (loaded: DesktopPrefs, preserveLiveTuning = false) => {
+      lastCommittedRef.current = loaded;
+      const merged: DesktopPrefs = preserveLiveTuning
+        ? {
+            ...loaded,
+            volumePercent: latestPrefsRef.current.volumePercent,
+            fadeInSec: latestPrefsRef.current.fadeInSec,
+            idleThresholdMin: latestPrefsRef.current.idleThresholdMin,
+          }
+        : loaded;
+      latestPrefsRef.current = merged;
+      setPrefs(merged);
+      if (!preserveLiveTuning) {
+        setIdleDraft(String(merged.idleThresholdMin));
+      }
+    },
+    [],
+  );
 
   const refreshAll = useCallback(async () => {
     if (!isTauri) return;
@@ -121,17 +138,10 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
       const run = async () => {
         setSaving(true);
         try {
-          const payload = latestPrefsRef.current;
+          const payload: DesktopPrefs = { ...latestPrefsRef.current, ...patch };
+          latestPrefsRef.current = payload;
           const saved = await setDesktopPrefs(payload);
-          lastCommittedRef.current = saved;
-          const merged: DesktopPrefs = {
-            ...saved,
-            volumePercent: latestPrefsRef.current.volumePercent,
-            fadeInSec: latestPrefsRef.current.fadeInSec,
-            idleThresholdMin: latestPrefsRef.current.idleThresholdMin,
-          };
-          latestPrefsRef.current = merged;
-          setPrefs(merged);
+          applySyncedPrefs(saved, true);
           broadcastPrefsUpdated(saved);
           if (successMsg) onStatusMessage?.(successMsg);
         } catch (err) {
@@ -146,74 +156,92 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
       saveChainRef.current = saveChainRef.current.then(run, run);
       return saveChainRef.current;
     },
-    [isTauri, onStatusMessage, refreshAll],
+    [applySyncedPrefs, isTauri, onStatusMessage, refreshAll],
   );
 
   const handleHotkeyRebind = useCallback(
     async (nextConfig: DesktopHotkeysConfig) => {
       if (!isTauri) {
-        setPrefs((p) => ({ ...p, hotkeys: nextConfig }));
+        const next: DesktopPrefs = {
+          ...latestPrefsRef.current,
+          hotkeys: nextConfig,
+        };
+        latestPrefsRef.current = next;
+        lastCommittedRef.current = next;
+        setPrefs(next);
         return;
       }
-      setSaving(true);
-      try {
-        const status = await rebindHotkeys(nextConfig);
-        setHotkeysStatus(status);
-        const refreshed = await getDesktopPrefs();
-        applySyncedPrefs(refreshed);
-        broadcastPrefsUpdated(refreshed);
-        onStatusMessage?.('تم تحديث الاختصارات العالمية بنجاح.');
-      } catch (err) {
-        onStatusMessage?.(
-          err instanceof Error
-            ? err.message
-            : 'تعذر تسجيل الاختصار العالمي — قد يكون مستخدماً من تطبيق آخر.',
-        );
-      } finally {
-        setSaving(false);
-      }
+      const run = async () => {
+        setSaving(true);
+        try {
+          const status = await rebindHotkeys(nextConfig);
+          setHotkeysStatus(status);
+          const refreshed = await getDesktopPrefs();
+          applySyncedPrefs(refreshed, true);
+          broadcastPrefsUpdated(refreshed);
+          onStatusMessage?.('تم تحديث الاختصارات العالمية بنجاح.');
+        } catch (err) {
+          onStatusMessage?.(
+            err instanceof Error
+              ? err.message
+              : 'تعذر تسجيل الاختصار العالمي — قد يكون مستخدماً من تطبيق آخر.',
+          );
+        } finally {
+          setSaving(false);
+        }
+      };
+      saveChainRef.current = saveChainRef.current.then(run, run);
+      await saveChainRef.current;
     },
     [applySyncedPrefs, isTauri, onStatusMessage],
   );
 
   const handlePickCustomSound = async () => {
     if (!isTauri) return;
-    setSaving(true);
-    try {
-      const picked = await pickCustomDesktopSound();
-      if (picked) {
-        const refreshed = await getDesktopPrefs();
-        applySyncedPrefs(refreshed);
-        broadcastPrefsUpdated(refreshed);
-        onStatusMessage?.(`تم حفظ الصوت المحلي بنجاح (${picked}).`);
+    const run = async () => {
+      setSaving(true);
+      try {
+        const picked = await pickCustomDesktopSound();
+        if (picked) {
+          const refreshed = await getDesktopPrefs();
+          applySyncedPrefs(refreshed, true);
+          broadcastPrefsUpdated(refreshed);
+          onStatusMessage?.(`تم حفظ الصوت المحلي بنجاح (${picked}).`);
+        }
+      } catch (err) {
+        onStatusMessage?.(
+          err instanceof Error ? err.message : 'تعذر تحميل الملف الصوتي المخصص.',
+        );
+      } finally {
+        setSaving(false);
       }
-    } catch (err) {
-      onStatusMessage?.(
-        err instanceof Error ? err.message : 'تعذر تحميل الملف الصوتي المخصص.',
-      );
-    } finally {
-      setSaving(false);
-    }
+    };
+    saveChainRef.current = saveChainRef.current.then(run, run);
+    await saveChainRef.current;
   };
 
   const handleClearCustomSound = async () => {
     if (!isTauri) return;
-    setSaving(true);
-    try {
-      await clearCustomDesktopSound();
-      const refreshed = await getDesktopPrefs();
-      applySyncedPrefs(refreshed);
-      broadcastPrefsUpdated(refreshed);
-      onStatusMessage?.(
-        'تمت إزالة الصوت المحلي والعودة للأصوات الطبيعية المدمجة.',
-      );
-    } catch (err) {
-      onStatusMessage?.(
-        err instanceof Error ? err.message : 'تعذر حذف الصوت المحلي.',
-      );
-    } finally {
-      setSaving(false);
-    }
+    const run = async () => {
+      setSaving(true);
+      try {
+        await clearCustomDesktopSound();
+        const refreshed = await getDesktopPrefs();
+        applySyncedPrefs(refreshed, true);
+        broadcastPrefsUpdated(refreshed);
+        onStatusMessage?.(
+          'تمت إزالة الصوت المحلي والعودة للأصوات الطبيعية المدمجة.',
+        );
+      } catch (err) {
+        onStatusMessage?.(
+          err instanceof Error ? err.message : 'تعذر حذف الصوت المحلي.',
+        );
+      } finally {
+        setSaving(false);
+      }
+    };
+    saveChainRef.current = saveChainRef.current.then(run, run);
+    await saveChainRef.current;
   };
 
   const handleAddQuickAlarm = async (minutes: number, label: string) => {
@@ -249,6 +277,8 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
     );
   }
 
+  const advancedModifiedCount = countDesktopAdvancedModified(prefs);
+
   return (
     <div
       className="settings-sections-stack"
@@ -263,7 +293,7 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
         </div>
       )}
 
-      {/* 1. Window, Tray & Autostart */}
+      {/* Essentials 1: Window, Tray & Autostart */}
       <section className="settings-group" aria-labelledby="desktop-tray-title">
         <div className="settings-group-header">
           <div className="settings-group-heading">
@@ -278,105 +308,76 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
         </div>
 
         <div className="settings-group-body">
-          <label className="settings-row cursor-pointer">
+          <div className="settings-row" data-setting-id="desktop-tray-close">
             <div className="settings-row-info">
-              <span className="settings-row-title">
+              <label
+                htmlFor="desktop-close-to-tray-input"
+                className="settings-row-title"
+              >
                 الإخفاء إلى صينية النظام عند إغلاق النافذة
-              </span>
+              </label>
               <span className="settings-row-desc">
                 يبقي محرك المنبهات والاختصارات العالمية نشطاً في الخلفية (يمكنك
                 الخروج النهائي من قائمة الصينية).
               </span>
             </div>
             <div className="settings-row-control">
-              <input
-                type="checkbox"
-                className="w-5 h-5 accent-[var(--accent-live)]"
-                checked={prefs.closeToTray}
-                disabled={saving}
-                onChange={(e) =>
-                  void persistPrefs({ closeToTray: e.target.checked })
-                }
-              />
+              <label className="settings-switch-wrap">
+                <input
+                  id="desktop-close-to-tray-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={prefs.closeToTray}
+                  disabled={saving}
+                  onChange={(e) =>
+                    void persistPrefs({ closeToTray: e.target.checked })
+                  }
+                />
+              </label>
             </div>
-          </label>
+          </div>
 
-          <label className="settings-row cursor-pointer">
+          <div className="settings-row" data-setting-id="desktop-autostart">
             <div className="settings-row-info">
-              <span className="settings-row-title">
+              <label
+                htmlFor="desktop-autostart-input"
+                className="settings-row-title"
+              >
                 تشغيل التطبيق تلقائياً مع بداية النظام
-              </span>
+              </label>
               <span className="settings-row-desc">
                 يضمن عمل منبهات اليوم فور تشغيل الجهاز بدون فتح يدوي.
               </span>
             </div>
             <div className="settings-row-control">
-              <input
-                type="checkbox"
-                className="w-5 h-5 accent-[var(--accent-live)]"
-                checked={prefs.autostartEnabled}
-                disabled={saving}
-                onChange={(e) =>
-                  void persistPrefs(
-                    { autostartEnabled: e.target.checked },
-                    e.target.checked
-                      ? 'تم تفعيل التشغيل التلقائي مع النظام.'
-                      : 'تم تعطيل التشغيل التلقائي.',
-                  )
-                }
-              />
+              <label className="settings-switch-wrap">
+                <input
+                  id="desktop-autostart-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  checked={prefs.autostartEnabled}
+                  disabled={saving}
+                  onChange={(e) =>
+                    void persistPrefs(
+                      { autostartEnabled: e.target.checked },
+                      e.target.checked
+                        ? 'تم تفعيل التشغيل التلقائي مع النظام.'
+                        : 'تم تعطيل التشغيل التلقائي.',
+                    )
+                  }
+                />
+              </label>
             </div>
-          </label>
-
-          <label className="settings-row cursor-pointer">
-            <div className="settings-row-info">
-              <span className="settings-row-title">
-                البدء مخفياً في صينية النظام عند التشغيل التلقائي
-              </span>
-              <span className="settings-row-desc">
-                لا يفتح نافذة فوق عملك عند تشغيل الحاسوب.
-              </span>
-            </div>
-            <div className="settings-row-control">
-              <input
-                type="checkbox"
-                className="w-5 h-5 accent-[var(--accent-live)]"
-                checked={prefs.autostartHidden}
-                disabled={saving || !prefs.autostartEnabled}
-                onChange={(e) =>
-                  void persistPrefs({ autostartHidden: e.target.checked })
-                }
-              />
-            </div>
-          </label>
-
-          <label className="settings-row cursor-pointer">
-            <div className="settings-row-info">
-              <span className="settings-row-title">
-                مفتاح <bdi dir="ltr">Esc</bdi> يخفي النافذة إلى الصينية
-              </span>
-              <span className="settings-row-desc">
-                اختياري: يعمل فقط عندما لا تكون هناك نافذة منبثقة أو حقل كتابة
-                مفتوح.
-              </span>
-            </div>
-            <div className="settings-row-control">
-              <input
-                type="checkbox"
-                className="w-5 h-5 accent-[var(--accent-live)]"
-                checked={prefs.escHidesToTray}
-                disabled={saving}
-                onChange={(e) =>
-                  void persistPrefs({ escHidesToTray: e.target.checked })
-                }
-              />
-            </div>
-          </label>
+          </div>
         </div>
       </section>
 
-      {/* 2. Presence & Multi-Device Control */}
-      <section className="settings-group" aria-labelledby="desktop-presence-title">
+      {/* Essentials 2: Presence */}
+      <section
+        className="settings-group"
+        aria-labelledby="desktop-presence-title"
+        data-setting-id="desktop-presence-toggle"
+      >
         <div className="settings-group-header">
           <div className="settings-group-heading">
             <h3 id="desktop-presence-title" className="settings-group-title">
@@ -389,241 +390,104 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
           </div>
         </div>
 
-        <div className="settings-group-body">
-          <div className="grid grid-cols-1 sm:grid-cols-2 items-end gap-3 px-4 py-3">
-            <label className="flex flex-col gap-1.5 text-xs">
-              <span className="text-[var(--ink-secondary)]">
-                متى تعمل منبهات هذا الجهاز؟
-              </span>
-              <select
-                className={CONTROL_FIELD_CLASS}
-                value={prefs.presenceMode}
-                disabled={saving}
-                onChange={(e) =>
-                  void persistPrefs({
-                    presenceMode: e.target.value as DesktopPresenceMode,
-                  })
-                }
-              >
-                <option value="active_only">
-                  عندما أكون نشطاً على الجهاز فقط (مُوصى به)
-                </option>
-                <option value="always">
-                  دائماً حتى مع الخمول أو قفل الشاشة
-                </option>
-                <option value="off">كتم جميع المنبهات على هذا الجهاز</option>
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1.5 text-xs">
-              <span className="text-[var(--ink-secondary)]">
-                عتبة الخمول (بالدقائق — من 1 إلى 60)
-              </span>
-              <input
-                type="number"
-                className={`${CONTROL_FIELD_CLASS} nums`}
-                min={1}
-                max={60}
-                value={idleDraft}
-                disabled={prefs.presenceMode !== 'active_only'}
-                onChange={(e) => {
-                  setIdleDraft(e.target.value);
-                }}
-                onBlur={() => {
-                  const parsed = Number.parseInt(idleDraft.trim(), 10);
-                  const clamped = Number.isFinite(parsed)
-                    ? Math.max(1, Math.min(60, parsed))
-                    : lastCommittedRef.current.idleThresholdMin;
-                  setIdleDraft(String(clamped));
-                  if (clamped !== lastCommittedRef.current.idleThresholdMin) {
-                    void persistPrefs({ idleThresholdMin: clamped });
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.currentTarget.blur();
-                  }
-                }}
-              />
-            </label>
-          </div>
-
-          <label className="settings-row cursor-pointer">
-            <div className="settings-row-info">
-              <span className="settings-row-title">
-                تحويل المنبّه الكامل إلى تذكير هادئ على هذا الجهاز
-              </span>
-              <span className="settings-row-desc">
-                مناسب لجهاز العمل أو الاجتماعات: يعرض إشعاراً لطيفاً بنبرة قصيرة
-                بدلاً من النافذة المستمرة.
-              </span>
-            </div>
-            <div className="settings-row-control">
-              <input
-                type="checkbox"
-                className="w-5 h-5 accent-[var(--accent-live)]"
-                checked={prefs.downgradeAlarmToGentle}
-                disabled={saving}
-                onChange={(e) =>
-                  void persistPrefs({
-                    downgradeAlarmToGentle: e.target.checked,
-                  })
-                }
-              />
-            </div>
+        <div className="settings-group-body is-padded">
+          <label className="flex flex-col gap-1.5 text-xs">
+            <span className="text-[var(--ink-secondary)]">
+              متى تعمل منبهات هذا الجهاز؟
+            </span>
+            <select
+              className={CONTROL_FIELD_CLASS}
+              value={prefs.presenceMode}
+              disabled={saving}
+              onChange={(e) =>
+                void persistPrefs({
+                  presenceMode: e.target.value as DesktopPresenceMode,
+                })
+              }
+            >
+              <option value="active_only">
+                عندما أكون نشطاً على الجهاز فقط (مُوصى به)
+              </option>
+              <option value="always">
+                دائماً حتى مع الخمول أو قفل الشاشة
+              </option>
+              <option value="off">كتم جميع المنبهات على هذا الجهاز</option>
+            </select>
           </label>
         </div>
       </section>
 
-      {/* 3. Audio & Tests */}
-      <section className="settings-group" aria-labelledby="desktop-audio-title">
+      {/* Essentials 3: Audio Volume & Tests */}
+      <section
+        className="settings-group"
+        aria-labelledby="desktop-audio-title"
+        data-setting-id="desktop-audio-volume"
+      >
         <div className="settings-group-header">
           <div className="settings-group-heading">
             <h3 id="desktop-audio-title" className="settings-group-title">
               الصوت وتجربة المنبهات
             </h3>
             <p className="settings-group-desc">
-              أصوات طبيعية خالية تماماً من الموسيقى، مع إمكانية اختيار ملف صوت
-              محلي خاص بك (حتى 5 ميجابايت).
+              أصوات طبيعية خالية تماماً من الموسيقى.
             </p>
           </div>
         </div>
 
         <div className="settings-group-body flex flex-col gap-4 px-4 py-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="flex flex-col gap-2 text-xs">
-              <span className="text-[var(--ink-secondary)]">
-                مستوى الصوت:{' '}
-                <strong className="text-[var(--ink-primary)] nums">
-                  {prefs.volumePercent}%
-                </strong>
-              </span>
-              <input
-                type="range"
-                className="w-full accent-[var(--accent-live)]"
-                min={10}
-                max={100}
-                step={5}
-                value={prefs.volumePercent}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  latestPrefsRef.current = {
-                    ...latestPrefsRef.current,
-                    volumePercent: val,
-                  };
-                  setPrefs((prev) => ({ ...prev, volumePercent: val }));
-                }}
-                onPointerUp={(e) => {
+          <label className="flex flex-col gap-2 text-xs">
+            <span className="text-[var(--ink-secondary)]">
+              مستوى الصوت:{' '}
+              <strong className="text-[var(--ink-primary)] nums">
+                {prefs.volumePercent}%
+              </strong>
+            </span>
+            <input
+              type="range"
+              className="w-full accent-[var(--accent-live)]"
+              min={10}
+              max={100}
+              step={5}
+              value={prefs.volumePercent}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                latestPrefsRef.current = {
+                  ...latestPrefsRef.current,
+                  volumePercent: val,
+                };
+                setPrefs((prev) => ({ ...prev, volumePercent: val }));
+              }}
+              onPointerUp={(e) => {
+                const val = Number(e.currentTarget.value);
+                if (val !== lastCommittedRef.current.volumePercent) {
+                  void persistPrefs({ volumePercent: val });
+                }
+              }}
+              onKeyUp={(e) => {
+                if (
+                  e.key === 'ArrowLeft' ||
+                  e.key === 'ArrowRight' ||
+                  e.key === 'ArrowUp' ||
+                  e.key === 'ArrowDown' ||
+                  e.key === 'Home' ||
+                  e.key === 'End'
+                ) {
                   const val = Number(e.currentTarget.value);
                   if (val !== lastCommittedRef.current.volumePercent) {
                     void persistPrefs({ volumePercent: val });
                   }
-                }}
-                onKeyUp={(e) => {
-                  if (
-                    e.key === 'ArrowLeft' ||
-                    e.key === 'ArrowRight' ||
-                    e.key === 'ArrowUp' ||
-                    e.key === 'ArrowDown' ||
-                    e.key === 'Home' ||
-                    e.key === 'End'
-                  ) {
-                    const val = Number(e.currentTarget.value);
-                    if (val !== lastCommittedRef.current.volumePercent) {
-                      void persistPrefs({ volumePercent: val });
-                    }
-                  }
-                }}
-                onBlur={(e) => {
-                  const val = Number(e.currentTarget.value);
-                  if (val !== lastCommittedRef.current.volumePercent) {
-                    void persistPrefs({ volumePercent: val });
-                  }
-                }}
-              />
-            </label>
-
-            <label className="flex flex-col gap-2 text-xs">
-              <span className="text-[var(--ink-secondary)]">
-                تدرّج الصوت (<bdi dir="ltr">Fade-in</bdi>):{' '}
-                <strong className="text-[var(--ink-primary)] nums">
-                  {prefs.fadeInSec} ث
-                </strong>
-              </span>
-              <input
-                type="range"
-                className="w-full accent-[var(--accent-live)]"
-                min={0}
-                max={30}
-                step={1}
-                value={prefs.fadeInSec}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  latestPrefsRef.current = {
-                    ...latestPrefsRef.current,
-                    fadeInSec: val,
-                  };
-                  setPrefs((prev) => ({ ...prev, fadeInSec: val }));
-                }}
-                onPointerUp={(e) => {
-                  const val = Number(e.currentTarget.value);
-                  if (val !== lastCommittedRef.current.fadeInSec) {
-                    void persistPrefs({ fadeInSec: val });
-                  }
-                }}
-                onKeyUp={(e) => {
-                  if (
-                    e.key === 'ArrowLeft' ||
-                    e.key === 'ArrowRight' ||
-                    e.key === 'ArrowUp' ||
-                    e.key === 'ArrowDown' ||
-                    e.key === 'Home' ||
-                    e.key === 'End'
-                  ) {
-                    const val = Number(e.currentTarget.value);
-                    if (val !== lastCommittedRef.current.fadeInSec) {
-                      void persistPrefs({ fadeInSec: val });
-                    }
-                  }
-                }}
-                onBlur={(e) => {
-                  const val = Number(e.currentTarget.value);
-                  if (val !== lastCommittedRef.current.fadeInSec) {
-                    void persistPrefs({ fadeInSec: val });
-                  }
-                }}
-              />
-            </label>
-          </div>
+                }
+              }}
+              onBlur={(e) => {
+                const val = Number(e.currentTarget.value);
+                if (val !== lastCommittedRef.current.volumePercent) {
+                  void persistPrefs({ volumePercent: val });
+                }
+              }}
+            />
+          </label>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className="btn btn-sm min-h-[44px]"
-              disabled={saving || !isTauri}
-              onClick={() => void handlePickCustomSound()}
-            >
-              {prefs.customSoundFile ? (
-                <>
-                  تغيير الصوت المحلي (
-                  <bdi dir="ltr">{prefs.customSoundFile}</bdi>)
-                </>
-              ) : (
-                <>
-                  اختيار ملف صوت محلي (<bdi dir="ltr">WAV / OGG / MP3</bdi>)
-                </>
-              )}
-            </button>
-            {prefs.customSoundFile && (
-              <button
-                type="button"
-                className="btn btn-sm min-h-[44px]"
-                disabled={saving || !isTauri}
-                onClick={() => void handleClearCustomSound()}
-              >
-                حذف الصوت المحلي
-              </button>
-            )}
             <button
               type="button"
               className="btn btn-sm min-h-[44px]"
@@ -661,14 +525,47 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
         onCancelQuickAlarm={handleCancelQuickAlarm}
       />
 
-      <DesktopUpdatesCard
-        isTauri={isTauri}
-        saving={saving}
-        autoDownloadUpdates={prefs.autoDownloadUpdates}
-        autoInstallOnQuit={prefs.autoInstallOnQuit}
-        onPersistPrefs={persistPrefs}
-        onStatusMessage={onStatusMessage}
-      />
+      {/* Contextual Advanced Drawer */}
+      <SettingsAdvancedDrawer
+        id="desktop-advanced"
+        title="خيارات متقدمة لسطح المكتب"
+        subtitle="البدء مخفياً، إخفاء بـ Esc، عتبة الخمول، تدرّج الصوت، الصوت المخصص، والتحديثات التلقائية."
+        modifiedCount={advancedModifiedCount}
+      >
+        <DesktopAdvancedCard
+          isTauri={isTauri}
+          saving={saving}
+          prefs={prefs}
+          idleDraft={idleDraft}
+          onChangeIdleDraft={setIdleDraft}
+          onCommitIdleDraft={() => {
+            const parsed = Number.parseInt(idleDraft.trim(), 10);
+            const clamped = Number.isFinite(parsed)
+              ? Math.max(1, Math.min(60, parsed))
+              : lastCommittedRef.current.idleThresholdMin;
+            setIdleDraft(String(clamped));
+            if (clamped !== lastCommittedRef.current.idleThresholdMin) {
+              void persistPrefs({ idleThresholdMin: clamped });
+            }
+          }}
+          onChangeFadeInLive={(val) => {
+            latestPrefsRef.current = {
+              ...latestPrefsRef.current,
+              fadeInSec: val,
+            };
+            setPrefs((prev) => ({ ...prev, fadeInSec: val }));
+          }}
+          onCommitFadeIn={(val) => {
+            if (val !== lastCommittedRef.current.fadeInSec) {
+              void persistPrefs({ fadeInSec: val });
+            }
+          }}
+          onPersistPrefs={persistPrefs}
+          onPickCustomSound={() => void handlePickCustomSound()}
+          onClearCustomSound={() => void handleClearCustomSound()}
+          onStatusMessage={onStatusMessage}
+        />
+      </SettingsAdvancedDrawer>
     </div>
   );
 }
