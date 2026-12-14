@@ -66,7 +66,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUxREQ3MDExQzE5QTcwOUUKUldTZWNKckJFWERkNFNoL1RZeTkwOVY2RFVBY21HWnI4LzhBZFZjYTVnYVpmaGxsSlo3dTNBVFQK",
       "endpoints": [
         "https://github.com/AhmedYasser332/Mohasba/releases/latest/download/latest.json"
       ],
