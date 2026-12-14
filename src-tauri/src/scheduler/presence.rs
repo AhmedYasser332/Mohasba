@@ -131,7 +131,7 @@ mod macos_impl {
             }
             let key = CFStringCreateWithCString(
                 std::ptr::null(),
-                b"CGSSessionScreenIsLocked\0".as_ptr() as *const c_char,
+                c"CGSSessionScreenIsLocked".as_ptr(),
                 K_CF_STRING_ENCODING_UTF8,
             );
             let mut locked = false;
