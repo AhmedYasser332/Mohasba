@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-updater-download-staged"
+description = "Enables the updater_download_staged command without any pre-configured scope."
+commands.allow = ["updater_download_staged"]
+
+[[permission]]
+identifier = "deny-updater-download-staged"
+description = "Denies the updater_download_staged command without any pre-configured scope."
+commands.deny = ["updater_download_staged"]

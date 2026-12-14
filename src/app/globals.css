@@ -1205,6 +1205,13 @@ button.window-countdown.is-live-countdown:focus-visible {
   border-block-end: none;
 }
 
+.action-row.is-kbd-focused,
+.action-row:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+  background: var(--bg-subtle);
+}
+
 .action-row-main {
   display: flex;
   align-items: center;

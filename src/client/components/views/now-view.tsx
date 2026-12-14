@@ -28,6 +28,7 @@ import { NowPeriodPanel } from './now-view/now-period-panel';
 import { NowViewHeader } from './now-view/now-view-header';
 import type { NowViewProps } from './now-view/now-view-types';
 import { useNowEntityActions } from './now-view/use-now-entity-actions';
+import { useNowKeyboard } from './now-view/use-now-keyboard';
 import { useNowNavigation } from './now-view/use-now-navigation';
 import { useNowViewModel } from './now-view/use-now-view-model';
 
@@ -74,6 +75,7 @@ export function NowView({
     Map<string, ReturnType<typeof setTimeout>>
   >(new Map());
   const prevSelectedPeriodIdRef = useRef<string | null>(null);
+  const nowSurfaceRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const timers = recentHoldTimersRef.current;
@@ -193,138 +195,226 @@ export function NowView({
     onResetToToday,
   });
 
+  const handleToggleDone = useCallback(
+    async (action: Action) => {
+      if (!settings) return;
+      const cache: WindowLookupCache = new Map();
+      const info = resolveCellDisplay({
+        action,
+        logDate: selectedDate,
+        logsByKey,
+        periodsById,
+        periods,
+        targetVersions,
+        targetVersionsById,
+        settings,
+        nowMs,
+        windowCache: cache,
+      });
+      if (info.state === 'QADAA_DONE' || info.state === 'DISABLED') {
+        onOpenCellEditor({ action, logDate: selectedDate });
+        return;
+      }
+      const isClearing = info.state === 'DONE';
+      if (!isClearing && (wrapUpRemainingOnly || nowRemainingOnly)) {
+        markRecentlyLoggedHold(action.id);
+      }
+      const isDefaultOff = resolveDisabledDaysForDate(
+        action,
+        selectedDate,
+      ).includes(getIsoDayOfWeek(selectedDate));
+      await logCellTap({
+        action,
+        logDate: selectedDate,
+        availability_override: isDefaultOff ? 'ENABLED' : null,
+        status: isClearing ? null : 'DONE',
+        percent_value: null,
+        clientTargetVersionId: info.targetVersion?.id ?? null,
+      });
+      onActionFeedback(
+        isClearing
+          ? `تم مسح تسجيل ${action.title}`
+          : `تم تسجيل ${action.title}`,
+      );
+    },
+    [
+      logCellTap,
+      logsByKey,
+      markRecentlyLoggedHold,
+      nowMs,
+      nowRemainingOnly,
+      onActionFeedback,
+      onOpenCellEditor,
+      periods,
+      periodsById,
+      selectedDate,
+      settings,
+      targetVersions,
+      targetVersionsById,
+      wrapUpRemainingOnly,
+    ],
+  );
+
+  const handleToggleMissed = useCallback(
+    async (action: Action) => {
+      if (!settings) return;
+      const cache: WindowLookupCache = new Map();
+      const info = resolveCellDisplay({
+        action,
+        logDate: selectedDate,
+        logsByKey,
+        periodsById,
+        periods,
+        targetVersions,
+        targetVersionsById,
+        settings,
+        nowMs,
+        windowCache: cache,
+      });
+      if (info.state === 'QADAA_DONE' || info.state === 'DISABLED') {
+        onOpenCellEditor({ action, logDate: selectedDate });
+        return;
+      }
+      const isClearing = info.state === 'MISSED';
+      if (!isClearing && (wrapUpRemainingOnly || nowRemainingOnly)) {
+        markRecentlyLoggedHold(action.id);
+      }
+      const isDefaultOff = resolveDisabledDaysForDate(
+        action,
+        selectedDate,
+      ).includes(getIsoDayOfWeek(selectedDate));
+      await logCellTap({
+        action,
+        logDate: selectedDate,
+        availability_override: isDefaultOff ? 'ENABLED' : null,
+        status: isClearing ? null : 'MISSED',
+        percent_value: null,
+        clientTargetVersionId: info.targetVersion?.id ?? null,
+      });
+      onActionFeedback(
+        isClearing
+          ? `تم مسح تسجيل ${action.title}`
+          : `تم تسجيل فوات ${action.title}`,
+      );
+    },
+    [
+      logCellTap,
+      logsByKey,
+      markRecentlyLoggedHold,
+      nowMs,
+      nowRemainingOnly,
+      onActionFeedback,
+      onOpenCellEditor,
+      periods,
+      periodsById,
+      selectedDate,
+      settings,
+      targetVersions,
+      targetVersionsById,
+      wrapUpRemainingOnly,
+    ],
+  );
+
+  const handleBulkMosque = useCallback(
+    async (periodId: string) => {
+      const key = `mosque:${periodId}`;
+      if (bulkBusyKey !== null) return;
+      setBulkBusyKey(key);
+      try {
+        const res = await logBulkMosqueDone(periodId, selectedDate);
+        if (res.items.length > 0) {
+          onActionFeedback(
+            `تم تسجيل ${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)} في المسجد`,
+          );
+        }
+      } finally {
+        setBulkBusyKey(null);
+      }
+    },
+    [bulkBusyKey, logBulkMosqueDone, onActionFeedback, selectedDate],
+  );
+
+  const handleBulkPeriod = useCallback(
+    async (
+      periodId: string,
+      side: Period['side'] = 'TIME_BOUND',
+      includeBoundActions = true,
+    ) => {
+      const key = `period:${periodId}`;
+      if (bulkBusyKey !== null) return;
+      setBulkBusyKey(key);
+      try {
+        const res =
+          side === 'TIME_BOUND'
+            ? await logBulkPeriodDone(periodId, selectedDate, {
+                includeBoundActions,
+                effectiveBoundPeriodByActionId,
+                windowLookup: dayWindowsByPeriodId,
+              })
+            : await logBulkPeriodDone(periodId, selectedDate);
+        if (res.items.length > 0) {
+          onActionFeedback(
+            side === 'TIME_BOUND'
+              ? `تم تسجيل الفترة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`
+              : `تم تسجيل المجموعة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`,
+          );
+        }
+      } finally {
+        setBulkBusyKey(null);
+      }
+    },
+    [
+      bulkBusyKey,
+      dayWindowsByPeriodId,
+      effectiveBoundPeriodByActionId,
+      logBulkPeriodDone,
+      onActionFeedback,
+      selectedDate,
+    ],
+  );
+
+  const kbd = useNowKeyboard({
+    surfaceRef: nowSurfaceRef,
+    selectedDate,
+    selectedPeriodId,
+    fullDayMode,
+    nowRemainingOnly,
+    wrapUpRemainingOnly,
+    isMultiLiveView,
+    isDailyWrapUpView,
+    activePeriod,
+    liveOpenEntries,
+    actions,
+    periods,
+    periodsById,
+    targetVersions,
+    targetVersionsById,
+    logsByKey,
+    settings,
+    nowMs,
+    renamingTarget: entityActions.renamingTarget,
+    entityMenu: entityActions.entityMenu,
+    shouldHoldRecentlyLogged: wrapUpRemainingOnly || nowRemainingOnly,
+    onMarkRecentlyLoggedHold: markRecentlyLoggedHold,
+    onToggleDone: handleToggleDone,
+    onToggleMissed: handleToggleMissed,
+    logCellTap,
+    onBulkMosque: handleBulkMosque,
+    onBulkPeriod: handleBulkPeriod,
+    onOpenCellEditor,
+    onActionFeedback,
+  });
+
   if (!settings) {
     return null;
   }
 
   const windowCache: WindowLookupCache = new Map();
 
-  const handleToggleDone = async (action: Action) => {
-    const info = resolveCellDisplay({
-      action,
-      logDate: selectedDate,
-      logsByKey,
-      periodsById,
-      periods,
-      targetVersions,
-      targetVersionsById,
-      settings,
-      nowMs,
-      windowCache,
-    });
-    if (info.state === 'QADAA_DONE' || info.state === 'DISABLED') {
-      onOpenCellEditor({ action, logDate: selectedDate });
-      return;
-    }
-    const isClearing = info.state === 'DONE';
-    if (!isClearing && (wrapUpRemainingOnly || nowRemainingOnly)) {
-      markRecentlyLoggedHold(action.id);
-    }
-    const isDefaultOff = resolveDisabledDaysForDate(
-      action,
-      selectedDate,
-    ).includes(getIsoDayOfWeek(selectedDate));
-    await logCellTap({
-      action,
-      logDate: selectedDate,
-      availability_override: isDefaultOff ? 'ENABLED' : null,
-      status: isClearing ? null : 'DONE',
-      percent_value: null,
-      clientTargetVersionId: info.targetVersion?.id ?? null,
-    });
-    onActionFeedback(
-      isClearing
-        ? `تم مسح تسجيل ${action.title}`
-        : `تم تسجيل ${action.title}`,
-    );
-  };
-
-  const handleToggleMissed = async (action: Action) => {
-    const info = resolveCellDisplay({
-      action,
-      logDate: selectedDate,
-      logsByKey,
-      periodsById,
-      periods,
-      targetVersions,
-      targetVersionsById,
-      settings,
-      nowMs,
-      windowCache,
-    });
-    if (info.state === 'QADAA_DONE' || info.state === 'DISABLED') {
-      onOpenCellEditor({ action, logDate: selectedDate });
-      return;
-    }
-    const isClearing = info.state === 'MISSED';
-    if (!isClearing && (wrapUpRemainingOnly || nowRemainingOnly)) {
-      markRecentlyLoggedHold(action.id);
-    }
-    const isDefaultOff = resolveDisabledDaysForDate(
-      action,
-      selectedDate,
-    ).includes(getIsoDayOfWeek(selectedDate));
-    await logCellTap({
-      action,
-      logDate: selectedDate,
-      availability_override: isDefaultOff ? 'ENABLED' : null,
-      status: isClearing ? null : 'MISSED',
-      percent_value: null,
-      clientTargetVersionId: info.targetVersion?.id ?? null,
-    });
-    onActionFeedback(
-      isClearing
-        ? `تم مسح تسجيل ${action.title}`
-        : `تم تسجيل فوات ${action.title}`,
-    );
-  };
-
-  const handleBulkMosque = async (periodId: string) => {
-    const key = `mosque:${periodId}`;
-    if (bulkBusyKey !== null) return;
-    setBulkBusyKey(key);
-    try {
-      const res = await logBulkMosqueDone(periodId, selectedDate);
-      if (res.items.length > 0) {
-        onActionFeedback(
-          `تم تسجيل ${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)} في المسجد`,
-        );
-      }
-    } finally {
-      setBulkBusyKey(null);
-    }
-  };
-
-  const handleBulkPeriod = async (
-    periodId: string,
-    side: Period['side'] = 'TIME_BOUND',
-    includeBoundActions = true,
-  ) => {
-    const key = `period:${periodId}`;
-    if (bulkBusyKey !== null) return;
-    setBulkBusyKey(key);
-    try {
-      const res =
-        side === 'TIME_BOUND'
-          ? await logBulkPeriodDone(periodId, selectedDate, {
-              includeBoundActions,
-              effectiveBoundPeriodByActionId,
-              windowLookup: dayWindowsByPeriodId,
-            })
-          : await logBulkPeriodDone(periodId, selectedDate);
-      if (res.items.length > 0) {
-        onActionFeedback(
-          side === 'TIME_BOUND'
-            ? `تم تسجيل الفترة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`
-            : `تم تسجيل المجموعة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`,
-        );
-      }
-    } finally {
-      setBulkBusyKey(null);
-    }
-  };
-
-  const renderActionRow = (action: Action) => (
+  const renderActionRow = (
+    action: Action,
+    options?: { isFirstInPanel?: boolean },
+  ) => (
     <NowActionRow
       action={action}
       selectedDate={selectedDate}
@@ -358,6 +448,9 @@ export function NowView({
         void handleToggleMissed(act);
       }}
       onOpenCellEditor={onOpenCellEditor}
+      isKeyboardFocused={kbd.focusedActionId === action.id}
+      isTabStop={kbd.focusedActionId === null && Boolean(options?.isFirstInPanel)}
+      onRowFocus={kbd.setFocusedActionId}
     />
   );
 
@@ -510,6 +603,7 @@ export function NowView({
       />
 
       <div
+        ref={nowSurfaceRef}
         className={`now-swipe-surface ${
           nav.swipeFeedback ? `is-swipe-${nav.swipeFeedback.dir}` : ''
         }`}

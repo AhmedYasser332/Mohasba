@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ALL_DAYS_OF_WEEK,
+  DEFAULT_ALARM_MAX_SNOOZES,
   DEFAULT_ALARM_SOUND_ID,
   normalizeAlarmRuleDefaults,
   type AlarmAlertStyle,
@@ -11,6 +12,7 @@ import {
   type AlarmPrayerAnchor,
   type AlarmRule,
   type AlarmSoundId,
+  type AlarmTargetDevices,
   type Period,
 } from '@/domain';
 import {
@@ -25,6 +27,7 @@ import {
   WEEKDAY_CHIPS,
 } from './alarms-ui-constants';
 import { AlarmAnchorFields } from './alarm-anchor-fields';
+import { AlarmDeliveryFields } from './alarm-delivery-fields';
 import { AlarmSoundPicker } from './alarm-sound-picker';
 
 export interface AlarmRuleDialogProps {
@@ -57,6 +60,9 @@ interface AlarmFormState {
   bypass_sleep_quiet: boolean;
   respect_prayer_quiet: boolean;
   respectPrayerQuietTouched: boolean;
+  target_devices: AlarmTargetDevices;
+  max_snoozes: number | null;
+  follow_up_check_min: number | null;
 }
 
 function clampIntFromString(
@@ -94,6 +100,15 @@ function buildInitialState(
       bypass_sleep_quiet: editingRule.bypass_sleep_quiet,
       respect_prayer_quiet: editingRule.respect_prayer_quiet,
       respectPrayerQuietTouched: true,
+      target_devices: editingRule.target_devices ?? 'all',
+      max_snoozes:
+        editingRule.max_snoozes === undefined
+          ? DEFAULT_ALARM_MAX_SNOOZES
+          : editingRule.max_snoozes,
+      follow_up_check_min:
+        editingRule.alert_style === 'alarm'
+          ? (editingRule.follow_up_check_min ?? null)
+          : null,
     };
   }
 
@@ -114,6 +129,9 @@ function buildInitialState(
     bypass_sleep_quiet: false,
     respect_prayer_quiet: false,
     respectPrayerQuietTouched: false,
+    target_devices: 'all',
+    max_snoozes: DEFAULT_ALARM_MAX_SNOOZES,
+    follow_up_check_min: null,
   };
 }
 
@@ -268,6 +286,10 @@ function AlarmRuleDialogForm({
           form.anchor_type === 'period' ? form.only_if_unlogged : false,
         bypass_sleep_quiet: form.bypass_sleep_quiet,
         respect_prayer_quiet: form.respect_prayer_quiet,
+        target_devices: form.target_devices,
+        max_snoozes: form.max_snoozes,
+        follow_up_check_min:
+          form.alert_style === 'alarm' ? form.follow_up_check_min : null,
         sort_order: editingRule?.sort_order ?? 0,
       });
 
@@ -287,6 +309,9 @@ function AlarmRuleDialogForm({
         only_if_unlogged: normalized.only_if_unlogged,
         bypass_sleep_quiet: normalized.bypass_sleep_quiet,
         respect_prayer_quiet: normalized.respect_prayer_quiet,
+        target_devices: normalized.target_devices,
+        max_snoozes: normalized.max_snoozes,
+        follow_up_check_min: normalized.follow_up_check_min,
       };
       if (!editingRule) {
         payload.id = normalized.id;
@@ -413,53 +438,41 @@ function AlarmRuleDialogForm({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[var(--ink-secondary)]">نمط التنبيه</span>
-                <select
-                  value={form.alert_style}
-                  data-testid="alarm-alert-style-select"
-                  className="min-h-[44px] px-3 rounded-[var(--r-control)] border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      alert_style: e.target.value as AlarmAlertStyle,
-                    })
-                  }
-                >
-                  <option value="gentle">تذكير هادئ (~3 ثوانٍ ويقف)</option>
-                  <option value="alarm">منبه مستمر + غفوة (توقفه بنفسك)</option>
-                </select>
-              </label>
-
-              {form.alert_style === 'alarm' && (
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[var(--ink-secondary)]">
-                    مدة الغفوة (1 – 30 دقيقة)
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    value={form.snoozeStr}
-                    data-testid="alarm-snooze-input"
-                    className="min-h-[44px] px-3 rounded-[var(--r-control)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] nums"
-                    dir="ltr"
-                    onChange={(e) =>
-                      setForm({ ...form, snoozeStr: e.target.value })
-                    }
-                    onBlur={() =>
-                      setForm((prev) => ({
-                        ...prev,
-                        snoozeStr: String(
-                          clampIntFromString(prev.snoozeStr, 1, 30, 5),
-                        ),
-                      }))
-                    }
-                  />
-                </label>
-              )}
-            </div>
+            <AlarmDeliveryFields
+              alertStyle={form.alert_style}
+              snoozeStr={form.snoozeStr}
+              targetDevices={form.target_devices}
+              maxSnoozes={form.max_snoozes}
+              followUpCheckMin={form.follow_up_check_min}
+              onAlertStyleChange={(next) =>
+                setForm((prev) => ({
+                  ...prev,
+                  alert_style: next,
+                  follow_up_check_min:
+                    next === 'alarm' ? prev.follow_up_check_min : null,
+                }))
+              }
+              onSnoozeStrChange={(next) =>
+                setForm({ ...form, snoozeStr: next })
+              }
+              onSnoozeBlur={() =>
+                setForm((prev) => ({
+                  ...prev,
+                  snoozeStr: String(
+                    clampIntFromString(prev.snoozeStr, 1, 30, 5),
+                  ),
+                }))
+              }
+              onTargetDevicesChange={(next) =>
+                setForm({ ...form, target_devices: next })
+              }
+              onMaxSnoozesChange={(next) =>
+                setForm({ ...form, max_snoozes: next })
+              }
+              onFollowUpCheckMinChange={(next) =>
+                setForm({ ...form, follow_up_check_min: next })
+              }
+            />
 
             <AlarmSoundPicker
               selectedSoundId={form.sound_id}

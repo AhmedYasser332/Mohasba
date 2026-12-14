@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "alarm-popup",
+  "description": "Strictly isolated capability for the Always-on-Top Mini Alarm Popup window (zero keyring, updater, hide, or set-focus access).",
+  "windows": ["alarm-popup"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "alarm-popup-commands"
+  ]
+}

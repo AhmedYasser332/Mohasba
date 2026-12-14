@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hotkeys-rebind"
+description = "Enables the hotkeys_rebind command without any pre-configured scope."
+commands.allow = ["hotkeys_rebind"]
+
+[[permission]]
+identifier = "deny-hotkeys-rebind"
+description = "Denies the hotkeys_rebind command without any pre-configured scope."
+commands.deny = ["hotkeys_rebind"]

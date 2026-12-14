@@ -4,14 +4,27 @@
  * Google buttons instead of navigating the WebView to a dead relative `/api/auth/google/*` URL.
  */
 
+import type { AuthUser } from '@/domain';
+
 export type NativeOAuthPurpose = 'login' | 'link' | 'reauth';
+
+export interface NativeOAuthResult {
+  ok: boolean;
+  errorMessage?: string;
+  authenticatedUser?: AuthUser;
+  pendingToken?: string;
+  codeVerifier?: string;
+  googleEmail?: string;
+  googleName?: string | null;
+}
 
 export interface NativeOAuthBridge {
   startGoogleOAuth: (params: {
     purpose: NativeOAuthPurpose;
     inviteCode?: string;
     currentPassword?: string;
-  }) => Promise<{ ok: boolean; errorMessage?: string }>;
+  }) => Promise<NativeOAuthResult>;
+  cancelGoogleOAuth?: () => Promise<void>;
 }
 
 let registeredBridge: NativeOAuthBridge | null = null;

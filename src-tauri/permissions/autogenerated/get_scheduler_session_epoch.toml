@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-scheduler-session-epoch"
+description = "Enables the get_scheduler_session_epoch command without any pre-configured scope."
+commands.allow = ["get_scheduler_session_epoch"]
+
+[[permission]]
+identifier = "deny-get-scheduler-session-epoch"
+description = "Denies the get_scheduler_session_epoch command without any pre-configured scope."
+commands.deny = ["get_scheduler_session_epoch"]

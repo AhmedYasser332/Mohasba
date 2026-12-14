@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-alarm-confirm-followup"
+description = "Enables the alarm_confirm_followup command without any pre-configured scope."
+commands.allow = ["alarm_confirm_followup"]
+
+[[permission]]
+identifier = "deny-alarm-confirm-followup"
+description = "Denies the alarm_confirm_followup command without any pre-configured scope."
+commands.deny = ["alarm_confirm_followup"]

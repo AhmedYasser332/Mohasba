@@ -1,6 +1,7 @@
 import {
   addDaysIso,
   makeCellKey,
+  normalizeClientAlarmRuleDefaults,
   normalizeClientAppSettingsDefaults,
   resolveIslamicDate,
   type DailyLog,
@@ -155,7 +156,9 @@ export async function mergeBootstrapIntoIdbOp(
           }),
           snapshotStore.put({
             key: 'alarm_rules',
-            value: Array.isArray(payload.alarm_rules) ? payload.alarm_rules : [],
+            value: Array.isArray(payload.alarm_rules)
+              ? payload.alarm_rules.map((r) => normalizeClientAlarmRuleDefaults(r))
+              : [],
             updated_at: nowIso,
           }),
         ]);

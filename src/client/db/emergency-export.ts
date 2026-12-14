@@ -1,5 +1,6 @@
 import {
   makeCellKey,
+  normalizeClientAlarmRuleDefaults,
   normalizeClientAppSettingsDefaults,
   type Action,
   type AlarmRule,
@@ -68,7 +69,9 @@ export async function exportLocalEmergencyBackupFromIdb(
       const actions = (actionsRec?.value as Action[] | undefined) ?? [];
       const target_versions =
         (targetsRec?.value as TargetVersion[] | undefined) ?? [];
-      const alarm_rules = (alarmRulesRec?.value as AlarmRule[] | undefined) ?? [];
+      const alarm_rules = (
+        (alarmRulesRec?.value as AlarmRule[] | undefined) ?? []
+      ).map((rule) => normalizeClientAlarmRuleDefaults(rule));
 
       const mergedByCell = new Map<string, DailyLog>();
       for (const localLog of logs) {

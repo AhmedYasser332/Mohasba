@@ -711,6 +711,7 @@ export function MohasbaProvider({
       login: authActions.login,
       register: authActions.register,
       completeGoogleSignup: authActions.completeGoogleSignup,
+      finalizeNativeOAuthLogin: authActions.finalizeNativeOAuthLogin,
       resetPasswordWithToken: authActions.resetPasswordWithToken,
       pendingRecoveryCodes,
       dismissPendingRecoveryCodes,

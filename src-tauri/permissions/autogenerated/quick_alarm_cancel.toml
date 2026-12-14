@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-alarm-cancel"
+description = "Enables the quick_alarm_cancel command without any pre-configured scope."
+commands.allow = ["quick_alarm_cancel"]
+
+[[permission]]
+identifier = "deny-quick-alarm-cancel"
+description = "Denies the quick_alarm_cancel command without any pre-configured scope."
+commands.deny = ["quick_alarm_cancel"]

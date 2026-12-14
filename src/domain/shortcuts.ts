@@ -17,6 +17,8 @@ export const SHORTCUT_ACTION_IDS = [
   'toggle_theme',
   'sync_now',
   'toggle_now_mode',
+  'now_bulk_mosque',
+  'now_bulk_period',
   'open_shortcuts_help',
 ] as const;
 
@@ -137,6 +139,22 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     scope: 'now',
     requiresModifier: true,
     defaultBinding: { code: 'KeyF', alt: true },
+  },
+  {
+    id: 'now_bulk_mosque',
+    labelAr: 'تم في المسجد (الفترة الحالية)',
+    descriptionAr: 'يسجّل أعمال المسجد المتبقية في الفترة المفتوحة داخل شاشة «الآن»',
+    scope: 'now',
+    requiresModifier: true,
+    defaultBinding: { code: 'KeyM', alt: true },
+  },
+  {
+    id: 'now_bulk_period',
+    labelAr: 'تم الفترة كلها (الفترة الحالية)',
+    descriptionAr: 'يسجّل جميع الأعمال المتبقية في الفترة المفتوحة داخل شاشة «الآن»',
+    scope: 'now',
+    requiresModifier: true,
+    defaultBinding: { code: 'KeyA', alt: true },
   },
   {
     id: 'open_shortcuts_help',

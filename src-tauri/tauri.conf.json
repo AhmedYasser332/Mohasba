@@ -1,0 +1,78 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Mohasba",
+  "version": "2.3.0",
+  "identifier": "me.medolingo.mohasba.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev:native",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build:native",
+    "frontendDist": "../dist-native"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "جدول المحاسبة",
+        "url": "index.html",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 380,
+        "minHeight": 540,
+        "visible": false,
+        "useHttpsScheme": false
+      },
+      {
+        "label": "alarm-popup",
+        "title": "منبّه المحاسبة",
+        "url": "alarm-popup.html",
+        "width": 420,
+        "height": 340,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false,
+        "useHttpsScheme": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": false,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../public/sounds/natural/": "sounds/natural/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Arabic", "English"],
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/AhmedYasser332/Mohasba/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

@@ -26,6 +26,8 @@ out/
 build/
 dist/
 dist-native/
+src-tauri/target/
+src-tauri/gen/
 coverage/
 *.tsbuildinfo
 next-env.d.ts

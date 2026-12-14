@@ -13,6 +13,7 @@ import {
 import { IconPlus, IconTrash } from '../../icons';
 import {
   ALERT_STYLE_LABELS_AR,
+  TARGET_DEVICES_LABELS_AR,
   formatAnchorSummaryAr,
   formatDaysSummaryAr,
   getAlarmSoundLabelAr,
@@ -134,9 +135,24 @@ export function AlarmRulesCard({
                     </label>
                     <span className="count-chip">
                       {rule.alert_style === 'alarm'
-                        ? `منبه · غفوة ${rule.snooze_min} د`
+                        ? rule.max_snoozes === 0
+                          ? 'منبه · بدون غفوة'
+                          : rule.max_snoozes === null
+                            ? `منبه · غفوة ${rule.snooze_min} د (∞)`
+                            : `منبه · غفوة ${rule.snooze_min} د`
                         : ALERT_STYLE_LABELS_AR.gentle}
                     </span>
+                    {rule.target_devices !== 'all' && (
+                      <span className="count-chip">
+                        {TARGET_DEVICES_LABELS_AR[rule.target_devices]}
+                      </span>
+                    )}
+                    {rule.alert_style === 'alarm' &&
+                      rule.follow_up_check_min !== null && (
+                        <span className="count-chip">
+                          متابعة {rule.follow_up_check_min} د
+                        </span>
+                      )}
                     {rule.bypass_sleep_quiet && (
                       <span className="rate-pill good">يتجاوز النوم</span>
                     )}

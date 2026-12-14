@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-alarm-snooze"
+description = "Enables the alarm_snooze command without any pre-configured scope."
+commands.allow = ["alarm_snooze"]
+
+[[permission]]
+identifier = "deny-alarm-snooze"
+description = "Denies the alarm_snooze command without any pre-configured scope."
+commands.deny = ["alarm_snooze"]

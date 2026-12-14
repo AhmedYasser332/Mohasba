@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hotkeys-get-status"
+description = "Enables the hotkeys_get_status command without any pre-configured scope."
+commands.allow = ["hotkeys_get_status"]
+
+[[permission]]
+identifier = "deny-hotkeys-get-status"
+description = "Denies the hotkeys_get_status command without any pre-configured scope."
+commands.deny = ["hotkeys_get_status"]

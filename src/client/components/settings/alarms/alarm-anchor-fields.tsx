@@ -71,7 +71,7 @@ export function AlarmAnchorFields({
       </div>
 
       {anchorType === 'prayer' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 items-end gap-3">
           <label className="flex flex-col gap-1 text-xs">
             <span className="text-[var(--ink-secondary)]">الصلاة</span>
             <select

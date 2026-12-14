@@ -98,6 +98,24 @@ export function useGlobalShortcuts({
       }
 
       if (
+        effectiveUrlState.view === 'now' &&
+        matchesShortcutEvent(e, effectiveShortcuts.now_bulk_mosque)
+      ) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('mohasba:now-bulk-mosque'));
+        return;
+      }
+
+      if (
+        effectiveUrlState.view === 'now' &&
+        matchesShortcutEvent(e, effectiveShortcuts.now_bulk_period)
+      ) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('mohasba:now-bulk-period'));
+        return;
+      }
+
+      if (
         effectiveUrlState.view === 'week' &&
         matchesShortcutEvent(e, effectiveShortcuts.toggle_one_glance)
       ) {

@@ -1,0 +1,166 @@
+name: Desktop Release (Tauri v2)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-22.04
+    outputs:
+      release_id: ${{ steps.create_release.outputs.release_id }}
+      version: ${{ steps.preflight.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Pre-flight signing & version checks
+        id: preflight
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const conf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const cargoToml = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const changelogTs = fs.readFileSync("src/domain/changelog.ts", "utf8");
+            const cargoMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
+            const appVerMatch = changelogTs.match(/APP_VERSION\s*=\s*["\x27]([^"\x27]+)["\x27]/);
+            const versions = {
+              tauriConf: conf.version,
+              packageJson: pkg.version,
+              cargoToml: cargoMatch ? cargoMatch[1] : null,
+              appVersion: appVerMatch ? appVerMatch[1] : null,
+            };
+            if (new Set(Object.values(versions)).size !== 1 || !conf.version) {
+              console.error("ERROR: Version mismatch across manifests:", JSON.stringify(versions));
+              process.exit(1);
+            }
+            const pubkey = (conf.plugins?.updater?.pubkey || "").trim();
+            if (!pubkey || pubkey.startsWith("REPLACE_WITH_")) {
+              console.error("ERROR: src-tauri/tauri.conf.json plugins.updater.pubkey is empty or placeholder.");
+              process.exit(1);
+            }
+            if (!process.env.TAURI_SIGNING_PRIVATE_KEY || !process.env.TAURI_SIGNING_PRIVATE_KEY.trim()) {
+              console.error("ERROR: TAURI_SIGNING_PRIVATE_KEY secret is missing.");
+              process.exit(1);
+            }
+            const refName = process.env.GITHUB_REF_NAME || "";
+            if (process.env.GITHUB_REF_TYPE === "tag" && refName !== `v${conf.version}`) {
+              console.error(`ERROR: Git tag ${refName} does not match tauri.conf.json version v${conf.version}.`);
+              process.exit(1);
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${conf.version}\n`);
+          '
+
+      - name: Create single draft GitHub Release
+        id: create_release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const version = '${{ steps.preflight.outputs.version }}';
+            const tag = `v${version}`;
+            const { owner, repo } = context.repo;
+            const releases = await github.rest.repos.listReleases({ owner, repo, per_page: 30 });
+            const existing = releases.data.find((r) => r.tag_name === tag);
+            if (existing) {
+              if (!existing.draft) {
+                core.setFailed(`Release ${tag} is already published — bump patch version instead of overwriting a live release.`);
+                return;
+              }
+              core.setOutput('release_id', String(existing.id));
+              return;
+            }
+            const created = await github.rest.repos.createRelease({
+              owner,
+              repo,
+              tag_name: tag,
+              target_commitish: context.sha,
+              name: `Mohasba Desktop v${version}`,
+              body: 'Signed Mohasba Tracker Desktop release (Windows NSIS, Linux AppImage/deb, macOS DMG). See README for SmartScreen/Gatekeeper notes.',
+              draft: true,
+              prerelease: false,
+            });
+            core.setOutput('release_id', String(created.data.id));
+
+  publish-tauri:
+    needs: prepare-release
+    strategy:
+      fail-fast: false
+      # Serialize upload/latest.json merge to prevent concurrent 404/422 overwrites on latest.json
+      max-parallel: 1
+      matrix:
+        include:
+          - platform: windows-latest
+            args: '--bundles nsis'
+            best_effort: false
+          - platform: ubuntu-22.04
+            args: '--bundles appimage,deb'
+            best_effort: false
+          - platform: macos-latest
+            args: '--bundles dmg,app'
+            best_effort: true
+
+    runs-on: ${{ matrix.platform }}
+    continue-on-error: ${{ matrix.best_effort }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install Linux Tauri & Audio system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            libdbus-1-dev \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run unit tests & native bundle typecheck
+        run: |
+          npm run typecheck:native
+          npm run test:unit
+
+      - name: Run Rust tests & clippy
+        working-directory: src-tauri
+        run: |
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Build & publish signed Tauri v2 Desktop artifacts
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          tagName: v${{ needs.prepare-release.outputs.version }}
+          args: '--config src-tauri/tauri.release.conf.json ${{ matrix.args }}'

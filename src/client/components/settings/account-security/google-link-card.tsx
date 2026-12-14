@@ -8,6 +8,10 @@ import {
 } from '../../../runtime/native-oauth-bridge';
 import { isNativeRuntime } from '../../../runtime/platform';
 import { useMohasba } from '../../../store/mohasba-provider';
+import {
+  NativeOAuthWaitingBar,
+  useNativeOAuthFlow,
+} from '../../auth/use-native-oauth-flow';
 import { GoogleGlyph, type FeedbackMessage } from './google-shared';
 
 interface GoogleLinkCardProps {
@@ -27,11 +31,18 @@ export function GoogleLinkCard({
   setGoogleFeedback,
   onStatusMessage,
 }: GoogleLinkCardProps) {
-  const { currentUser, isOnline, startGoogleLink, unlinkGoogle } = useMohasba();
+  const {
+    currentUser,
+    isOnline,
+    startGoogleLink,
+    unlinkGoogle,
+    refreshBootstrap,
+  } = useMohasba();
 
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [googleConfigLoaded, setGoogleConfigLoaded] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
+  const nativeOAuth = useNativeOAuthFlow();
   const [confirmUnlinkGoogle, setConfirmUnlinkGoogle] = useState(false);
   const [unlinkPassword, setUnlinkPassword] = useState('');
   const [confirmLinkGoogle, setConfirmLinkGoogle] = useState(false);
@@ -86,18 +97,25 @@ export function GoogleLinkCard({
           setGoogleBusy(false);
           return;
         }
-        const nativeRes = await bridge.startGoogleOAuth({
+        const nativeRes = await nativeOAuth.run({
           purpose: 'link',
           currentPassword: linkPassword,
         });
-        if (!nativeRes.ok) {
+        if (!nativeRes || !nativeRes.ok) {
           setGoogleFeedback({
-            text: nativeRes.errorMessage ?? 'تعذر ربط حساب Google.',
+            text: nativeRes?.errorMessage ?? 'تعذر ربط حساب Google.',
             isError: true,
           });
         } else {
           setLinkPassword('');
           setConfirmLinkGoogle(false);
+          setGoogleFeedback({
+            text: nativeRes.googleEmail
+              ? `تم ربط حساب Google (${nativeRes.googleEmail}) بنجاح.`
+              : 'تم ربط حساب Google بنجاح.',
+            isError: false,
+          });
+          await refreshBootstrap({ full: false });
         }
         setGoogleBusy(false);
         return;
@@ -201,6 +219,10 @@ export function GoogleLinkCard({
       </div>
 
       <div className="settings-group-body">
+        <NativeOAuthWaitingBar
+          waiting={nativeOAuth.oauthWaiting}
+          onCancel={nativeOAuth.cancel}
+        />
         {googleFeedback && (
           <div className="settings-row is-vertical">
             <div

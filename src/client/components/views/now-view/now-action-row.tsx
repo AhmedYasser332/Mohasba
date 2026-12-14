@@ -58,6 +58,9 @@ export interface NowActionRowProps {
   onToggleDone: (action: Action) => void;
   onToggleMissed: (action: Action) => void;
   onOpenCellEditor: (target: CellEditorTarget) => void;
+  isKeyboardFocused?: boolean;
+  isTabStop?: boolean;
+  onRowFocus?: (actionId: string) => void;
 }
 
 export function NowActionRow({
@@ -87,6 +90,9 @@ export function NowActionRow({
   onToggleDone,
   onToggleMissed,
   onOpenCellEditor,
+  isKeyboardFocused = false,
+  isTabStop = false,
+  onRowFocus,
 }: NowActionRowProps) {
   const info = resolveCellDisplay({
     action,
@@ -103,6 +109,8 @@ export function NowActionRow({
   const isDisabled = info.state === 'DISABLED';
   const isExpired = info.state === 'UNLOGGED_EXPIRED';
   const isDoneRow = info.state === 'DONE' || info.state === 'QADAA_DONE';
+  const isUnlogged =
+    info.state === 'PENDING' || info.state === 'UNLOGGED_EXPIRED';
   const showGrace = adaptingActionIds.has(action.id);
   const isRenamingAction =
     renamingTarget?.kind === 'action' && renamingTarget.id === action.id;
@@ -171,7 +179,12 @@ export function NowActionRow({
   return (
     <div
       data-testid={`now-action-${action.id}`}
-      className={`action-row ${isDisabled ? 'is-disabled' : ''} ${isExpired ? 'is-expired' : ''} ${isDoneRow ? 'is-done-row' : ''} ${isRecentlyHeld ? 'is-recent-hold' : ''}`}
+      data-action-id={action.id}
+      data-unlogged={isUnlogged ? 'true' : undefined}
+      tabIndex={isKeyboardFocused || isTabStop ? 0 : -1}
+      onFocus={() => onRowFocus?.(action.id)}
+      onClick={() => onRowFocus?.(action.id)}
+      className={`action-row ${isDisabled ? 'is-disabled' : ''} ${isExpired ? 'is-expired' : ''} ${isDoneRow ? 'is-done-row' : ''} ${isRecentlyHeld ? 'is-recent-hold' : ''} ${isKeyboardFocused ? 'is-kbd-focused' : ''}`}
     >
       <div className="action-row-main">
         <div className="action-info">

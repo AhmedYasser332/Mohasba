@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-alarm-trigger"
+description = "Enables the test_alarm_trigger command without any pre-configured scope."
+commands.allow = ["test_alarm_trigger"]
+
+[[permission]]
+identifier = "deny-test-alarm-trigger"
+description = "Denies the test_alarm_trigger command without any pre-configured scope."
+commands.deny = ["test_alarm_trigger"]

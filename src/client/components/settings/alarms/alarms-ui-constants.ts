@@ -7,6 +7,7 @@ import {
   type AlarmPrayerAnchor,
   type AlarmRule,
   type AlarmSoundId,
+  type AlarmTargetDevices,
   type NaturalSoundCategory,
   type Period,
   type QuietBehavior,
@@ -66,6 +67,12 @@ export const QUIET_BEHAVIOR_SHORT_AR: Record<QuietBehavior, string> = {
 export const ALERT_STYLE_LABELS_AR: Record<AlarmAlertStyle, string> = {
   gentle: 'تذكير هادئ (~3 ثوانٍ)',
   alarm: 'منبه مستمر + غفوة',
+};
+
+export const TARGET_DEVICES_LABELS_AR: Record<AlarmTargetDevices, string> = {
+  all: 'كل الأجهزة',
+  desktop: 'سطح المكتب فقط',
+  mobile: 'الموبايل فقط',
 };
 
 export const SOUND_CATEGORY_ORDER: readonly NaturalSoundCategory[] = [

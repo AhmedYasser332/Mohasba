@@ -1,4 +1,5 @@
 import {
+  normalizeClientAlarmRuleDefaults,
   normalizeClientAppSettingsDefaults,
   type Action,
   type AlarmRule,
@@ -328,7 +329,9 @@ export async function readHydrationStateOp(dbName: string): Promise<{
         actions: (actionsRec?.value as Action[] | undefined) ?? [],
         targetVersions:
           (targetsRec?.value as TargetVersion[] | undefined) ?? [],
-        alarmRules: (alarmRulesRec?.value as AlarmRule[] | undefined) ?? [],
+        alarmRules: (
+          (alarmRulesRec?.value as AlarmRule[] | undefined) ?? []
+        ).map((rule) => normalizeClientAlarmRuleDefaults(rule)),
         logs,
         outbox,
         lastSyncedAt:

@@ -287,6 +287,32 @@ export function normalizeAlarmRuleRow(row: Record<string, unknown>): AlarmRule {
       : [0, 1, 2, 3, 4, 5, 6];
 
   const soundRaw = String(row.sound_id ?? 'water_drop');
+  const alertStyle: AlarmRule['alert_style'] =
+    row.alert_style === 'alarm' ? 'alarm' : 'gentle';
+  const rawTargetDevices = String(row.target_devices ?? 'all');
+  const targetDevices: AlarmRule['target_devices'] =
+    rawTargetDevices === 'desktop' || rawTargetDevices === 'mobile'
+      ? rawTargetDevices
+      : 'all';
+  const rawMaxSnoozes = row.max_snoozes;
+  const maxSnoozes: number | null =
+    rawMaxSnoozes === null
+      ? null
+      : rawMaxSnoozes === undefined
+        ? 3
+        : Number.isInteger(Number(rawMaxSnoozes))
+          ? Math.min(10, Math.max(0, Number(rawMaxSnoozes)))
+          : 3;
+  const rawFollowUp = row.follow_up_check_min;
+  const followUpCheckMin: number | null =
+    alertStyle !== 'alarm' || rawFollowUp === null || rawFollowUp === undefined
+      ? null
+      : Number.isInteger(Number(rawFollowUp)) &&
+          Number(rawFollowUp) >= 3 &&
+          Number(rawFollowUp) <= 30
+        ? Number(rawFollowUp)
+        : null;
+
   const candidate = {
     id: String(row.id),
     title: String(row.title ?? '').trim() || 'منبه',
@@ -310,7 +336,7 @@ export function normalizeAlarmRuleRow(row: Record<string, unknown>): AlarmRule {
         ? null
         : String(row.fixed_hhmm),
     days_of_week: uniqueDays,
-    alert_style: (row.alert_style === 'alarm' ? 'alarm' : 'gentle') as AlarmRule['alert_style'],
+    alert_style: alertStyle,
     snooze_min: Number.isInteger(Number(row.snooze_min))
       ? Math.min(30, Math.max(1, Number(row.snooze_min)))
       : 5,
@@ -321,6 +347,9 @@ export function normalizeAlarmRuleRow(row: Record<string, unknown>): AlarmRule {
       typeof row.respect_prayer_quiet === 'boolean'
         ? row.respect_prayer_quiet
         : undefined,
+    target_devices: targetDevices,
+    max_snoozes: maxSnoozes,
+    follow_up_check_min: followUpCheckMin,
     sort_order: Number(row.sort_order ?? 0),
     created_at:
       row.created_at === undefined ? undefined : String(row.created_at),

@@ -7,6 +7,10 @@ import {
   hasNativeOAuthBridge,
 } from '../../runtime/native-oauth-bridge';
 import { isNativeRuntime } from '../../runtime/platform';
+import {
+  NativeOAuthWaitingBar,
+  useNativeOAuthFlow,
+} from '../auth/use-native-oauth-flow';
 import { useMohasba } from '../../store/mohasba-provider';
 import { downloadJsonBlob } from '../../utils/download';
 import { DeleteAccountCard } from './account-security/delete-account-card';
@@ -41,6 +45,11 @@ export function AccountSecuritySection({
   >(null);
   const [googleReauthActive, setGoogleReauthActive] = useState(false);
   const [reauthBusy, setReauthBusy] = useState(false);
+  const {
+    oauthWaiting: nativeReauthWaiting,
+    run: runNativeOAuth,
+    cancel: cancelNativeOAuth,
+  } = useNativeOAuthFlow();
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -113,11 +122,17 @@ export function AccountSecuritySection({
           setReauthBusy(false);
           return;
         }
-        const nativeRes = await bridge.startGoogleOAuth({ purpose: 'reauth' });
-        if (!nativeRes.ok) {
+        const nativeRes = await runNativeOAuth({ purpose: 'reauth' });
+        if (!nativeRes || !nativeRes.ok) {
           setGoogleFeedback({
-            text: nativeRes.errorMessage ?? 'تعذر تأكيد الهوية عبر Google.',
+            text: nativeRes?.errorMessage ?? 'تعذر تأكيد الهوية عبر Google.',
             isError: true,
+          });
+        } else {
+          setGoogleReauthActive(true);
+          setGoogleFeedback({
+            text: 'تم تأكيد هويتك عبر Google بنجاح — يمكنك الآن إكمال الإجراء.',
+            isError: false,
           });
         }
         setReauthBusy(false);
@@ -145,7 +160,7 @@ export function AccountSecuritySection({
       });
       setReauthBusy(false);
     }
-  }, [isOnline, reauthBusy]);
+  }, [isOnline, reauthBusy, runNativeOAuth]);
 
   const handleGoogleReauthConsumed = useCallback(() => {
     setGoogleReauthActive(false);
@@ -165,6 +180,10 @@ export function AccountSecuritySection({
 
   return (
     <div className="settings-sections-stack">
+      <NativeOAuthWaitingBar
+        waiting={nativeReauthWaiting}
+        onCancel={cancelNativeOAuth}
+      />
       <ProfileIdentityCard onStatusMessage={onStatusMessage} />
 
       <GoogleLinkCard

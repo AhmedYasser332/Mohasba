@@ -13,6 +13,7 @@ import {
   clearStoredDeviceToken,
   setStoredDeviceToken,
 } from '../runtime/token-storage';
+import { clearDesktopSchedulerState } from '../runtime/tauri/tauri-scheduler-bridge';
 import type { FlushResult, OutboxEngine } from '../sync/outbox-engine';
 import { detectFriendlyDeviceLabel } from '../utils/device-label';
 import {
@@ -147,6 +148,9 @@ export function useAuthActions({
             existingState.outbox.length > 0);
 
         if (switchingAccount || hasStaleUnattributed) {
+          if (isNativeRuntime()) {
+            await clearDesktopSchedulerState().catch(() => {});
+          }
           clearDebugEvents();
           clearUiLocalStorageKeys();
           resetClientSessionState();
@@ -244,6 +248,9 @@ export function useAuthActions({
           await setStoredDeviceToken(data.device_token, data.device_id ?? null);
         }
         await abortInFlightSessionWork();
+        if (native) {
+          await clearDesktopSchedulerState().catch(() => {});
+        }
         clearDebugEvents();
         clearUiLocalStorageKeys();
         resetClientSessionState();
@@ -286,62 +293,29 @@ export function useAuthActions({
     ],
   );
 
-  const completeGoogleSignup = useCallback(
-    async (payload: {
-      username: string;
-      display_name?: string | null;
-      invite_code?: string;
-    }): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
-      try {
-        const trimmedDisplay =
-          typeof payload.display_name === 'string' &&
-          payload.display_name.trim().length > 0
-            ? payload.display_name.trim()
-            : null;
-        const res = await apiFetch('/api/auth/google/complete', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            username: payload.username,
-            display_name: trimmedDisplay,
-            invite_code: payload.invite_code ?? '',
-          }),
-        });
-        if (!res.ok) {
-          const err = await parseApiError(res);
-          return {
-            ok: false,
-            errorCode: err.code,
-            errorMessage: err.message,
-            retryAfterSec: parseRetryAfterHeader(res),
-          };
-        }
-        const data = (await res.json()) as { ok: true; user: AuthUser };
-        await abortInFlightSessionWork();
-        clearDebugEvents();
-        clearUiLocalStorageKeys();
-        resetClientSessionState();
-        await engine.wipeForAccountSwitch({
-          nextUser: data.user,
-          reason: 'login',
-        });
-
-        if (mountedRef.current) {
-          setCurrentUser(data.user);
-          setEpochMismatch(null);
-          setAuthStatus('unlocked');
-        }
-        await refreshBootstrap({ full: true });
-        return { ok: true, data };
-      } catch {
-        return {
-          ok: false,
-          errorCode: 'NETWORK_ERROR',
-          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
-        };
+  const finalizeNativeOAuthLogin = useCallback(
+    async (
+      user: AuthUser,
+    ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+      await abortInFlightSessionWork();
+      if (isNativeRuntime()) {
+        await clearDesktopSchedulerState().catch(() => {});
       }
+      clearDebugEvents();
+      clearUiLocalStorageKeys();
+      resetClientSessionState();
+      await engine.wipeForAccountSwitch({
+        nextUser: user,
+        reason: 'login',
+      });
+
+      if (mountedRef.current) {
+        setCurrentUser(user);
+        setEpochMismatch(null);
+        setAuthStatus('unlocked');
+      }
+      await refreshBootstrap({ full: true });
+      return { ok: true, data: { ok: true, user } };
     },
     [
       abortInFlightSessionWork,
@@ -353,6 +327,81 @@ export function useAuthActions({
       setCurrentUser,
       setEpochMismatch,
     ],
+  );
+
+  const completeGoogleSignup = useCallback(
+    async (payload: {
+      username: string;
+      display_name?: string | null;
+      invite_code?: string;
+      pending_token?: string;
+      code_verifier?: string;
+    }): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
+      try {
+        const trimmedDisplay =
+          typeof payload.display_name === 'string' &&
+          payload.display_name.trim().length > 0
+            ? payload.display_name.trim()
+            : null;
+        const isNativeComplete =
+          isNativeRuntime() &&
+          Boolean(payload.pending_token) &&
+          Boolean(payload.code_verifier);
+        const res = await apiFetch(
+          isNativeComplete
+            ? '/api/auth/native/google/complete'
+            : '/api/auth/google/complete',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(
+              isNativeComplete
+                ? {
+                    pending_token: payload.pending_token,
+                    code_verifier: payload.code_verifier,
+                    username: payload.username,
+                    display_name: trimmedDisplay,
+                    invite_code: payload.invite_code ?? '',
+                    client_version: getAppClientVersion(),
+                  }
+                : {
+                    username: payload.username,
+                    display_name: trimmedDisplay,
+                    invite_code: payload.invite_code ?? '',
+                  },
+            ),
+          },
+        );
+        if (!res.ok) {
+          const err = await parseApiError(res);
+          return {
+            ok: false,
+            errorCode: err.code,
+            errorMessage: err.message,
+            retryAfterSec: parseRetryAfterHeader(res),
+          };
+        }
+        const data = (await res.json()) as {
+          ok: true;
+          user: AuthUser;
+          device_token?: string;
+          device_id?: string;
+        };
+        if (isNativeComplete && data.device_token) {
+          await setStoredDeviceToken(data.device_token, data.device_id ?? null);
+        }
+        return finalizeNativeOAuthLogin(data.user);
+      } catch {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          errorMessage: 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.',
+        };
+      }
+    },
+    [finalizeNativeOAuthLogin],
   );
 
   const resetPasswordWithToken = useCallback(
@@ -417,6 +466,9 @@ export function useAuthActions({
             existingState.outbox.length > 0);
 
         if (switchingAccount || hasStaleUnattributed) {
+          if (isNativeRuntime()) {
+            await clearDesktopSchedulerState().catch(() => {});
+          }
           clearDebugEvents();
           clearUiLocalStorageKeys();
           resetClientSessionState();
@@ -459,6 +511,7 @@ export function useAuthActions({
 
   const clearLocalOfflineData = useCallback(async (): Promise<void> => {
     if (isNativeRuntime()) {
+      await clearDesktopSchedulerState().catch(() => {});
       await clearStoredDeviceToken().catch(() => {});
     }
     clearBrowserAppBadge();
@@ -512,6 +565,9 @@ export function useAuthActions({
     } catch {
       logoutSucceeded = false;
     } finally {
+      if (native) {
+        await clearDesktopSchedulerState().catch(() => {});
+      }
       if (native && logoutSucceeded) {
         await clearStoredDeviceToken().catch(() => {});
       }
@@ -551,6 +607,7 @@ export function useAuthActions({
       login,
       register,
       completeGoogleSignup,
+      finalizeNativeOAuthLogin,
       resetPasswordWithToken,
       clearLocalOfflineData,
       signOut,
@@ -558,6 +615,7 @@ export function useAuthActions({
     [
       clearLocalOfflineData,
       completeGoogleSignup,
+      finalizeNativeOAuthLogin,
       login,
       register,
       resetPasswordWithToken,

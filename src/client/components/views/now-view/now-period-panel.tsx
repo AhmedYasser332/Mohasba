@@ -118,7 +118,7 @@ interface NowPeriodPanelProps {
     side?: Period['side'],
     includeBoundActions?: boolean,
   ) => void;
-  renderActionRow: (action: Action) => React.ReactNode;
+  renderActionRow: (action: Action, options?: { isFirstInPanel?: boolean }) => React.ReactNode;
 }
 
 export function NowPeriodPanel({
@@ -308,6 +308,7 @@ export function NowPeriodPanel({
           : ''
       }`}
       data-testid={`now-period-panel-${period.id}`}
+      data-panel-period-id={period.id}
       data-live-period={isLivePeriod ? 'true' : undefined}
       data-expired-count={
         expiredUnloggedCount > 0 ? expiredUnloggedCount : undefined
@@ -535,8 +536,10 @@ export function NowPeriodPanel({
         </div>
       ) : (
         <div className="action-list">
-          {visiblePeriodActions.map((act) => (
-            <React.Fragment key={act.id}>{renderActionRow(act)}</React.Fragment>
+          {visiblePeriodActions.map((act, idx) => (
+            <React.Fragment key={act.id}>
+              {renderActionRow(act, { isFirstInPanel: idx === 0 })}
+            </React.Fragment>
           ))}
         </div>
       )}
@@ -548,9 +551,12 @@ export function NowPeriodPanel({
             <span>خارج زر المسجد وإحصاء الفترة</span>
           </div>
           <div className="action-list">
-            {visibleBoundLeftActions.map((act) => (
+            {visibleBoundLeftActions.map((act, idx) => (
               <React.Fragment key={act.id}>
-                {renderActionRow(act)}
+                {renderActionRow(act, {
+                  isFirstInPanel:
+                    visiblePeriodActions.length === 0 && idx === 0,
+                })}
               </React.Fragment>
             ))}
           </div>

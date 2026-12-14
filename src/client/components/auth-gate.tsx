@@ -30,7 +30,12 @@ import {
 import { AuthGoogleSignupView } from './auth/auth-google-signup-view';
 import { AuthResetPasswordView } from './auth/auth-reset-password-view';
 import { AuthStandardView } from './auth/auth-standard-view';
+import { KeyringFallbackNotice } from './auth/keyring-fallback-notice';
 import { ServerSelectorCard } from './auth/server-selector-card';
+import {
+  NativeOAuthWaitingBar,
+  useNativeOAuthFlow,
+} from './auth/use-native-oauth-flow';
 
 export type { AuthGateProps } from './auth/auth-gate-helpers';
 
@@ -74,6 +79,10 @@ export function AuthGate({
   const [googlePending, setGooglePending] = useState<GooglePendingInfo | null>(
     null,
   );
+  const [nativeGooglePending, setNativeGooglePending] = useState<{
+    pendingToken: string;
+    codeVerifier: string;
+  } | null>(null);
   const [googleUsername, setGoogleUsername] = useState('');
   const [googleDisplayName, setGoogleDisplayName] = useState('');
   const [googleInviteCode, setGoogleInviteCode] = useState(
@@ -89,6 +98,7 @@ export function AuthGate({
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
 
   const [busy, setBusy] = useState(false);
+  const nativeOAuth = useNativeOAuthFlow();
   const [errorText, setErrorText] = useState<string | null>(
     initialUrlState.errorText,
   );
@@ -225,19 +235,51 @@ export function AuthGate({
       }
       setBusy(true);
       setErrorText(null);
-      void bridge
-        .startGoogleOAuth({
+      void nativeOAuth
+        .run({
           purpose: 'login',
           inviteCode: trimmedInvite || undefined,
         })
-        .then((res) => {
+        .then(async (res) => {
+          if (!res) return;
           if (!res.ok) {
             setErrorText(
               res.errorMessage ?? 'تعذر إتمام تسجيل الدخول عبر Google.',
             );
+            return;
+          }
+          if (res.pendingToken && res.codeVerifier) {
+            const email = res.googleEmail ?? '';
+            const suggestedUser = email
+              .split('@')[0]
+              ?.toLowerCase()
+              .replace(/[^a-z0-9_-]/g, '')
+              .slice(0, 24) ?? '';
+            setNativeGooglePending({
+              pendingToken: res.pendingToken,
+              codeVerifier: res.codeVerifier,
+            });
+            setGooglePending({
+              email,
+              suggested_username: suggestedUser,
+              suggested_display_name: res.googleName ?? null,
+              invite_code: trimmedInvite || null,
+            });
+            setGoogleUsername(suggestedUser);
+            setGoogleDisplayName(res.googleName ?? '');
+            setGoogleInviteCode(trimmedInvite);
+            setGooglePendingLoading(false);
+            setMode('google_signup');
+            return;
+          }
+          if (res.authenticatedUser && mohasbaCtx?.finalizeNativeOAuthLogin) {
+            await mohasbaCtx.finalizeNativeOAuthLogin(res.authenticatedUser);
+            onSuccess?.();
           }
         })
-        .finally(() => setBusy(false));
+        .finally(() => {
+          setBusy(false);
+        });
       return;
     }
     const target = trimmedInvite
@@ -250,6 +292,7 @@ export function AuthGate({
     if (busy) return;
     scrubSearchParams(['google_signup']);
     setGooglePending(null);
+    setNativeGooglePending(null);
     setResetToken('');
     setResetPassword('');
     setResetConfirmPassword('');
@@ -419,10 +462,17 @@ export function AuthGate({
         username: parsedUser.data,
         display_name: trimmedDisplay.length > 0 ? trimmedDisplay : null,
         invite_code: effectiveInvite,
+        ...(nativeGooglePending
+          ? {
+              pending_token: nativeGooglePending.pendingToken,
+              code_verifier: nativeGooglePending.codeVerifier,
+            }
+          : {}),
       });
       if (res.ok) {
         scrubSearchParams(['google_signup']);
         setGooglePending(null);
+        setNativeGooglePending(null);
         setMode('standard');
         onSuccess?.();
       } else {
@@ -431,10 +481,13 @@ export function AuthGate({
         }
         if (
           res.errorCode === 'GOOGLE_PENDING_EXPIRED' ||
-          res.errorCode === 'GOOGLE_PENDING_NOT_FOUND'
+          res.errorCode === 'GOOGLE_PENDING_NOT_FOUND' ||
+          res.errorCode === 'INVALID_OR_EXPIRED_PENDING' ||
+          res.errorCode === 'ATTEMPTS_EXCEEDED'
         ) {
           scrubSearchParams(['google_signup']);
           setGooglePending(null);
+          setNativeGooglePending(null);
           setMode('standard');
         }
         setErrorText(
@@ -588,9 +641,18 @@ export function AuthGate({
 
   return (
     <>
+      <KeyringFallbackNotice />
+      <NativeOAuthWaitingBar
+        waiting={nativeOAuth.oauthWaiting}
+        onCancel={nativeOAuth.cancel}
+      />
       <ServerSelectorCard
         onBeforeServerSwitch={onClearLocalOfflineData}
-        onServerOriginChanged={() => setServerConfigNonce((n) => n + 1)}
+        onServerOriginChanged={() => {
+          nativeOAuth.cancel();
+          setNativeGooglePending(null);
+          setServerConfigNonce((n) => n + 1);
+        }}
       />
       <AuthStandardView
       tab={tab}

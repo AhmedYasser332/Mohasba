@@ -2,7 +2,12 @@ import { APP_VERSION, isClientVersionSupported } from '@/domain/changelog';
 import { fetchWithTimeout } from '../utils/fetch-with-timeout';
 import { getMetaValue, setMetaValue } from '../db/idb';
 import { isNativeRuntime } from './platform';
-import { clearStoredDeviceToken } from './token-storage';
+import {
+  clearStoredDeviceToken,
+  invalidateStoredTokenCache,
+  isTokenStorageScopedPerOrigin,
+  registerTokenOriginResolver,
+} from './token-storage';
 
 const SERVER_ORIGIN_STORAGE_KEY = 'mohasba.native.server_origin';
 
@@ -100,6 +105,16 @@ export function getConfiguredServerOrigin(): string {
   return getDefaultNativeServerOrigin();
 }
 
+registerTokenOriginResolver(() => getConfiguredServerOrigin());
+
+let originSwitchCleanup: (() => Promise<void>) | null = null;
+
+export function registerOriginSwitchCleanup(
+  cleanup: () => Promise<void>,
+): void {
+  originSwitchCleanup = cleanup;
+}
+
 export async function setConfiguredServerOrigin(
   rawOrigin: string,
   dbName?: string,
@@ -110,7 +125,15 @@ export async function setConfiguredServerOrigin(
   }
   const previousOrigin = getConfiguredServerOrigin();
   if (previousOrigin && previousOrigin !== normalized.origin) {
-    await clearStoredDeviceToken().catch(() => {});
+    if (originSwitchCleanup) {
+      await originSwitchCleanup().catch(() => {});
+    }
+    if (isTokenStorageScopedPerOrigin()) {
+      // Preserve previous server's isolated OS Keyring drawer; only flush in-memory cache
+      invalidateStoredTokenCache();
+    } else {
+      await clearStoredDeviceToken().catch(() => {});
+    }
   }
   if (typeof window !== 'undefined') {
     try {
@@ -119,6 +142,7 @@ export async function setConfiguredServerOrigin(
       // ignore storage errors
     }
   }
+  invalidateStoredTokenCache();
   try {
     await setMetaValue('server_origin', normalized.origin, dbName);
   } catch {
