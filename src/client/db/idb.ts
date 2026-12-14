@@ -361,3 +361,15 @@ export async function getAllOutboxItems(
 ): Promise<OutboxItem[]> {
   return withIdbRetry(dbName, (db) => db.getAllFromIndex('outbox', 'by_created_at'));
 }
+
+/**
+ * IndexedDB spec-guaranteed write barrier across all 4 stores:
+ * awaiting `tx.done` on a readwrite transaction covering all stores guarantees every
+ * previously initiated local write has committed durably to disk before an in-app
+ * desktop update restarts the process (while preserving durable paused 426 outbox rows).
+ */
+export async function flushPendingIdbTransactions(
+  dbName: string = DEFAULT_DB_NAME,
+): Promise<void> {
+  await runReadWriteTx(['snapshot', 'logs', 'outbox', 'meta'], async () => {}, dbName);
+}

@@ -105,6 +105,20 @@ export function ShortcutsHelpDialog({
             </span>
           </div>
           <div className="shortcut-help-row">
+            <div className="flex flex-col gap-0.5">
+              <span>التنقل والتسجيل السريع لأعمال «الآن»</span>
+              <span className="panel-meta">
+                ↑ / ↓ للتنقل بين الأعمال · 1 / Space: تم · 2: فات · 3: قضاء · 4: نسبة · X: تعطيل · Enter: المحرر
+              </span>
+            </div>
+            <span className="kbd-group" dir="ltr">
+              <kbd className="kbd-cap nums">↑</kbd>
+              <kbd className="kbd-cap nums">↓</kbd>
+              <kbd className="kbd-cap nums">1–4</kbd>
+              <kbd className="kbd-cap nums">Space</kbd>
+            </span>
+          </div>
+          <div className="shortcut-help-row">
             <span>الانتقال بين أيام الأسبوع (شاشة «الآن»)</span>
             <span className="kbd-group" dir="ltr">
               <kbd className="kbd-cap nums">Ctrl</kbd>

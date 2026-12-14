@@ -25,7 +25,7 @@ interface NowDailyWrapUpPanelProps {
     side?: Period['side'],
     includeBoundActions?: boolean,
   ) => void;
-  renderActionRow: (action: Action) => React.ReactNode;
+  renderActionRow: (action: Action, options?: { isFirstInPanel?: boolean }) => React.ReactNode;
 }
 
 export function NowDailyWrapUpPanel({
@@ -154,9 +154,11 @@ export function NowDailyWrapUpPanel({
                   </div>
                 </div>
                 <div className="action-list">
-                  {visibleItems.map((item) => (
+                  {visibleItems.map((item, idx) => (
                     <React.Fragment key={item.action.id}>
-                      {renderActionRow(item.action)}
+                      {renderActionRow(item.action, {
+                        isFirstInPanel: idx === 0,
+                      })}
                     </React.Fragment>
                   ))}
                 </div>

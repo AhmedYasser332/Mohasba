@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tray-update-summary"
+description = "Enables the tray_update_summary command without any pre-configured scope."
+commands.allow = ["tray_update_summary"]
+
+[[permission]]
+identifier = "deny-tray-update-summary"
+description = "Denies the tray_update_summary command without any pre-configured scope."
+commands.deny = ["tray_update_summary"]

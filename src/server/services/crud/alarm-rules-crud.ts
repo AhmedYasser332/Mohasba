@@ -6,6 +6,8 @@ import {
   AlarmAnchorTypeSchema,
   AlarmPeriodEdgeSchema,
   AlarmPrayerAnchorSchema,
+  AlarmTargetDevicesSchema,
+  DEFAULT_ALARM_MAX_SNOOZES,
   normalizeAlarmRuleDefaults,
   type AlarmRule,
 } from '@/domain/scheduler';
@@ -38,6 +40,9 @@ export const CreateAlarmRuleInputSchema = z.object({
   only_if_unlogged: z.boolean().optional(),
   bypass_sleep_quiet: z.boolean().default(false),
   respect_prayer_quiet: z.boolean().optional(),
+  target_devices: AlarmTargetDevicesSchema.default('all'),
+  max_snoozes: z.number().int().min(0).max(10).nullable().default(DEFAULT_ALARM_MAX_SNOOZES),
+  follow_up_check_min: z.number().int().min(3).max(30).nullable().default(null),
   sort_order: z.number().int().min(0).max(10_000).default(0),
 });
 
@@ -58,6 +63,9 @@ export const UpdateAlarmRuleInputSchema = z
     only_if_unlogged: z.boolean().optional(),
     bypass_sleep_quiet: z.boolean().optional(),
     respect_prayer_quiet: z.boolean().optional(),
+    target_devices: AlarmTargetDevicesSchema.optional(),
+    max_snoozes: z.number().int().min(0).max(10).nullable().optional(),
+    follow_up_check_min: z.number().int().min(3).max(30).nullable().optional(),
     sort_order: z.number().int().min(0).max(10_000).optional(),
   })
   .refine((obj) => Object.keys(obj).length > 0, {
@@ -115,6 +123,9 @@ export async function createAlarmRule(params: {
       only_if_unlogged: input.only_if_unlogged,
       bypass_sleep_quiet: input.bypass_sleep_quiet,
       respect_prayer_quiet: input.respect_prayer_quiet,
+      target_devices: input.target_devices,
+      max_snoozes: input.max_snoozes,
+      follow_up_check_min: input.follow_up_check_min,
       sort_order: input.sort_order,
     });
   } catch (err) {
@@ -145,6 +156,9 @@ export async function createAlarmRule(params: {
     only_if_unlogged: validated.only_if_unlogged,
     bypass_sleep_quiet: validated.bypass_sleep_quiet,
     respect_prayer_quiet: validated.respect_prayer_quiet,
+    target_devices: validated.target_devices,
+    max_snoozes: validated.max_snoozes,
+    follow_up_check_min: validated.follow_up_check_min,
     sort_order: validated.sort_order,
   };
 
@@ -245,6 +259,8 @@ export async function updateAlarmRule(params: {
     ? Array.from(new Set(patch.days_of_week)).sort((a, b) => a - b)
     : existing.days_of_week;
 
+  const effectiveAlertStyle = patch.alert_style ?? existing.alert_style;
+
   let merged: AlarmRule;
   try {
     merged = normalizeAlarmRuleDefaults({
@@ -265,7 +281,7 @@ export async function updateAlarmRule(params: {
       fixed_hhmm:
         patch.fixed_hhmm !== undefined ? patch.fixed_hhmm : existing.fixed_hhmm,
       days_of_week: nextDays,
-      alert_style: patch.alert_style ?? existing.alert_style,
+      alert_style: effectiveAlertStyle,
       snooze_min: patch.snooze_min ?? existing.snooze_min,
       sound_id: patch.sound_id ?? existing.sound_id,
       only_if_unlogged:
@@ -284,6 +300,20 @@ export async function updateAlarmRule(params: {
           : anchorChanged
             ? undefined
             : existing.respect_prayer_quiet,
+      target_devices:
+        patch.target_devices !== undefined
+          ? patch.target_devices
+          : existing.target_devices,
+      max_snoozes:
+        patch.max_snoozes !== undefined
+          ? patch.max_snoozes
+          : existing.max_snoozes,
+      follow_up_check_min:
+        effectiveAlertStyle === 'alarm'
+          ? patch.follow_up_check_min !== undefined
+            ? patch.follow_up_check_min
+            : existing.follow_up_check_min
+          : null,
       sort_order: patch.sort_order ?? existing.sort_order,
     });
   } catch (err) {
@@ -338,6 +368,9 @@ export async function updateAlarmRule(params: {
       only_if_unlogged: merged.only_if_unlogged,
       bypass_sleep_quiet: merged.bypass_sleep_quiet,
       respect_prayer_quiet: merged.respect_prayer_quiet,
+      target_devices: merged.target_devices,
+      max_snoozes: merged.max_snoozes,
+      follow_up_check_min: merged.follow_up_check_min,
       sort_order: merged.sort_order,
       updated_at: new Date().toISOString(),
     })

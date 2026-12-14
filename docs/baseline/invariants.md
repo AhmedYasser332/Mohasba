@@ -1,4 +1,4 @@
-# Architectural Invariants & Protected Paths (Baseline `v2.2.0`)
+# Architectural Invariants & Protected Paths (Baseline `v2.3.0`)
 
 Any change violating these invariants or touching the protected paths below requires **Lane 3 (Architectural Evolution)** review (Mini-RFC `design.md`, targeted Stage 4/5/6 re-entry, Auto-OCD when forked, Adaptive Saturation `gemini-4-neon-high` + `Opus 5.5` review, and an immutable ADR).
 
@@ -34,8 +34,14 @@ Any change violating these invariants or touching the protected paths below requ
    - Public OSS repo MUST NEVER track `_archive_v1_sheets/`, `.env*` secrets, `public/sw.js`, `public/sw-manifest.json`, personal IPs, or backup dumps.
 6. **UI, Accessibility, Religious Audio & Anti-Monolith Guardrails:**
    - Dual Desktop (`1440px` / `125% DPI`) and Mobile (`360px @ 130%` font scale, `>= 44px` tap targets, `0px` horizontal overflow) parity + WCAG AA contrast in Light & Dark modes.
-   - **Zero music or melodic audio** in any notification, celebration, or future native alarm (natural non-musical sounds only).
+   - **Zero music or melodic audio** in any notification, celebration, or native alarm (natural non-musical sounds only, plus strict `'silent'` audio no-op).
    - Cohesive modules target `200–450` LOC (`600` LOC soft cap, `900` LOC hard cap for new/refactored `.ts`/`.tsx` files; extract before appending to files `> 600` LOC).
+7. **Tauri v2 Desktop Security, Scheduler & Updater Invariants (`v2.3+`):**
+   - `src-tauri/tauri.conf.json` MUST pin `useHttpsScheme: false` and `visible: false` on both windows (`focus: false` on `alarm-popup`), `withGlobalTauri: false`, and `createUpdaterArtifacts: false` (signing overlay lives strictly in `tauri.release.conf.json`).
+   - Capabilities MUST remain least-privilege and split: `alarm-popup` MUST NEVER be granted `core:window:allow-hide`, `core:window:allow-set-focus`, `main-commands`, keyring, dialog, opener, or updater access; Rust commands MUST enforce `ensure_main_window` / `ensure_alarm_popup_window` in addition to `AppManifest::commands`.
+   - OS Keyring tokens MUST be isolated per normalized `server_origin` (`sha256(origin)`), probed with real write→read→delete sentinel, and fail closed to RAM with a visible notice when unavailable.
+   - Rust offline alarm state MUST enforce monotonic `session_epoch` + `server_origin` + `user_id` isolation, lock-ordered FIFO persistence & effect dispatch, off-lock presence sampling, `instance_id` TOCTOU checks, Rust-authoritative `maxSnoozes` & `deepLinkUrl`, and unconditional cold-start `staged-update.bin` cleanup + SHA-256 re-verification prior to `update.install()`.
+   - Release pipeline (`.github/workflows/desktop-release.yml`) MUST verify 4-way version parity (`tauri.conf.json`, `Cargo.toml`, `package.json`, `src/domain/changelog.ts`) and non-empty `plugins.updater.pubkey` before publishing signed releases.
 
 ---
 

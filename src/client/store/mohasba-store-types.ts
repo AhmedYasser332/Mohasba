@@ -259,7 +259,12 @@ export interface MohasbaContextValue {
     username: string;
     display_name?: string | null;
     invite_code?: string;
+    pending_token?: string;
+    code_verifier?: string;
   }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  finalizeNativeOAuthLogin: (
+    user: AuthUser,
+  ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   resetPasswordWithToken: (payload: {
     username: string;
     token?: string;

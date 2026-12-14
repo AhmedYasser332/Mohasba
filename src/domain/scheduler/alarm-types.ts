@@ -138,6 +138,13 @@ export type AlarmPeriodEdge = z.infer<typeof AlarmPeriodEdgeSchema>;
 export const AlarmAlertStyleSchema = z.enum(['gentle', 'alarm']);
 export type AlarmAlertStyle = z.infer<typeof AlarmAlertStyleSchema>;
 
+export const ALARM_TARGET_DEVICES = ['all', 'desktop', 'mobile'] as const;
+export const AlarmTargetDevicesSchema = z.enum(ALARM_TARGET_DEVICES);
+export type AlarmTargetDevices = z.infer<typeof AlarmTargetDevicesSchema>;
+export type AlarmDeviceClass = AlarmTargetDevices;
+
+export const DEFAULT_ALARM_MAX_SNOOZES = 3;
+
 export const MAX_ALARM_RULES_PER_USER = 60;
 
 export const AlarmRuleSchema = z
@@ -158,6 +165,9 @@ export const AlarmRuleSchema = z
     only_if_unlogged: z.boolean().default(false),
     bypass_sleep_quiet: z.boolean().default(false),
     respect_prayer_quiet: z.boolean(),
+    target_devices: AlarmTargetDevicesSchema.default('all'),
+    max_snoozes: z.number().int().min(0).max(10).nullable().default(DEFAULT_ALARM_MAX_SNOOZES),
+    follow_up_check_min: z.number().int().min(3).max(30).nullable().default(null),
     sort_order: z.number().int().default(0),
     created_at: z.string().optional(),
     updated_at: z.string().optional(),
@@ -252,6 +262,9 @@ export type AlarmRuleInput = Omit<
   | 'only_if_unlogged'
   | 'bypass_sleep_quiet'
   | 'respect_prayer_quiet'
+  | 'target_devices'
+  | 'max_snoozes'
+  | 'follow_up_check_min'
   | 'sort_order'
 > &
   Partial<
@@ -270,6 +283,9 @@ export type AlarmRuleInput = Omit<
       | 'only_if_unlogged'
       | 'bypass_sleep_quiet'
       | 'respect_prayer_quiet'
+      | 'target_devices'
+      | 'max_snoozes'
+      | 'follow_up_check_min'
       | 'sort_order'
     >
   >;
@@ -278,10 +294,12 @@ export type AlarmRuleInput = Omit<
  * Single source of truth for anchor-dependent AlarmRule defaults used across CRUD,
  * JSON import, and client forms. Critically sets `respect_prayer_quiet = false` for
  * `anchor_type === 'prayer'` (preventing Fajr wake-up alarms from self-deferring +41m)
- * and `true` for `period` / `fixed_time` alarms.
+ * and `true` for `period` / `fixed_time` alarms, and coerces `follow_up_check_min = null`
+ * whenever `alert_style !== 'alarm'`.
  */
 export function normalizeAlarmRuleDefaults(input: AlarmRuleInput): AlarmRule {
   const anchorType = input.anchor_type;
+  const alertStyle = input.alert_style ?? 'gentle';
   const respectPrayerQuiet =
     input.respect_prayer_quiet !== undefined
       ? input.respect_prayer_quiet
@@ -301,13 +319,20 @@ export function normalizeAlarmRuleDefaults(input: AlarmRuleInput): AlarmRule {
       input.days_of_week && input.days_of_week.length > 0
         ? Array.from(new Set(input.days_of_week)).sort((a, b) => a - b)
         : [...ALL_DAYS_OF_WEEK],
-    alert_style: input.alert_style ?? 'gentle',
+    alert_style: alertStyle,
     snooze_min: input.snooze_min ?? 5,
     sound_id: input.sound_id ?? DEFAULT_ALARM_SOUND_ID,
     only_if_unlogged:
       anchorType === 'period' ? (input.only_if_unlogged ?? true) : false,
     bypass_sleep_quiet: input.bypass_sleep_quiet ?? false,
     respect_prayer_quiet: respectPrayerQuiet,
+    target_devices: input.target_devices ?? 'all',
+    max_snoozes:
+      input.max_snoozes === undefined
+        ? DEFAULT_ALARM_MAX_SNOOZES
+        : input.max_snoozes,
+    follow_up_check_min:
+      alertStyle === 'alarm' ? (input.follow_up_check_min ?? null) : null,
     sort_order: input.sort_order ?? 0,
     ...(input.created_at !== undefined ? { created_at: input.created_at } : {}),
     ...(input.updated_at !== undefined ? { updated_at: input.updated_at } : {}),
@@ -561,6 +586,42 @@ export function normalizeClientAppSettingsDefaults<
   };
 }
 
+/**
+ * Full client-side IDB hydration normalizer for `AlarmRule` snapshots (handles pre-v2.3
+ * cached rules missing `target_devices`, `max_snoozes`, or `follow_up_check_min` offline).
+ */
+export function normalizeClientAlarmRuleDefaults<
+  T extends {
+    alert_style?: AlarmAlertStyle;
+    target_devices?: AlarmTargetDevices;
+    max_snoozes?: number | null;
+    follow_up_check_min?: number | null;
+  },
+>(raw: T): T & {
+  target_devices: AlarmTargetDevices;
+  max_snoozes: number | null;
+  follow_up_check_min: number | null;
+} {
+  const alertStyle = raw.alert_style === 'alarm' ? 'alarm' : 'gentle';
+  const targetDevices: AlarmTargetDevices =
+    raw.target_devices === 'desktop' || raw.target_devices === 'mobile'
+      ? raw.target_devices
+      : 'all';
+  const maxSnoozes: number | null =
+    raw.max_snoozes === undefined
+      ? DEFAULT_ALARM_MAX_SNOOZES
+      : raw.max_snoozes;
+  const followUpCheckMin: number | null =
+    alertStyle === 'alarm' ? (raw.follow_up_check_min ?? null) : null;
+
+  return {
+    ...raw,
+    target_devices: targetDevices,
+    max_snoozes: maxSnoozes,
+    follow_up_check_min: followUpCheckMin,
+  };
+}
+
 export type ScheduledAlarmSource =
   | 'custom_rule'
   | 'period_legacy'
@@ -585,6 +646,17 @@ export interface ScheduledAlarmEvent {
   bodyAr: string;
   deepLinkUrl: string;
   onlyIfUnlogged: boolean;
+  targetDevices: AlarmTargetDevices;
+  maxSnoozes: number | null;
+  followUpCheckMin: number | null;
+}
+
+export interface TrayPeriodWindowSummary {
+  periodId: string;
+  title: string;
+  islamicDate: string;
+  startInstantMs: number;
+  endInstantMs: number;
 }
 
 export interface WidgetWindowSummary {

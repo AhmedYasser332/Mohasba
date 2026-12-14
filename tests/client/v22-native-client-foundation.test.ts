@@ -107,6 +107,9 @@ function makeSampleAlarmRule(): AlarmRule {
     only_if_unlogged: false,
     bypass_sleep_quiet: true,
     respect_prayer_quiet: false,
+    target_devices: 'all',
+    max_snoozes: 3,
+    follow_up_check_min: null,
     sort_order: 0,
   };
 }

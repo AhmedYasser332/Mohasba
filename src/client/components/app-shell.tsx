@@ -35,6 +35,7 @@ import type { BellInboxTab } from './bell-inbox';
 import { CelebrationLayer } from './celebration-layer';
 import type { CellEditorTarget } from './cell-editor-dialog';
 import { EpochMismatchDialog } from './epoch-mismatch-dialog';
+import { DesktopRuntimeBridge } from './shell/desktop-runtime-bridge';
 import { DesktopSidebarRail } from './shell/desktop-sidebar-rail';
 import { MobileBottomNav } from './shell/mobile-bottom-nav';
 import {
@@ -836,6 +837,11 @@ export function MohasbaAppShell() {
       )}
 
       <ClientUpdateModal />
+      <DesktopRuntimeBridge
+        onNavigate={nav.handleNavigate}
+        onSetOneGlanceMode={handleSetOneGlance}
+        onNavigateInternalHref={nav.navigateInternalHref}
+      />
     </div>
   );
 }

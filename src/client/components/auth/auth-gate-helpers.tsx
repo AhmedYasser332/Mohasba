@@ -49,6 +49,8 @@ export interface AuthGateProps {
     username: string;
     display_name?: string | null;
     invite_code?: string;
+    pending_token?: string;
+    code_verifier?: string;
   }) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   onResetPasswordWithToken?: (payload: {
     username: string;

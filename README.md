@@ -116,6 +116,30 @@ npm run build
 
 ---
 
+## Desktop App (Windows / Linux / macOS — Tauri v2)
+
+Mohasba Tracker v2.3+ includes a standalone native desktop app (`src-tauri/`) with an offline Rust alarm daemon, OS Keyring authentication, loopback PKCE Google sign-in, System Tray integration, customizable Global Hotkeys (`Ctrl+Alt+M/N/G`), and signed background updates.
+
+### Local Desktop Build
+```bash
+npm ci
+npm run tauri build
+```
+*(Local builds use `src-tauri/tauri.conf.json` with `createUpdaterArtifacts: false`, so no signing key is required to build or run `npm run tauri dev`.)*
+
+### Unsigned Installer Notes (Open-Source Zero-Cost Distribution)
+- **Windows SmartScreen:** Because installers are not signed with a paid Authenticode certificate, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway**. Cryptographic integrity for in-app updates is verified via Tauri's Ed25519 signature (`latest.json` + `.sig`).
+- **macOS Gatekeeper:** If macOS blocks the unsigned DMG on first launch, run `xattr -cr /Applications/Mohasba.app` or right-click → **Open**.
+- **Linux:** Use the `.AppImage` bundle for automatic in-app updates; `.deb` installations display a direct link to GitHub Releases when a new version is available.
+
+### Signed Auto-Updater Setup & Rollback Runbook
+1. Generate an Ed25519 keypair once locally: `npx tauri signer generate -w ~/.tauri/mohasba.key`.
+2. Paste the **public** key string into `src-tauri/tauri.conf.json` under `plugins.updater.pubkey`.
+3. Add `TAURI_SIGNING_PRIVATE_KEY` (and optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) to GitHub Repository Secrets, then push a tag `git tag v2.3.0 && git push origin v2.3.0` to trigger `.github/workflows/desktop-release.yml`.
+4. **Desktop Rollback Runbook:** Tauri's updater strictly upgrades forward (`installed < latest`). Reverting `latest.json` halts *new* downloads of a faulty release, while rolling back users who already upgraded requires publishing a superseding higher patch release (e.g., `v2.3.1` containing the fix or revert).
+
+---
+
 ## License
 
 [MIT](LICENSE)

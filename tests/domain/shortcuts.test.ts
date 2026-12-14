@@ -23,13 +23,15 @@ import {
 
 describe('domain/shortcuts & AppSettings UX preferences', () => {
   it('validates canonical default shortcuts cleanly with zero duplicates or browser-reserved chords', () => {
-    expect(SHORTCUT_ACTION_IDS).toHaveLength(14);
+    expect(SHORTCUT_ACTION_IDS).toHaveLength(16);
     expect(SHORTCUT_DEFINITIONS.length).toBe(SHORTCUT_ACTION_IDS.length);
 
     expect(SHORTCUT_ACTION_IDS).toContain('redo');
     expect(SHORTCUT_ACTION_IDS).toContain('toggle_theme');
     expect(SHORTCUT_ACTION_IDS).toContain('sync_now');
     expect(SHORTCUT_ACTION_IDS).toContain('toggle_now_mode');
+    expect(SHORTCUT_ACTION_IDS).toContain('now_bulk_mosque');
+    expect(SHORTCUT_ACTION_IDS).toContain('now_bulk_period');
 
     const parsed = KeyboardShortcutsMapSchema.safeParse(
       DEFAULT_KEYBOARD_SHORTCUTS,
@@ -69,6 +71,18 @@ describe('domain/shortcuts & AppSettings UX preferences', () => {
       scope: 'now',
       requiresModifier: true,
       defaultBinding: { code: 'KeyF', alt: true },
+    });
+    expect(getShortcutDefinition('now_bulk_mosque')).toMatchObject({
+      id: 'now_bulk_mosque',
+      scope: 'now',
+      requiresModifier: true,
+      defaultBinding: { code: 'KeyM', alt: true },
+    });
+    expect(getShortcutDefinition('now_bulk_period')).toMatchObject({
+      id: 'now_bulk_period',
+      scope: 'now',
+      requiresModifier: true,
+      defaultBinding: { code: 'KeyA', alt: true },
     });
 
     expect(

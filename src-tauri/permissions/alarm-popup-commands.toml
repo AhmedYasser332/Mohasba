@@ -1,0 +1,10 @@
+[[set]]
+identifier = "alarm-popup-commands"
+description = "Minimal commands allowed strictly for the always-on-top alarm-popup window."
+permissions = [
+  "allow-get-active-alarm",
+  "allow-alarm-snooze",
+  "allow-alarm-dismiss",
+  "allow-alarm-open-main",
+  "allow-alarm-confirm-followup",
+]

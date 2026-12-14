@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-keyring-probe"
+description = "Enables the keyring_probe command without any pre-configured scope."
+commands.allow = ["keyring_probe"]
+
+[[permission]]
+identifier = "deny-keyring-probe"
+description = "Denies the keyring_probe command without any pre-configured scope."
+commands.deny = ["keyring_probe"]

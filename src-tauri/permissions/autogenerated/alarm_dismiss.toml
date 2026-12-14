@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-alarm-dismiss"
+description = "Enables the alarm_dismiss command without any pre-configured scope."
+commands.allow = ["alarm_dismiss"]
+
+[[permission]]
+identifier = "deny-alarm-dismiss"
+description = "Denies the alarm_dismiss command without any pre-configured scope."
+commands.deny = ["alarm_dismiss"]

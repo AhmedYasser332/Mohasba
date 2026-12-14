@@ -6,7 +6,10 @@ import '../app/ux-v21.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MohasbaAppShell } from '@/client/components/app-shell';
+import { bootstrapTauriRuntime } from '@/client/runtime/tauri';
 import { MohasbaProvider } from '@/client/store/mohasba-provider';
+
+bootstrapTauriRuntime();
 
 const rootEl = document.getElementById('root');
 if (rootEl) {

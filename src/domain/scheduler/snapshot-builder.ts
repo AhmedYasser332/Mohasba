@@ -22,8 +22,11 @@ import {
   type TargetVersion,
 } from '../types';
 import {
+  DEFAULT_ALARM_MAX_SNOOZES,
+  type AlarmDeviceClass,
   type AlarmPrayerAnchor,
   type AlarmRule,
+  type AlarmTargetDevices,
   type NativeSchedulerSnapshot,
   type ScheduledAlarmEvent,
 } from './alarm-types';
@@ -72,12 +75,24 @@ export interface BuildNativeSchedulerSnapshotParams {
   maxAlarms?: number;
   includeLegacyPeriodReminders?: boolean;
   hasLocalCustomAudio?: boolean;
+  deviceClass?: AlarmDeviceClass;
   settings: AppSettings;
   periods: readonly Period[];
   actions: readonly Action[];
   targetVersions: readonly TargetVersion[];
   dailyLogs: readonly DailyLog[];
   alarmRules: readonly AlarmRule[];
+}
+
+export function doesAlarmRuleMatchDeviceClass(
+  targetDevices: AlarmTargetDevices | undefined,
+  deviceClass: AlarmDeviceClass,
+): boolean {
+  const normalizedTarget: AlarmTargetDevices = targetDevices ?? 'all';
+  if (deviceClass === 'all' || normalizedTarget === 'all') {
+    return true;
+  }
+  return normalizedTarget === deviceClass;
 }
 
 /**
@@ -94,6 +109,7 @@ export function buildNativeSchedulerSnapshot(
     maxAlarms = 400,
     includeLegacyPeriodReminders = true,
     hasLocalCustomAudio = false,
+    deviceClass = 'all',
     settings,
     periods,
     actions,
@@ -121,11 +137,12 @@ export function buildNativeSchedulerSnapshot(
     settings,
   });
 
-  // Track per-weekday coverage of custom period rules so partial-weekday rules (e.g. Friday-only)
-  // suppress `period_legacy` ONLY on covered weekdays.
+  // Track per-weekday coverage of ALL enabled custom period rules (even those targeting
+  // another device class) so scoping a period rule to mobile-only never re-enables legacy
+  // period reminders on desktop.
   const periodsWithCustomRulesByDay = new Map<string, Set<number>>();
-  const enabledRules = alarmRules.filter((r) => r.enabled);
-  for (const rule of enabledRules) {
+  const allEnabledRules = alarmRules.filter((r) => r.enabled);
+  for (const rule of allEnabledRules) {
     if (rule.anchor_type === 'period' && rule.period_id) {
       let daySet = periodsWithCustomRulesByDay.get(rule.period_id);
       if (!daySet) {
@@ -137,6 +154,9 @@ export function buildNativeSchedulerSnapshot(
       }
     }
   }
+  const enabledRules = allEnabledRules.filter((r) =>
+    doesAlarmRuleMatchDeviceClass(r.target_devices, deviceClass),
+  );
 
   const alarmMap = new Map<string, ScheduledAlarmEvent>();
   const firstAnchorDate = addDaysIso(startCivilDate, -1);
@@ -159,6 +179,9 @@ export function buildNativeSchedulerSnapshot(
     bodyAr: string;
     deepLinkUrl: string;
     onlyIfUnlogged: boolean;
+    targetDevices: AlarmTargetDevices;
+    maxSnoozes: number | null;
+    followUpCheckMin: number | null;
   }) => {
     const resolved = resolveTriggerAgainstQuietWindows({
       triggerInstantMs: candidate.originalTriggerInstantMs,
@@ -195,6 +218,10 @@ export function buildNativeSchedulerSnapshot(
       bodyAr: candidate.bodyAr,
       deepLinkUrl: candidate.deepLinkUrl,
       onlyIfUnlogged: candidate.onlyIfUnlogged,
+      targetDevices: candidate.targetDevices,
+      maxSnoozes: candidate.maxSnoozes,
+      followUpCheckMin:
+        candidate.alertStyle === 'alarm' ? candidate.followUpCheckMin : null,
     });
   };
 
@@ -244,6 +271,13 @@ export function buildNativeSchedulerSnapshot(
           bodyAr: `منبّه مرتبط بوقت ${PRAYER_ANCHOR_LABEL_AR[rule.prayer_anchor]}`,
           deepLinkUrl: `/?view=now&date=${islamicDate}`,
           onlyIfUnlogged: false,
+          targetDevices: rule.target_devices ?? 'all',
+          maxSnoozes:
+            rule.max_snoozes === undefined
+              ? DEFAULT_ALARM_MAX_SNOOZES
+              : rule.max_snoozes,
+          followUpCheckMin:
+            rule.alert_style === 'alarm' ? (rule.follow_up_check_min ?? null) : null,
         });
       } else if (
         rule.anchor_type === 'period' &&
@@ -285,6 +319,13 @@ export function buildNativeSchedulerSnapshot(
           bodyAr: `فترة ${win.period.title}`,
           deepLinkUrl: `/?view=now&date=${win.islamicDate}&period=${win.periodId}`,
           onlyIfUnlogged: rule.only_if_unlogged,
+          targetDevices: rule.target_devices ?? 'all',
+          maxSnoozes:
+            rule.max_snoozes === undefined
+              ? DEFAULT_ALARM_MAX_SNOOZES
+              : rule.max_snoozes,
+          followUpCheckMin:
+            rule.alert_style === 'alarm' ? (rule.follow_up_check_min ?? null) : null,
         });
       } else if (rule.anchor_type === 'fixed_time' && rule.fixed_hhmm) {
         const triggerMs = zonedWallClockToUtc(
@@ -311,6 +352,13 @@ export function buildNativeSchedulerSnapshot(
           bodyAr: `تذكير مجدول الساعة ${rule.fixed_hhmm}`,
           deepLinkUrl: `/?view=now&date=${islamicDate}`,
           onlyIfUnlogged: false,
+          targetDevices: rule.target_devices ?? 'all',
+          maxSnoozes:
+            rule.max_snoozes === undefined
+              ? DEFAULT_ALARM_MAX_SNOOZES
+              : rule.max_snoozes,
+          followUpCheckMin:
+            rule.alert_style === 'alarm' ? (rule.follow_up_check_min ?? null) : null,
         });
       }
     }
@@ -357,6 +405,9 @@ export function buildNativeSchedulerSnapshot(
           bodyAr,
           deepLinkUrl: `/?view=now&date=${win.islamicDate}&period=${win.periodId}`,
           onlyIfUnlogged: true,
+          targetDevices: 'all',
+          maxSnoozes: DEFAULT_ALARM_MAX_SNOOZES,
+          followUpCheckMin: null,
         });
       }
     }
@@ -411,6 +462,9 @@ export function buildNativeSchedulerSnapshot(
           bodyAr: digestBody,
           deepLinkUrl: digestUrl,
           onlyIfUnlogged: true,
+          targetDevices: 'all',
+          maxSnoozes: DEFAULT_ALARM_MAX_SNOOZES,
+          followUpCheckMin: null,
         });
       }
     }

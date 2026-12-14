@@ -28,5 +28,11 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     target: 'es2022',
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, 'src/native-app/index.html'),
+        alarmPopup: path.resolve(__dirname, 'src/native-app/alarm-popup.html'),
+      },
+    },
   },
 });

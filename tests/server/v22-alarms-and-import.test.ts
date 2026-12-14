@@ -254,6 +254,9 @@ describe('v2.2 Alarm Rules CRUD, Sleep-Quiet Mirroring & Export/Import Parity', 
       only_if_unlogged: true,
       bypass_sleep_quiet: false,
       respect_prayer_quiet: true,
+      target_devices: 'all',
+      max_snoozes: 3,
+      follow_up_check_min: null,
       sort_order: 0,
     };
 

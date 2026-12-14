@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-take-pending-desktop-action"
+description = "Enables the take_pending_desktop_action command without any pre-configured scope."
+commands.allow = ["take_pending_desktop_action"]
+
+[[permission]]
+identifier = "deny-take-pending-desktop-action"
+description = "Denies the take_pending_desktop_action command without any pre-configured scope."
+commands.deny = ["take_pending_desktop_action"]

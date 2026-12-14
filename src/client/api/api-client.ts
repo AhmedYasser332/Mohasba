@@ -107,23 +107,29 @@ async function handlePotential426Response(res: Response): Promise<void> {
  * - Forces `credentials: 'omit'` and strips `keepalive` on cross-origin Native requests (preventing CORS preflight failures).
  * - Automatically detects HTTP `426 CLIENT_UPDATE_REQUIRED` and triggers the global update modal.
  */
+export interface ApiFetchInit extends RequestInit {
+  /** When true, skips attaching the stored Native Bearer token (e.g. fresh Google login). */
+  omitNativeAuth?: boolean;
+}
+
 export async function apiFetch(
   input: string | URL,
-  init: RequestInit = {},
+  init: ApiFetchInit = {},
   timeoutMs: number = DEFAULT_CLIENT_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
   const native = isNativeRuntime();
+  const { omitNativeAuth = false, ...restInit } = init;
   const url =
     typeof input === 'string' ? resolveApiUrl(input) : input.toString();
 
-  const headers = new Headers(init.headers);
+  const headers = new Headers(restInit.headers);
   if (!headers.has('X-Requested-With')) {
     headers.set('X-Requested-With', 'fetch');
   }
 
   let effectiveInit: RequestInit = {
     cache: 'no-store',
-    ...init,
+    ...restInit,
     headers,
   };
 
@@ -134,7 +140,11 @@ export async function apiFetch(
     if (!headers.has('X-Mohasba-Platform')) {
       headers.set('X-Mohasba-Platform', getClientPlatformTag());
     }
-    if (!headers.has('Authorization') && !isUnauthenticatedNativeEndpoint(url)) {
+    if (
+      !omitNativeAuth &&
+      !headers.has('Authorization') &&
+      !isUnauthenticatedNativeEndpoint(url)
+    ) {
       const token = await getStoredDeviceToken();
       if (token) {
         headers.set('Authorization', `Bearer ${token}`);

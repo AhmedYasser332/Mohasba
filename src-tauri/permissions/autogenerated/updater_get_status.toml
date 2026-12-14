@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-updater-get-status"
+description = "Enables the updater_get_status command without any pre-configured scope."
+commands.allow = ["updater_get_status"]
+
+[[permission]]
+identifier = "deny-updater-get-status"
+description = "Denies the updater_get_status command without any pre-configured scope."
+commands.deny = ["updater_get_status"]

@@ -3,6 +3,8 @@
 import React from 'react';
 import { AR_STRINGS } from '@/domain';
 import type { AuthStatus } from '../../store/mohasba-provider';
+import { KeyringFallbackNotice } from '../auth/keyring-fallback-notice';
+import { DesktopUpdateBanner } from './desktop-update-banner';
 import { IconX } from '../icons';
 import { Tooltip } from '../tooltip';
 
@@ -39,6 +41,8 @@ export function WorkspaceBanners({
 }: WorkspaceBannersProps) {
   return (
     <>
+      <KeyringFallbackNotice />
+      <DesktopUpdateBanner />
       {swUpdateAvailable && (
         <div className="notice-bar" role="status">
           <span>{AR_STRINGS.app.updateAvailable}</span>
