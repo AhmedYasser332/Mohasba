@@ -8,3 +8,4 @@
   3. `src-tauri/tauri.conf.json`
   4. `src-tauri/Cargo.toml` (+ `src-tauri/Cargo.lock`)
 - Never force-update or overwrite an already published GitHub release tag; always bump the patch version (`vX.Y.(Z+1)`) for subsequent fixes.
+- `.github/workflows/desktop-release.yml` automatically publishes the release (`draft: false`, `make_latest: 'true'`) in its final `publish-release` job once Windows & Linux builds succeed and signed assets + `latest.json` are verified (leaving broken builds safely in Draft).

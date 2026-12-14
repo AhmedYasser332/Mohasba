@@ -164,3 +164,100 @@ jobs:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           tagName: v${{ needs.prepare-release.outputs.version }}
           args: '--config src-tauri/tauri.release.conf.json ${{ matrix.args }}'
+
+  publish-release:
+    needs: [prepare-release, publish-tauri]
+    if: ${{ needs.prepare-release.result == 'success' && needs.publish-tauri.result == 'success' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Verify signed artifacts & auto-publish GitHub Release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const version = '${{ needs.prepare-release.outputs.version }}';
+            const releaseId = Number('${{ needs.prepare-release.outputs.release_id }}');
+            const { owner, repo } = context.repo;
+
+            if (!Number.isFinite(releaseId) || releaseId <= 0) {
+              core.setFailed(`Invalid release_id: ${releaseId}`);
+              return;
+            }
+
+            const { data: release } = await github.rest.repos.getRelease({
+              owner,
+              repo,
+              release_id: releaseId,
+            });
+            if (!release.draft) {
+              core.info(`Release v${version} (id=${releaseId}) is already published.`);
+              return;
+            }
+
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              owner,
+              repo,
+              release_id: releaseId,
+              per_page: 100,
+            });
+
+            const hasAsset = (re) => assets.some((a) => re.test(a.name) && a.size > 0);
+            const latestAsset = assets.find((a) => a.name === 'latest.json' && a.size > 0);
+            const hasWin = hasAsset(/-setup\.exe$/i) && hasAsset(/-setup\.exe\.sig$/i);
+            const hasLinux =
+              (hasAsset(/\.AppImage$/i) && hasAsset(/\.AppImage\.sig$/i)) ||
+              (hasAsset(/\.deb$/i) && hasAsset(/\.deb\.sig$/i));
+
+            if (!latestAsset || !hasWin || !hasLinux) {
+              core.setFailed(
+                `Refusing to publish v${version}: missing required signed assets ` +
+                  `(latestJson=${Boolean(latestAsset)}, win=${hasWin}, linux=${hasLinux}). ` +
+                  `Found: ${assets.map((a) => a.name).join(', ')}`,
+              );
+              return;
+            }
+
+            const assetResp = await github.rest.repos.getReleaseAsset({
+              owner,
+              repo,
+              asset_id: latestAsset.id,
+              headers: { accept: 'application/octet-stream' },
+            });
+            const rawJson =
+              typeof assetResp.data === 'string'
+                ? assetResp.data
+                : Buffer.from(assetResp.data).toString('utf8');
+            const manifest = JSON.parse(rawJson);
+            const manifestVersion = String(manifest.version || '').replace(/^v/, '');
+            if (manifestVersion !== version) {
+              core.setFailed(
+                `Refusing to publish v${version}: latest.json version "${manifest.version}" does not match "${version}".`,
+              );
+              return;
+            }
+            const platforms = manifest.platforms || {};
+            const hasWinPlatform = Object.entries(platforms).some(
+              ([k, v]) => k.startsWith('windows') && v && v.signature && v.url,
+            );
+            const hasLinuxPlatform = Object.entries(platforms).some(
+              ([k, v]) => k.startsWith('linux') && v && v.signature && v.url,
+            );
+            if (!hasWinPlatform || !hasLinuxPlatform) {
+              core.setFailed(
+                `Refusing to publish v${version}: latest.json missing required platform entries ` +
+                  `(windows=${hasWinPlatform}, linux=${hasLinuxPlatform}). ` +
+                  `Keys: ${Object.keys(platforms).join(', ')}`,
+              );
+              return;
+            }
+
+            await github.rest.repos.updateRelease({
+              owner,
+              repo,
+              release_id: releaseId,
+              draft: false,
+              make_latest: 'true',
+            });
+            core.info(
+              `Published Mohasba Desktop v${version} with ${assets.length} verified assets ` +
+                `(platforms: ${Object.keys(platforms).join(', ')}).`,
+            );

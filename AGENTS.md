@@ -73,7 +73,7 @@ Whenever a versioned release (`vX.Y.Z`) is finalized and merged to `main`, execu
 1. **4-Way Version Parity:** Verify exact identical `X.Y.Z` across `package.json`, `src/domain/changelog.ts` (`APP_VERSION`), `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (+ `Cargo.lock`).
 2. **Baseline & Repo Hygiene:** Sync `docs/baseline/*` (and `README.md` if user-facing) and verify `git status` has **ZERO** private/ignored files or secrets staged.
 3. **Commit & Push `main`:** Create a clear, scoped commit and push to `origin main`.
-4. **Auto-Tag & Trigger Desktop CI:** Immediately create and push the matching SemVer tag (`git tag vX.Y.Z` -> `git push origin vX.Y.Z`) to trigger `.github/workflows/desktop-release.yml` (builds signed Windows NSIS, Linux AppImage/deb, and macOS DMG/app artifacts into a Draft GitHub Release).
+4. **Auto-Tag & Trigger Desktop CI:** Immediately create and push the matching SemVer tag (`git tag vX.Y.Z` -> `git push origin vX.Y.Z`) to trigger `.github/workflows/desktop-release.yml` (builds signed Windows NSIS, Linux AppImage/deb, and macOS DMG/app artifacts into a Draft GitHub Release, then automatically verifies required signed assets + `latest.json` and publishes the release as `latest` once Windows and Linux succeed).
    - Never force-move or overwrite an already published release tag — always bump the patch version (`vX.Y.(Z+1)`) for subsequent fixes.
 
 ### Dual-Environment Deployment & Staging Data Protection
