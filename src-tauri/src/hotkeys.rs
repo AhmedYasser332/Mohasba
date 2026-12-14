@@ -1,7 +1,8 @@
 use crate::prefs::{
     ensure_main_window, save_prefs_to_disk, AppDesktopState, DesktopAction, DesktopHotkeysConfig,
 };
-use crate::tray::{emit_or_queue_desktop_action, toggle_main_window};
+use crate::tray::{queue_and_emit_desktop_action, toggle_main_window};
+use crate::window_controls::{open_full_main, open_now_stateful};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -56,7 +57,6 @@ pub struct HotkeysStatusResponse {
 #[derive(Default)]
 pub struct HotkeysState {
     pub diagnostics: Mutex<HashMap<HotkeyAction, HotkeySlotStatus>>,
-    pub active_bindings: Mutex<HashMap<HotkeyAction, String>>,
 }
 
 fn is_wayland_session() -> bool {
@@ -76,20 +76,26 @@ fn is_wayland_session() -> bool {
 fn dispatch_hotkey_action(app: &AppHandle, action: HotkeyAction) {
     match action {
         HotkeyAction::ToggleWindow => toggle_main_window(app),
-        HotkeyAction::OpenNow => emit_or_queue_desktop_action(
-            app,
-            DesktopAction {
-                kind: "open_now".to_string(),
-                deep_link_url: None,
-            },
-        ),
-        HotkeyAction::OpenOneGlance => emit_or_queue_desktop_action(
-            app,
-            DesktopAction {
-                kind: "open_one_glance".to_string(),
-                deep_link_url: None,
-            },
-        ),
+        HotkeyAction::OpenNow => {
+            open_now_stateful(app);
+            queue_and_emit_desktop_action(
+                app,
+                DesktopAction {
+                    kind: "open_now".to_string(),
+                    deep_link_url: None,
+                },
+            );
+        }
+        HotkeyAction::OpenOneGlance => {
+            open_full_main(app);
+            queue_and_emit_desktop_action(
+                app,
+                DesktopAction {
+                    kind: "open_one_glance".to_string(),
+                    deep_link_url: None,
+                },
+            );
+        }
     }
 }
 
@@ -156,17 +162,12 @@ fn register_single_hotkey(
             dispatch_hotkey_action(app_handle, action);
         }
     }) {
-        Ok(()) => {
-            if let Ok(mut active) = app.state::<HotkeysState>().active_bindings.lock() {
-                active.insert(action, shortcut_str.clone());
-            }
-            HotkeySlotStatus {
-                slot,
-                shortcut: Some(shortcut_str),
-                registered: true,
-                error: None,
-            }
-        }
+        Ok(()) => HotkeySlotStatus {
+            slot,
+            shortcut: Some(shortcut_str),
+            registered: true,
+            error: None,
+        },
         Err(err) => HotkeySlotStatus {
             slot,
             shortcut: Some(shortcut_str),
@@ -206,9 +207,6 @@ pub fn unregister_all_hotkeys(app: &AppHandle) {
     #[cfg(desktop)]
     {
         let _ = app.global_shortcut().unregister_all();
-        if let Ok(mut active) = app.state::<HotkeysState>().active_bindings.lock() {
-            active.clear();
-        }
     }
     #[cfg(not(desktop))]
     let _ = app;
@@ -283,6 +281,10 @@ pub fn hotkeys_rebind(
 
     #[cfg(desktop)]
     {
+        let _disk_guard = desktop_state
+            .prefs_disk_lock
+            .lock()
+            .map_err(|_| "prefs_disk_lock mutex poisoned".to_string())?;
         let mut prefs = desktop_state
             .prefs
             .lock()

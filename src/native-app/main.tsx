@@ -3,6 +3,7 @@ import '../app/globals.css';
 import '../app/ux-tooltips.css';
 import '../app/ux-actions-dialogs.css';
 import '../app/ux-v21.css';
+import '../app/ux-compact-now.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MohasbaAppShell } from '@/client/components/app-shell';

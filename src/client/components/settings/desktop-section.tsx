@@ -20,6 +20,7 @@ import {
   type QuickAlarmEntry,
 } from '../../runtime/tauri/tauri-desktop-prefs';
 import { isTauriDesktopRuntime } from '../../runtime/tauri/tauri-invoke';
+import type { DesktopWindowState } from '../../runtime/tauri/tauri-window-controls';
 import {
   countDesktopAdvancedModified,
   DesktopAdvancedCard,
@@ -120,8 +121,28 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
       .finally(() => {
         if (active) setLoading(false);
       });
+    const onWinState = (ev: Event) => {
+      const detail = (ev as CustomEvent<DesktopWindowState>).detail;
+      if (!detail || !active) return;
+      latestPrefsRef.current = {
+        ...latestPrefsRef.current,
+        zoomPercent: detail.zoomPercent,
+      };
+      lastCommittedRef.current = {
+        ...lastCommittedRef.current,
+        zoomPercent: detail.zoomPercent,
+      };
+      setPrefs((prev) =>
+        prev.zoomPercent === detail.zoomPercent
+          ? prev
+          : { ...prev, zoomPercent: detail.zoomPercent },
+      );
+    };
+    window.addEventListener('mohasba:desktop-window-state', onWinState);
+
     return () => {
       active = false;
+      window.removeEventListener('mohasba:desktop-window-state', onWinState);
     };
   }, [applySyncedPrefs, isTauri, onStatusMessage]);
 
@@ -364,6 +385,65 @@ export function DesktopSection({ onStatusMessage }: DesktopSectionProps) {
                         ? 'تم تفعيل التشغيل التلقائي مع النظام.'
                         : 'تم تعطيل التشغيل التلقائي.',
                     )
+                  }
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="settings-row" data-setting-id="desktop-compact-aot">
+            <div className="settings-row-info">
+              <label
+                htmlFor="desktop-compact-aot-input"
+                className="settings-row-title"
+              >
+                تثبيت نافذة «الآن» المصغّرة فوق النوافذ (
+                <bdi dir="ltr">Always on Top</bdi>)
+              </label>
+              <span className="settings-row-desc">
+                تبقى النافذة العائمة ظاهرة فوق تطبيقاتك أثناء التسجيل السريع.
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <label className="settings-switch-wrap">
+                <input
+                  id="desktop-compact-aot-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  data-testid="desktop-compact-aot-input"
+                  checked={prefs.compactAlwaysOnTop}
+                  disabled={saving}
+                  onChange={(e) =>
+                    void persistPrefs({ compactAlwaysOnTop: e.target.checked })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="settings-row" data-setting-id="desktop-compact-blur">
+            <div className="settings-row-info">
+              <label
+                htmlFor="desktop-compact-blur-input"
+                className="settings-row-title"
+              >
+                إخفاء النافذة المصغّرة تلقائياً عند الضغط خارجها
+              </label>
+              <span className="settings-row-desc">
+                تختفي نافذة «الآن» العائمة تلقائياً للصينية فور عودتك لتطبيق آخر.
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <label className="settings-switch-wrap">
+                <input
+                  id="desktop-compact-blur-input"
+                  type="checkbox"
+                  className="settings-switch"
+                  data-testid="desktop-compact-blur-input"
+                  checked={prefs.compactHideOnBlur}
+                  disabled={saving}
+                  onChange={(e) =>
+                    void persistPrefs({ compactHideOnBlur: e.target.checked })
                   }
                 />
               </label>

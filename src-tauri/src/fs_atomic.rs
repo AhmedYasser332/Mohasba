@@ -1,10 +1,50 @@
 use serde::{de::DeserializeOwned, Serialize};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 use uuid::Uuid;
+
+/// RAII cleanup guard ensuring orphaned `.tmp` files are always removed on write, sync, or
+/// rename errors without leaking disk space.
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn is_retryable_rename_err(err: &std::io::Error) -> bool {
+    if err.kind() == ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_SHARING_VIOLATION (32) | ERROR_LOCK_VIOLATION (33)
+        matches!(err.raw_os_error(), Some(32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 /// Atomically writes a JSON file using a unique temp file (`<name>.<pid>.<uuid>.tmp`),
 /// `sync_all()`, and bounded Windows `PermissionDenied` rename retries (handles transient
@@ -34,6 +74,7 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .unwrap_or("state.bin");
     let tmp_name = format!("{file_name}.{}.{}.tmp", std::process::id(), Uuid::new_v4());
     let tmp_path = path.with_file_name(tmp_name);
+    let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
 
     {
         let mut file = File::create(&tmp_path)
@@ -44,20 +85,16 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Failed syncing temp file {}: {e}", tmp_path.display()))?;
     }
 
-    let mut last_err = None;
     for attempt in 0..4 {
         match fs::rename(&tmp_path, path) {
-            Ok(()) => return Ok(()),
-            Err(err)
-                if (err.kind() == ErrorKind::PermissionDenied
-                    || matches!(err.raw_os_error(), Some(32 | 33)))
-                    && attempt < 3 =>
-            {
-                last_err = Some(err);
+            Ok(()) => {
+                tmp_guard.disarm();
+                return Ok(());
+            }
+            Err(err) if is_retryable_rename_err(&err) && attempt < 3 => {
                 thread::sleep(Duration::from_millis(15));
             }
             Err(err) => {
-                let _ = fs::remove_file(&tmp_path);
                 return Err(format!(
                     "Failed renaming {} -> {}: {err}",
                     tmp_path.display(),
@@ -67,15 +104,7 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         }
     }
 
-    let _ = fs::remove_file(&tmp_path);
-    Err(format!(
-        "Failed renaming {} -> {} after retries: {}",
-        tmp_path.display(),
-        path.display(),
-        last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "unknown error".to_string())
-    ))
+    unreachable!("rename retry loop exits on attempt == 3")
 }
 
 pub fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {

@@ -5,6 +5,11 @@ import {
   DEFAULT_DESKTOP_PREFS,
   type DesktopPrefs,
 } from '../../runtime/tauri/tauri-desktop-prefs';
+import {
+  getDesktopWindowState,
+  setDesktopZoom,
+  type DesktopWindowState,
+} from '../../runtime/tauri/tauri-window-controls';
 import { DesktopUpdatesCard } from './desktop-updates-card';
 
 const CONTROL_FIELD_CLASS =
@@ -49,6 +54,9 @@ export function countDesktopAdvancedModified(prefs: DesktopPrefs): number {
   if (prefs.autoInstallOnQuit !== DEFAULT_DESKTOP_PREFS.autoInstallOnQuit) {
     count += 1;
   }
+  if (prefs.zoomPercent !== DEFAULT_DESKTOP_PREFS.zoomPercent) {
+    count += 1;
+  }
   return count;
 }
 
@@ -66,10 +74,93 @@ export function DesktopAdvancedCard({
   onClearCustomSound,
   onStatusMessage,
 }: DesktopAdvancedCardProps) {
+  const [zoomOverride, setZoomOverride] = React.useState<number | null>(null);
+  const liveZoom = zoomOverride ?? prefs.zoomPercent;
+
+  React.useEffect(() => {
+    if (!isTauri) return;
+    let active = true;
+    void getDesktopWindowState()
+      .then((st) => {
+        if (active && st) setZoomOverride(st.zoomPercent);
+      })
+      .catch(() => {});
+    const onWinState = (ev: Event) => {
+      const detail = (ev as CustomEvent<DesktopWindowState>).detail;
+      if (detail) setZoomOverride(detail.zoomPercent);
+    };
+    window.addEventListener('mohasba:desktop-window-state', onWinState);
+    return () => {
+      active = false;
+      window.removeEventListener('mohasba:desktop-window-state', onWinState);
+    };
+  }, [isTauri]);
+
+  const applyZoom = (nextZoom: number) => {
+    const clamped = Math.max(70, Math.min(175, Math.round(nextZoom)));
+    setZoomOverride(clamped);
+    if (!isTauri) return;
+    void setDesktopZoom(clamped)
+      .then((st) => setZoomOverride(st.zoomPercent))
+      .catch(() => {});
+  };
+
   return (
     <div data-setting-id="desktop-advanced">
       <section className="settings-group" aria-label="ضبط النافذة والخمول">
         <div className="settings-group-body">
+          <div className="settings-row" data-setting-id="desktop-zoom">
+            <div className="settings-row-info">
+              <span className="settings-row-title">
+                مستوى التكبير (<bdi dir="ltr">Zoom</bdi>)
+              </span>
+              <span className="settings-row-desc">
+                التحكم بحجم واجهة التطبيق (<bdi dir="ltr">70%–175%</bdi>) أو عبر{' '}
+                <bdi dir="ltr">Ctrl + / - / 0</bdi> وعجلة الفأرة.
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <div className="desktop-zoom-stepper">
+                <button
+                  type="button"
+                  className="btn btn-sm min-h-[44px] min-w-[44px]"
+                  data-testid="desktop-zoom-out-btn"
+                  aria-label="تصغير العرض"
+                  disabled={!isTauri || liveZoom <= 70}
+                  onClick={() => applyZoom(liveZoom - 10)}
+                >
+                  −
+                </button>
+                <span
+                  className="desktop-zoom-readout nums"
+                  data-testid="desktop-zoom-readout"
+                  dir="ltr"
+                >
+                  {liveZoom}%
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm min-h-[44px] min-w-[44px]"
+                  data-testid="desktop-zoom-in-btn"
+                  aria-label="تكبير العرض"
+                  disabled={!isTauri || liveZoom >= 175}
+                  onClick={() => applyZoom(liveZoom + 10)}
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm min-h-[44px]"
+                  data-testid="desktop-zoom-reset-btn"
+                  disabled={!isTauri || liveZoom === 100}
+                  onClick={() => applyZoom(100)}
+                >
+                  إعادة 100%
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div className="settings-row">
             <div className="settings-row-info">
               <label

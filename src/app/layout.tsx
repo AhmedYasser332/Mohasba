@@ -4,6 +4,7 @@ import './globals.css';
 import './ux-tooltips.css';
 import './ux-actions-dialogs.css';
 import './ux-v21.css';
+import './ux-compact-now.css';
 
 const ANTI_FOUC_THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('mohasba-theme');if(t!=='dark'&&t!=='light'){t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;var rawFs=localStorage.getItem('mohasba.font-scale.prefs');if(rawFs){var fs=JSON.parse(rawFs);if(fs&&typeof fs==='object'){var app=100;if(fs.appScale!==null&&fs.appScale!==undefined&&fs.appScale!==''){var nA=Number(fs.appScale);if(isFinite(nA)){app=Math.min(130,Math.max(90,Math.round(nA/5)*5));}}var wk=null;if(fs.weekScale!==null&&fs.weekScale!==undefined&&fs.weekScale!==''){var nW=Number(fs.weekScale);if(isFinite(nW)){wk=Math.min(160,Math.max(90,Math.round(nW/5)*5));}}document.documentElement.style.setProperty('--app-font-scale',String(app/100));document.documentElement.style.setProperty('--week-font-ratio',wk===null?'1':String(Number((wk/app).toFixed(4))));}}}catch(e){}})();`;
 

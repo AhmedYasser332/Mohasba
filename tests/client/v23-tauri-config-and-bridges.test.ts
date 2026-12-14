@@ -29,6 +29,14 @@ const POPUP_PERMS_PATH = resolve(
   process.cwd(),
   'src-tauri/permissions/alarm-popup-commands.toml',
 );
+const NSIS_HOOKS_PATH = resolve(
+  process.cwd(),
+  'src-tauri/nsis/installer-hooks.nsh',
+);
+const DESKTOP_ICO_PATH = resolve(
+  process.cwd(),
+  'src-tauri/icons/icon.ico',
+);
 
 const g = globalThis as Record<string, unknown>;
 const origWindow = g.window;
@@ -109,6 +117,46 @@ describe('v2.3 Tauri v2 Config Security Pins & Cross-Origin Token Isolation', ()
     expect(popupWin?.height).toBeGreaterThanOrEqual(330);
     expect(baseConf.plugins?.updater?.windows?.installMode).toBe('passive');
     expect(baseConf.plugins?.updater?.endpoints?.[0]).toContain('latest.json');
+  });
+
+  it('keeps productName Mohasba and configures UTF-8 BOM bilingual NSIS Start Menu hooks and brand icon', () => {
+    const baseConf = JSON.parse(readFileSync(TAURI_CONF_PATH, 'utf8')) as {
+      productName?: string;
+      bundle?: {
+        windows?: {
+          nsis?: {
+            installerHooks?: string;
+            installerIcon?: string;
+          };
+        };
+      };
+    };
+
+    expect(baseConf.productName).toBe('Mohasba');
+    expect(baseConf.bundle?.windows?.nsis?.installerHooks).toBe('./nsis/installer-hooks.nsh');
+    expect(baseConf.bundle?.windows?.nsis?.installerIcon).toBe('icons/icon.ico');
+
+    const rawBytes = readFileSync(NSIS_HOOKS_PATH);
+    // NSIS 3.x Unicode requires UTF-8 BOM (EF BB BF) for Arabic string literals
+    expect(rawBytes[0]).toBe(0xef);
+    expect(rawBytes[1]).toBe(0xbb);
+    expect(rawBytes[2]).toBe(0xbf);
+
+    const nshText = rawBytes.subarray(3).toString('utf8');
+    expect(nshText).toContain('!macro NSIS_HOOK_POSTINSTALL');
+    expect(nshText).toContain('!macro NSIS_HOOK_POSTUNINSTALL');
+    expect(nshText).toContain('!macroend');
+    expect(nshText).toContain('SetOutPath "$INSTDIR"');
+    expect(nshText).toContain('${MAINBINARYNAME}.exe');
+    expect(nshText).toContain('!insertmacro SetLnkAppUserModelId "$SMPROGRAMS\\جدول المحاسبة.lnk"');
+    expect(nshText).toContain('Delete "$SMPROGRAMS\\جدول المحاسبة.lnk"');
+
+    const icoBytes = readFileSync(DESKTOP_ICO_PATH);
+    expect(icoBytes.length).toBeGreaterThan(4096);
+    // ICO header: reserved=0x0000, type=0x0001 (icon), count >= 4 resolutions
+    expect(icoBytes.readUInt16LE(0)).toBe(0);
+    expect(icoBytes.readUInt16LE(2)).toBe(1);
+    expect(icoBytes.readUInt16LE(4)).toBeGreaterThanOrEqual(4);
   });
 
   it('enforces least-privilege capabilities on main and alarm-popup windows', () => {

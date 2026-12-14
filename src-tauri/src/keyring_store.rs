@@ -16,10 +16,19 @@ pub struct KeyringProbeResult {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredTokenPayload {
     pub token: String,
     pub device_id: Option<String>,
+}
+
+impl std::fmt::Debug for StoredTokenPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredTokenPayload")
+            .field("token", &"[REDACTED]")
+            .field("device_id", &self.device_id)
+            .finish()
+    }
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -366,5 +375,16 @@ mod tests {
             keyring_get_with_store(&store, &staging_key).unwrap(),
             Some(staging_payload)
         );
+    }
+
+    #[test]
+    fn stored_token_payload_debug_redacts_secret_token() {
+        let payload = StoredTokenPayload {
+            token: "mhb_dev.ultra_secret_bearer_token".to_string(),
+            device_id: Some("dev-123".to_string()),
+        };
+        let formatted = format!("{payload:?}");
+        assert!(formatted.contains("[REDACTED]"));
+        assert!(!formatted.contains("ultra_secret_bearer_token"));
     }
 }

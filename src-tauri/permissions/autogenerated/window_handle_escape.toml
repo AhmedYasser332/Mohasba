@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-window-handle-escape"
+description = "Enables the window_handle_escape command without any pre-configured scope."
+commands.allow = ["window_handle_escape"]
+
+[[permission]]
+identifier = "deny-window-handle-escape"
+description = "Denies the window_handle_escape command without any pre-configured scope."
+commands.deny = ["window_handle_escape"]

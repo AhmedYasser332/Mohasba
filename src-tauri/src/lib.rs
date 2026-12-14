@@ -6,6 +6,7 @@ pub mod prefs;
 pub mod scheduler;
 pub mod tray;
 pub mod updater;
+pub mod window_controls;
 pub mod window_state;
 
 use crate::hotkeys::{register_initial_hotkeys, HotkeysState};
@@ -14,11 +15,16 @@ use crate::prefs::{
     load_prefs_from_disk, AppDesktopState, ALARM_POPUP_WINDOW_LABEL, MAIN_WINDOW_LABEL,
 };
 use crate::scheduler::SchedulerState;
-use crate::tray::{setup_tray, show_and_focus_main};
+use crate::tray::setup_tray;
+use crate::window_controls::{
+    apply_active_mode_zoom, handle_compact_blur_event, open_full_main,
+};
 use crate::window_state::{
-    restore_main_window_geometry, schedule_geometry_save, WindowStateSaver,
+    flush_visible_geometry_sync, restore_main_window_geometry, schedule_geometry_save,
+    WindowStateSaver,
 };
 use std::sync::atomic::Ordering;
+use tauri::webview::PageLoadEvent;
 use tauri::{Manager, WindowEvent};
 
 fn should_start_hidden(args: &[String], autostart_hidden: bool) -> bool {
@@ -35,7 +41,7 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_and_focus_main(app);
+            open_full_main(app);
         }));
     }
 
@@ -85,6 +91,7 @@ pub fn run() {
 
             if let Some(main_win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 let should_maximize = restore_main_window_geometry(app.handle(), &main_win);
+                let _ = apply_active_mode_zoom(app.handle(), &main_win);
 
                 let cli_args: Vec<String> = std::env::args().collect();
                 if should_start_hidden(&cli_args, loaded_prefs.autostart_hidden) {
@@ -102,6 +109,16 @@ pub fn run() {
 
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            if webview.label() == MAIN_WINDOW_LABEL
+                && matches!(payload.event(), PageLoadEvent::Finished)
+            {
+                let app = webview.app_handle();
+                if let Some(main_win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = apply_active_mode_zoom(app, &main_win);
+                }
+            }
+        })
         .on_window_event(|window, event| {
             let label = window.label();
             if label == MAIN_WINDOW_LABEL {
@@ -117,14 +134,21 @@ pub fn run() {
                         if !quitting {
                             api.prevent_close();
                             if close_to_tray {
+                                flush_visible_geometry_sync(window.app_handle());
                                 let _ = window.hide();
                             } else {
                                 crate::tray::perform_clean_quit(window.app_handle());
                             }
                         }
                     }
-                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                        schedule_geometry_save(window.app_handle());
+                    WindowEvent::Moved(_) => {
+                        schedule_geometry_save(window.app_handle(), false);
+                    }
+                    WindowEvent::Resized(_) => {
+                        schedule_geometry_save(window.app_handle(), true);
+                    }
+                    WindowEvent::Focused(false) => {
+                        handle_compact_blur_event(window.app_handle());
                     }
                     _ => {}
                 }
@@ -164,6 +188,13 @@ pub fn run() {
             tray::hide_main_to_tray,
             tray::take_pending_desktop_action,
             tray::tray_update_summary,
+            tray::tray_update_neutral_state,
+            window_controls::window_get_state,
+            window_controls::window_set_zoom,
+            window_controls::window_toggle_fullscreen,
+            window_controls::window_handle_escape,
+            window_controls::window_enter_compact_now,
+            window_controls::window_exit_compact_now,
             scheduler::get_scheduler_session_epoch,
             scheduler::sync_scheduler_snapshot,
             scheduler::clear_scheduler_state,

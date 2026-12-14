@@ -23,12 +23,36 @@ import type {
 
 export type NowRowKeyIntent =
   | { kind: 'move'; delta: -1 | 1 }
+  | { kind: 'move_entry'; delta: -1 | 1 }
   | { kind: 'toggle_done' }
   | { kind: 'toggle_missed' }
   | { kind: 'toggle_qadaa' }
   | { kind: 'open_percent_editor' }
   | { kind: 'toggle_disabled' }
   | { kind: 'open_editor' };
+
+const FOCUS_REQUEST_TTL_MS = 1500;
+let pendingFocusFirstUnloggedUntilMs = 0;
+
+/**
+ * Requests `NowView` to focus its first unlogged action row (or first row).
+ * Survives view mount transitions and async OS window focus wakeups via a
+ * `1500ms` module-level request token consumed once when rows are mounted.
+ */
+export function requestNowFocusFirstUnlogged(): void {
+  pendingFocusFirstUnloggedUntilMs = Date.now() + FOCUS_REQUEST_TTL_MS;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mohasba:now-focus-first-unlogged'));
+  }
+}
+
+export function hasPendingNowFocusRequest(nowMs = Date.now()): boolean {
+  return pendingFocusFirstUnloggedUntilMs > nowMs;
+}
+
+export function clearPendingNowFocusRequest(): void {
+  pendingFocusFirstUnloggedUntilMs = 0;
+}
 
 export interface MinimalKeyEventLike {
   code: string;
@@ -60,18 +84,22 @@ export function resolveNowRowKeyIntent(
     return null;
   }
 
-  if (!options.isTargetInsideActionRow || options.isTargetMenuOrListWidget) {
+  if (options.isTargetMenuOrListWidget) {
     return null;
   }
 
   if (event.code === 'ArrowDown') {
-    return { kind: 'move', delta: 1 };
+    return options.isTargetInsideActionRow
+      ? { kind: 'move', delta: 1 }
+      : { kind: 'move_entry', delta: 1 };
   }
   if (event.code === 'ArrowUp') {
-    return { kind: 'move', delta: -1 };
+    return options.isTargetInsideActionRow
+      ? { kind: 'move', delta: -1 }
+      : { kind: 'move_entry', delta: -1 };
   }
 
-  if (!options.hasFocusedRow) return null;
+  if (!options.isTargetInsideActionRow || !options.hasFocusedRow) return null;
 
   if (event.code === 'Space') {
     if (options.isTargetNestedInteractive) return null;
@@ -114,8 +142,9 @@ export function computeNextRovingIndex(
 function isEditableOrModalActive(target: EventTarget | null): boolean {
   if (
     typeof document !== 'undefined' &&
-    document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !==
-      null
+    document.querySelector(
+      'dialog[open], [role="dialog"], [role="alertdialog"], #sync-popover-panel, .bell-popover, [data-popover-open="true"]',
+    ) !== null
   ) {
     return true;
   }
@@ -455,16 +484,42 @@ export function useNowKeyboard({
       void onBulkPeriod(targetPeriod.id, targetPeriod.side, !fullDayMode);
     };
 
-    const onFocusFirstUnlogged = () => {
+    const tryFocusFirstUnloggedNow = (): boolean => {
+      const rows = queryVisibleRowElements();
+      if (rows.length === 0) return false;
+      const firstUnlogged =
+        rows.find((row) => row.getAttribute('data-unlogged') === 'true') ??
+        rows[0];
+      focusRowElement(firstUnlogged);
+      clearPendingNowFocusRequest();
+      return true;
+    };
+
+    const scheduleFocusFirstUnlogged = () => {
       requestAnimationFrame(() => {
-        const rows = queryVisibleRowElements();
-        if (rows.length === 0) return;
-        const firstUnlogged =
-          rows.find((row) => row.getAttribute('data-unlogged') === 'true') ??
-          rows[0];
-        focusRowElement(firstUnlogged);
+        if (tryFocusFirstUnloggedNow()) {
+          // If OS window focus is still settling right after hotkey wake, re-assert once on `focus`
+          if (typeof document !== 'undefined' && !document.hasFocus()) {
+            const onWinFocus = () => {
+              window.removeEventListener('focus', onWinFocus);
+              requestAnimationFrame(() => {
+                tryFocusFirstUnloggedNow();
+              });
+            };
+            window.addEventListener('focus', onWinFocus, { once: true });
+          }
+        }
       });
     };
+
+    const onFocusFirstUnlogged = () => {
+      scheduleFocusFirstUnlogged();
+    };
+
+    // Consume pending focus request if `NowView` mounted right after `open_now` / Compact entry
+    if (hasPendingNowFocusRequest()) {
+      scheduleFocusFirstUnlogged();
+    }
 
     window.addEventListener('mohasba:now-bulk-mosque', onBulkMosqueShortcut);
     window.addEventListener('mohasba:now-bulk-period', onBulkPeriodShortcut);
@@ -487,6 +542,7 @@ export function useNowKeyboard({
       );
     };
   }, [
+    actions.length,
     entityMenu,
     focusRowElement,
     fullDayMode,
@@ -496,6 +552,7 @@ export function useNowKeyboard({
     queryVisibleRowElements,
     renamingTarget,
     resolveBulkTargetPeriod,
+    scopeKey,
   ]);
 
   useEffect(() => {
@@ -536,6 +593,17 @@ export function useNowKeyboard({
         isTargetMenuOrListWidget: isMenuOrListWidget(e.target),
       });
       if (!intent) return;
+
+      if (intent.kind === 'move_entry') {
+        e.preventDefault();
+        const entryRow =
+          intent.delta === 1
+            ? (rows.find((row) => row.getAttribute('data-unlogged') === 'true') ??
+              rows[0])
+            : rows[rows.length - 1];
+        focusRowElement(entryRow);
+        return;
+      }
 
       if (intent.kind === 'move') {
         e.preventDefault();

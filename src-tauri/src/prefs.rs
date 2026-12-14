@@ -1,13 +1,16 @@
 use crate::fs_atomic::{read_json_or_default, write_json_atomic};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const ALARM_POPUP_WINDOW_LABEL: &str = "alarm-popup";
 pub const DESKTOP_PREFS_FILENAME: &str = "desktop-prefs.json";
+pub const MIN_ZOOM_PERCENT: u16 = 70;
+pub const MAX_ZOOM_PERCENT: u16 = 175;
+pub const DEFAULT_ZOOM_PERCENT: u16 = 100;
 
 /// Defense-in-depth window label check enforced inside every privileged main-only command
 /// in addition to Tauri v2's `AppManifest::commands` + `capabilities/default.json` ACL.
@@ -20,6 +23,32 @@ pub fn ensure_main_window(window: &WebviewWindow) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowMode {
+    #[default]
+    Full,
+    CompactNow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NeutralTrayStatusKind {
+    #[default]
+    Locked,
+    Idle,
+    Complete,
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NeutralTrayState {
+    pub state: NeutralTrayStatusKind,
+    pub unlogged_count: u32,
+    pub period_end_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -66,6 +95,10 @@ pub struct DesktopPrefs {
     pub hotkeys: DesktopHotkeysConfig,
     pub auto_download_updates: bool,
     pub auto_install_on_quit: bool,
+    pub zoom_percent: u16,
+    pub now_compact_mode: bool,
+    pub compact_always_on_top: bool,
+    pub compact_hide_on_blur: bool,
 }
 
 impl Default for DesktopPrefs {
@@ -85,6 +118,10 @@ impl Default for DesktopPrefs {
             hotkeys: DesktopHotkeysConfig::default(),
             auto_download_updates: true,
             auto_install_on_quit: true,
+            zoom_percent: DEFAULT_ZOOM_PERCENT,
+            now_compact_mode: true,
+            compact_always_on_top: true,
+            compact_hide_on_blur: false,
         }
     }
 }
@@ -97,6 +134,7 @@ impl DesktopPrefs {
         self.idle_threshold_min = self.idle_threshold_min.clamp(1, 60);
         self.volume_percent = self.volume_percent.clamp(10, 100);
         self.fade_in_sec = self.fade_in_sec.clamp(0, 30);
+        self.zoom_percent = self.zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
         self.custom_sound_file = self.custom_sound_file.and_then(|f| {
             let trimmed = f.trim().to_string();
             if trimmed.is_empty()
@@ -128,6 +166,17 @@ pub struct AppDesktopState {
     pub pending_maximize: AtomicBool,
     pub mute_until_ms: Mutex<Option<i64>>,
     pub tray_status_label: Mutex<String>,
+    pub tray_neutral_state: Mutex<Option<NeutralTrayState>>,
+    pub transition_lock: Mutex<()>,
+    pub window_mode: Mutex<WindowMode>,
+    pub transition_suppress_until_ms: AtomicI64,
+    pub compact_shown_at_ms: AtomicI64,
+    pub zoom_save_seq: AtomicU64,
+    pub last_applied_zoom_key: AtomicU32,
+    /// Serializes all `desktop-prefs.json` disk writes so debounced zoom / compact-mode
+    /// background saves always persist the freshest in-memory snapshot in strict FIFO order.
+    /// Lock ordering invariant: ALWAYS acquire `prefs_disk_lock` BEFORE `prefs`.
+    pub prefs_disk_lock: Mutex<()>,
 }
 
 impl Default for AppDesktopState {
@@ -139,8 +188,29 @@ impl Default for AppDesktopState {
             quit_or_install_in_progress: AtomicBool::new(false),
             pending_maximize: AtomicBool::new(false),
             mute_until_ms: Mutex::new(None),
-            tray_status_label: Mutex::new("جدول المحاسبة — جاهز".to_string()),
+            tray_status_label: Mutex::new("جدول المحاسبة".to_string()),
+            tray_neutral_state: Mutex::new(None),
+            transition_lock: Mutex::new(()),
+            window_mode: Mutex::new(WindowMode::Full),
+            transition_suppress_until_ms: AtomicI64::new(0),
+            compact_shown_at_ms: AtomicI64::new(0),
+            zoom_save_seq: AtomicU64::new(0),
+            last_applied_zoom_key: AtomicU32::new(0),
+            prefs_disk_lock: Mutex::new(()),
         }
+    }
+}
+
+impl AppDesktopState {
+    pub fn current_window_mode(&self) -> WindowMode {
+        self.window_mode
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(WindowMode::Full)
+    }
+
+    pub fn is_in_transition_suppression(&self, now_ms: i64) -> bool {
+        now_ms < self.transition_suppress_until_ms.load(Ordering::SeqCst)
     }
 }
 
@@ -162,6 +232,23 @@ pub fn load_prefs_from_disk(app: &AppHandle) -> DesktopPrefs {
 pub fn save_prefs_to_disk(app: &AppHandle, prefs: &DesktopPrefs) -> Result<(), String> {
     let path = prefs_file_path(app)?;
     write_json_atomic(&path, prefs)
+}
+
+/// Serializes disk persistence by acquiring `prefs_disk_lock` first, snapshotting the *current*
+/// in-memory `DesktopPrefs` right before writing, and writing atomically while holding the disk
+/// lock so background zoom/compact saves can never clobber newer settings or rename out of order.
+pub fn save_current_prefs_serialized(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppDesktopState>();
+    let _disk_guard = state
+        .prefs_disk_lock
+        .lock()
+        .map_err(|_| "prefs_disk_lock mutex poisoned".to_string())?;
+    let latest = state
+        .prefs
+        .lock()
+        .map_err(|_| "DesktopPrefs mutex poisoned".to_string())?
+        .clone();
+    save_prefs_to_disk(app, &latest)
 }
 
 #[tauri::command]
@@ -195,16 +282,23 @@ pub fn desktop_prefs_set(
     prefs: DesktopPrefs,
 ) -> Result<DesktopPrefs, String> {
     ensure_main_window(&window)?;
+    let _disk_guard = state
+        .prefs_disk_lock
+        .lock()
+        .map_err(|_| "prefs_disk_lock mutex poisoned".to_string())?;
     let mut guard = state
         .prefs
         .lock()
         .map_err(|_| "DesktopPrefs mutex poisoned".to_string())?;
 
-    // Preserve hotkeys, custom_sound_file & theme under lock so their dedicated commands remain sole writers.
+    // Preserve fields owned by dedicated commands so settings saves never clobber live
+    // theme, hotkeys, custom sound, zoom level, or stateful Compact-Now preference.
     let mut clean = prefs.sanitized();
     clean.theme = guard.theme.clone();
     clean.hotkeys = guard.hotkeys.clone();
     clean.custom_sound_file = guard.custom_sound_file.clone();
+    clean.zoom_percent = guard.zoom_percent;
+    clean.now_compact_mode = guard.now_compact_mode;
 
     #[cfg(desktop)]
     let os_autostart_toggled = {
@@ -241,7 +335,26 @@ pub fn desktop_prefs_set(
         return Err(err);
     }
 
+    let aot_pref = clean.compact_always_on_top;
     *guard = clean.clone();
+    drop(guard);
+    drop(_disk_guard);
+
+    // Apply Always-on-Top live on the main thread under non-blocking `try_lock` so we never
+    // deadlock Wry or race against `exit_compact_now`.
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let desktop_state = app_handle.state::<AppDesktopState>();
+        let Ok(_tx_guard) = desktop_state.transition_lock.try_lock() else {
+            return;
+        };
+        if desktop_state.current_window_mode() == WindowMode::CompactNow {
+            if let Some(main_win) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                let _ = main_win.set_always_on_top(aot_pref);
+            }
+        }
+    });
+
     Ok(clean)
 }
 
@@ -258,6 +371,10 @@ pub fn desktop_prefs_set_theme(
     } else {
         "light".to_string()
     };
+    let _disk_guard = state
+        .prefs_disk_lock
+        .lock()
+        .map_err(|_| "prefs_disk_lock mutex poisoned".to_string())?;
     let mut guard = state
         .prefs
         .lock()
@@ -270,6 +387,7 @@ pub fn desktop_prefs_set_theme(
     save_prefs_to_disk(&app, &updated)?;
     *guard = updated;
     drop(guard);
+    drop(_disk_guard);
 
     if let Some(scheduler) = app.try_state::<crate::scheduler::SchedulerState>() {
         scheduler.emit_active_alarm_theme_update(&app, &normalized);
@@ -288,6 +406,7 @@ mod tests {
             idle_threshold_min: 0,
             volume_percent: 255,
             fade_in_sec: 90,
+            zoom_percent: 400,
             custom_sound_file: Some("../etc/passwd".to_string()),
             ..DesktopPrefs::default()
         };
@@ -296,6 +415,26 @@ mod tests {
         assert_eq!(clean.idle_threshold_min, 1);
         assert_eq!(clean.volume_percent, 100);
         assert_eq!(clean.fade_in_sec, 30);
+        assert_eq!(clean.zoom_percent, MAX_ZOOM_PERCENT);
         assert_eq!(clean.custom_sound_file, None);
+
+        let low_zoom = DesktopPrefs {
+            zoom_percent: 20,
+            ..DesktopPrefs::default()
+        }
+        .sanitized();
+        assert_eq!(low_zoom.zoom_percent, MIN_ZOOM_PERCENT);
+    }
+
+    #[test]
+    fn legacy_v231_prefs_json_deserializes_with_v232_defaults() {
+        let legacy = r#"{"theme":"dark","closeToTray":true,"escHidesToTray":true}"#;
+        let parsed: DesktopPrefs = serde_json::from_str(legacy).expect("deserialize legacy prefs");
+        assert_eq!(parsed.theme, "dark");
+        assert!(parsed.esc_hides_to_tray);
+        assert_eq!(parsed.zoom_percent, 100);
+        assert!(parsed.now_compact_mode);
+        assert!(parsed.compact_always_on_top);
+        assert!(!parsed.compact_hide_on_blur);
     }
 }

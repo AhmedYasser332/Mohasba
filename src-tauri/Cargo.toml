@@ -1,11 +1,11 @@
 [package]
 name = "mohasba-desktop"
-version = "2.3.1"
+version = "2.3.2"
 description = "جدول المحاسبة — تطبيق سطح المكتب المستقل (Mohasba Tracker Desktop)"
 authors = ["Ahmed Yasser"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.78"
+rust-version = "1.82"
 
 [lib]
 name = "mohasba_desktop_lib"
@@ -52,3 +52,10 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"

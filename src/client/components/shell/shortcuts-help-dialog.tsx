@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   MATRIX_GRID_SHORTCUTS,
   SHORTCUT_DEFINITIONS,
@@ -10,6 +10,12 @@ import {
   type KeyboardShortcutsMap,
   type KnownShortcutActionId,
 } from '@/domain';
+import {
+  DEFAULT_DESKTOP_PREFS,
+  getHotkeysStatus,
+  type DesktopHotkeysConfig,
+} from '../../runtime/tauri/tauri-desktop-prefs';
+import { isTauriDesktopRuntime } from '../../runtime/tauri/tauri-invoke';
 import { AppDialog } from '../app-dialog';
 import { IconCross, IconKeyboard } from '../icons';
 import { Tooltip } from '../tooltip';
@@ -31,6 +37,37 @@ export function ShortcutsHelpDialog({
   isCtrlCommaBoundElsewhere,
   onNavigateSettings,
 }: ShortcutsHelpDialogProps) {
+  const isDesktop = isTauriDesktopRuntime();
+  const [desktopHotkeys, setDesktopHotkeys] = useState<DesktopHotkeysConfig>(
+    DEFAULT_DESKTOP_PREFS.hotkeys,
+  );
+
+  useEffect(() => {
+    if (!open || !isDesktop) return;
+    let active = true;
+    void getHotkeysStatus()
+      .then((res) => {
+        if (active && res?.config) {
+          setDesktopHotkeys(res.config);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isDesktop, open]);
+
+  const renderBindingCaps = (shortcut: string | null) => {
+    if (!shortcut) {
+      return <span className="panel-meta">غير معيّن</span>;
+    }
+    return shortcut.split('+').map((cap, idx) => (
+      <kbd key={`${shortcut}-${idx}`} className="kbd-cap nums">
+        {cap.trim()}
+      </kbd>
+    ));
+  };
+
   return (
     <AppDialog
       open={open}
@@ -176,6 +213,69 @@ export function ShortcutsHelpDialog({
             <span>التعديل السريع للخانة أو العمل أو الفترة</span>
             <span className="panel-meta">كليك يمين</span>
           </div>
+          {isDesktop && (
+            <>
+              <div
+                className="shortcut-help-section-heading"
+                style={{
+                  marginTop: 12,
+                  fontWeight: 600,
+                  fontSize: '0.82rem',
+                  color: 'var(--ink-secondary)',
+                }}
+                data-testid="shortcuts-desktop-section"
+              >
+                اختصارات تطبيق سطح المكتب
+              </div>
+              <div className="shortcut-help-row">
+                <div className="flex flex-col gap-0.5">
+                  <span>فتح «الآن» السريع (عائم أو كامل حسب آخر وضع)</span>
+                  <span className="panel-meta">يعمل من أي تطبيق آخر على الحاسوب</span>
+                </div>
+                <span className="kbd-group" dir="ltr">
+                  {renderBindingCaps(desktopHotkeys.openNow)}
+                </span>
+              </div>
+              <div className="shortcut-help-row">
+                <div className="flex flex-col gap-0.5">
+                  <span>إظهار / إخفاء / توسيع نافذة التطبيق الكاملة</span>
+                  <span className="panel-meta">يوسّع النافذة العائمة أو يبدّل الإظهار</span>
+                </div>
+                <span className="kbd-group" dir="ltr">
+                  {renderBindingCaps(desktopHotkeys.toggleWindow)}
+                </span>
+              </div>
+              <div className="shortcut-help-row">
+                <span>فتح «نظرة واحدة» في الجدول الأسبوعي</span>
+                <span className="kbd-group" dir="ltr">
+                  {renderBindingCaps(desktopHotkeys.openOneGlance)}
+                </span>
+              </div>
+              <div className="shortcut-help-row">
+                <span>تبديل وضع ملء الشاشة</span>
+                <span className="kbd-group" dir="ltr">
+                  <kbd className="kbd-cap nums">F11</kbd>
+                </span>
+              </div>
+              <div className="shortcut-help-row">
+                <span>تكبير / تصغير / إعادة تعيين حجم العرض</span>
+                <span className="kbd-group" dir="ltr">
+                  <kbd className="kbd-cap nums">Ctrl</kbd>
+                  <kbd className="kbd-cap nums">+</kbd>
+                  <span className="panel-meta">/</span>
+                  <kbd className="kbd-cap nums">-</kbd>
+                  <span className="panel-meta">/</span>
+                  <kbd className="kbd-cap nums">0</kbd>
+                </span>
+              </div>
+              <div className="shortcut-help-row">
+                <span>الخروج من ملء الشاشة أو إخفاء النافذة العائمة للصينية</span>
+                <span className="kbd-group" dir="ltr">
+                  <kbd className="kbd-cap nums">Esc</kbd>
+                </span>
+              </div>
+            </>
+          )}
         </div>
       </div>
       <div className="dialog-foot shortcuts-dialog-foot">

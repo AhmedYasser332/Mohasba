@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-window-enter-compact-now"
+description = "Enables the window_enter_compact_now command without any pre-configured scope."
+commands.allow = ["window_enter_compact_now"]
+
+[[permission]]
+identifier = "deny-window-enter-compact-now"
+description = "Denies the window_enter_compact_now command without any pre-configured scope."
+commands.deny = ["window_enter_compact_now"]

@@ -35,6 +35,7 @@ import type { BellInboxTab } from './bell-inbox';
 import { CelebrationLayer } from './celebration-layer';
 import type { CellEditorTarget } from './cell-editor-dialog';
 import { EpochMismatchDialog } from './epoch-mismatch-dialog';
+import { ShellHeaderBar } from './shell/shell-header-bar';
 import { DesktopRuntimeBridge } from './shell/desktop-runtime-bridge';
 import { DesktopSidebarRail } from './shell/desktop-sidebar-rail';
 import { MobileBottomNav } from './shell/mobile-bottom-nav';
@@ -49,9 +50,11 @@ import {
 } from './shell/shell-nav-config';
 import { ShortcutsHelpDialog } from './shell/shortcuts-help-dialog';
 import { SignupRecoveryCodesDialog } from './shell/signup-recovery-codes-dialog';
-import { TopBarHeader } from './shell/top-bar-header';
 import { FloatingStatusToast, UndoToast } from './shell/undo-toast';
+import { useDesktopWindowControls } from './shell/use-desktop-window-controls';
 import { useGlobalShortcuts } from './shell/use-global-shortcuts';
+import { isTauriDesktopRuntime } from '../runtime/tauri/tauri-invoke';
+import { hideMainToTray } from '../runtime/tauri/tauri-desktop-prefs';
 import { useShellNavigation } from './shell/use-shell-navigation';
 import { WorkspaceBanners } from './shell/workspace-banners';
 import { WorkspaceViewRouter } from './shell/workspace-view-router';
@@ -205,22 +208,6 @@ export function MohasbaAppShell() {
     applyFontScaleToDocument(fontScalePrefs);
   }, [fontScalePrefs]);
 
-  useLayoutEffect(() => {
-    const el = topBarRef.current;
-    if (!el || typeof document === 'undefined') return;
-    const syncTopBarHeight = () => {
-      const h = Math.floor(el.getBoundingClientRect().height);
-      if (h > 0) {
-        document.documentElement.style.setProperty('--top-bar-h', `${h}px`);
-      }
-    };
-    syncTopBarHeight();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncTopBarHeight);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [fontScalePrefs.appScale, showWorkspaceViews]);
-
   const clearShellNotices = useCallback(() => {
     setShellMessage(null);
     setShellMessageAutoClear(false);
@@ -243,6 +230,31 @@ export function MohasbaAppShell() {
     importBackupChunk,
     refreshBootstrap,
   });
+
+  const desktopWin = useDesktopWindowControls({
+    hydrated,
+    authStatus,
+    showWorkspaceViews,
+    onNavigate: nav.handleNavigate,
+    onNavigateInternalHref: nav.navigateInternalHref,
+    onTourNavigate: nav.handleTourNavigate,
+  });
+
+  useLayoutEffect(() => {
+    const el = topBarRef.current;
+    if (!el || typeof document === 'undefined') return;
+    const syncTopBarHeight = () => {
+      const h = Math.floor(el.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty('--top-bar-h', `${h}px`);
+      }
+    };
+    syncTopBarHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncTopBarHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [desktopWin.isCompactNow, fontScalePrefs.appScale, showWorkspaceViews]);
 
   const effectiveShortcuts = useMemo(
     () => resolveEffectiveShortcuts(settings?.keyboard_shortcuts),
@@ -290,10 +302,13 @@ export function MohasbaAppShell() {
   );
 
   const handleOpenChangelog = useCallback(() => {
+    if (desktopWin.isCompactNow) {
+      desktopWin.exitCompactNow(false);
+    }
     setSyncPopoverOpen(false);
     setBellTab('whats_new');
     setBellOpen(true);
-  }, []);
+  }, [desktopWin]);
 
   const handleCheckForUpdates = useCallback(() => {
     void checkAppForUpdates(swUpdateAvailable).then((outcome) => {
@@ -434,7 +449,7 @@ export function MohasbaAppShell() {
     toggleTheme,
     triggerManualSync,
     handleSetOneGlance,
-    handleNavigate: nav.handleNavigate,
+    handleNavigate: desktopWin.handleShellNavigate,
     updateUrlState: nav.updateUrlState,
     handleUndoClick,
     undoLastAction,
@@ -584,27 +599,36 @@ export function MohasbaAppShell() {
       tutorialCompletedAt: settings.tutorial_completed_at ?? null,
     });
 
+  const canEnterCompactNow =
+    isTauriDesktopRuntime() &&
+    showWorkspaceViews &&
+    !desktopWin.isCompactNow &&
+    nav.effectiveUrlState.view === 'now';
+
   return (
     <div
       className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${
         isOverviewActive ? 'overview-active' : ''
-      } ${!showWorkspaceViews ? 'no-chrome' : ''}`}
+      } ${!showWorkspaceViews ? 'no-chrome' : ''} ${
+        desktopWin.isCompactNow ? 'desktop-compact-now' : ''
+      }`}
     >
-      {showWorkspaceViews && (
+      {showWorkspaceViews && !desktopWin.isCompactNow && (
         <DesktopSidebarRail
           activeView={nav.effectiveUrlState.view}
           qadaaCount={qadaaCount}
           currentUser={currentUser}
           signingOut={signingOut}
           onCollapseSidebar={() => setSidebarCollapsed(true)}
-          onNavigate={(view) => nav.handleNavigate(view)}
+          onNavigate={desktopWin.handleShellNavigate}
           onOpenShortcutsHelp={() => setShortcutsHelpOpen(true)}
           onSignOut={handleRailSignOut}
         />
       )}
 
       <div className="main-col">
-        <TopBarHeader
+        <ShellHeaderBar
+          isCompactNow={desktopWin.isCompactNow}
           topBarRef={topBarRef}
           showWorkspaceViews={showWorkspaceViews}
           pageTitle={
@@ -630,8 +654,20 @@ export function MohasbaAppShell() {
           attentionItems={attentionItems}
           actionsById={actionsById}
           onOpenSidebar={() => setSidebarCollapsed(false)}
+          onEnterCompactNow={
+            canEnterCompactNow
+              ? () => {
+                  setBellOpen(false);
+                  desktopWin.enterCompactNow(true);
+                }
+              : undefined
+          }
+          onExpandToFull={() => desktopWin.exitCompactNow(true)}
+          onHideToTray={() => {
+            void hideMainToTray();
+          }}
           onToggleTheme={toggleTheme}
-          onNavigateHref={nav.navigateInternalHref}
+          onNavigateHref={desktopWin.handleShellNavigateHref}
           onTriggerManualSync={() => {
             void triggerManualSync(false);
           }}
@@ -712,7 +748,7 @@ export function MohasbaAppShell() {
           )}
 
           {showWorkspaceViews && (
-            <AnnouncementBanner onNavigateHref={nav.navigateInternalHref} />
+            <AnnouncementBanner onNavigateHref={desktopWin.handleShellNavigateHref} />
           )}
 
           {showWorkspaceViews && (
@@ -723,7 +759,7 @@ export function MohasbaAppShell() {
               todayIslamicDate={todayIslamicDate}
               oneGlanceMode={oneGlanceMode}
               onUpdateUrlState={nav.updateUrlState}
-              onNavigate={nav.handleNavigate}
+              onNavigate={desktopWin.handleShellNavigate}
               onSetOneGlanceMode={handleSetOneGlance}
               onConsumeInitialSection={nav.handleConsumeInitialSection}
               onOpenChangelog={handleOpenChangelog}
@@ -748,11 +784,11 @@ export function MohasbaAppShell() {
         </main>
       </div>
 
-      {showWorkspaceViews && (
+      {showWorkspaceViews && !desktopWin.isCompactNow && (
         <MobileBottomNav
           activeView={nav.effectiveUrlState.view}
           qadaaCount={qadaaCount}
-          onNavigate={nav.handleNavigate}
+          onNavigate={desktopWin.handleShellNavigate}
         />
       )}
 
@@ -767,7 +803,7 @@ export function MohasbaAppShell() {
       {!isEpochModalActive && (
         <OnboardingTutorial
           activeView={nav.effectiveUrlState.view}
-          onNavigateView={nav.handleTourNavigate}
+          onNavigateView={desktopWin.handleShellTourNavigate}
         />
       )}
 
@@ -809,7 +845,7 @@ export function MohasbaAppShell() {
         effectiveShortcuts={effectiveShortcuts}
         savedShortcuts={settings?.keyboard_shortcuts}
         isCtrlCommaBoundElsewhere={isCtrlCommaBoundElsewhere}
-        onNavigateSettings={() => nav.handleNavigate('settings')}
+        onNavigateSettings={() => desktopWin.handleShellNavigate('settings')}
       />
 
       {authStatus === 'unlocked' && epochMismatch !== null && (
@@ -819,7 +855,7 @@ export function MohasbaAppShell() {
       <AnnouncementModal
         open={showAnnouncementModal}
         announcement={activeModalAnnouncement}
-        onNavigateHref={nav.navigateInternalHref}
+        onNavigateHref={desktopWin.handleShellNavigateHref}
         onDismiss={(id) => {
           void markBellRead({ dismiss_announcement_ids: [id] });
         }}
@@ -838,9 +874,9 @@ export function MohasbaAppShell() {
 
       <ClientUpdateModal />
       <DesktopRuntimeBridge
-        onNavigate={nav.handleNavigate}
+        onNavigate={desktopWin.handleShellNavigate}
         onSetOneGlanceMode={handleSetOneGlance}
-        onNavigateInternalHref={nav.navigateInternalHref}
+        onNavigateInternalHref={desktopWin.handleShellNavigateHref}
       />
     </div>
   );

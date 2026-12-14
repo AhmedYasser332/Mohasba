@@ -6,17 +6,20 @@ pub mod types;
 use crate::fs_atomic::{read_json_or_default, write_bytes_atomic, write_json_atomic};
 use crate::prefs::{
     ensure_main_window, save_prefs_to_disk, AppDesktopState, DesktopAction, DesktopPrefs,
-    ALARM_POPUP_WINDOW_LABEL, MAIN_WINDOW_LABEL,
+    NeutralTrayState, ALARM_POPUP_WINDOW_LABEL, MAIN_WINDOW_LABEL,
 };
 use crate::scheduler::audio::{
     resolve_sound_paths, validate_custom_sound_bytes, AudioPlayerHandle, MAX_CUSTOM_SOUND_BYTES,
 };
-use crate::scheduler::engine::{DirtyFlags, SchedulerCore, SchedulerEffect};
+use crate::scheduler::engine::{CandidateScope, DirtyFlags, SchedulerCore, SchedulerEffect};
 use crate::scheduler::types::{
     ActiveAlarmView, FiredLedger, FollowUpEntry, PersistedSnapshotEnvelope, QuickAlarmEntry,
     SnoozeEntry, SyncSchedulerPayload,
 };
-use crate::tray::{emit_or_queue_desktop_action, refresh_tray_menu};
+use crate::tray::{
+    queue_and_emit_desktop_action, refresh_neutral_tray_label_if_needed, refresh_tray_menu,
+};
+use crate::window_controls::open_for_deep_link;
 use chrono::Utc;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -122,7 +125,7 @@ impl SchedulerState {
         // concurrent ticks and IPC commands can never overwrite disk state out of order.
         let (persist_tx, persist_rx) = std_mpsc::channel::<PersistPayload>();
         let persist_dir = app_data_dir.clone();
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name("mohasba-scheduler-persist".to_string())
             .spawn(move || {
                 while let Ok(payload) = persist_rx.recv() {
@@ -142,7 +145,8 @@ impl SchedulerState {
                         let _ = write_json_atomic(&persist_dir.join(QUICK_ALARMS_FILE), quick);
                     }
                 }
-            });
+            })
+            .expect("failed spawning scheduler persistence thread");
 
         let audio = AudioPlayerHandle::spawn();
         let (effect_tx, mut effect_rx) = tokio_mpsc::unbounded_channel::<EffectBatch>();
@@ -192,6 +196,7 @@ impl SchedulerState {
         tauri::async_runtime::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(1));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_tray_refresh_ms: i64 = 0;
 
             loop {
                 ticker.tick().await;
@@ -205,6 +210,11 @@ impl SchedulerState {
                 }
 
                 let now_ms = Utc::now().timestamp_millis();
+                if now_ms.saturating_sub(last_tray_refresh_ms) >= 60_000 {
+                    last_tray_refresh_ms = now_ms;
+                    refresh_neutral_tray_label_if_needed(&app, now_ms);
+                }
+
                 let (prefs, mute_until_ms, mute_just_expired) =
                     read_desktop_prefs_and_reconcile_mute(&app, now_ms);
 
@@ -213,7 +223,13 @@ impl SchedulerState {
                     let needs_probe = state
                         .core
                         .lock()
-                        .map(|c| c.has_due_presence_gated_candidate(now_ms, mute_until_ms, false))
+                        .map(|c| {
+                            c.has_due_presence_gated_candidate(
+                                now_ms,
+                                mute_until_ms,
+                                CandidateScope::AllQueues,
+                            )
+                        })
                         .unwrap_or(false);
                     if needs_probe {
                         let threshold_sec = (prefs.idle_threshold_min.clamp(1, 60) as u64) * 60;
@@ -399,16 +415,25 @@ fn execute_effects_serialized(
                 let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_PRE_FIRE_REFRESH, ());
             }
             SchedulerEffect::UpdateTrayLabel(label) => {
-                if let Ok(mut guard) = app.state::<AppDesktopState>().tray_status_label.lock() {
-                    *guard = label;
+                let desktop_state = app.state::<AppDesktopState>();
+                let has_neutral = desktop_state
+                    .tray_neutral_state
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
+                if !has_neutral {
+                    if let Ok(mut guard) = desktop_state.tray_status_label.lock() {
+                        *guard = label;
+                    }
+                    refresh_tray_menu(app);
                 }
-                refresh_tray_menu(app);
             }
             SchedulerEffect::RefreshTrayMenu => {
                 refresh_tray_menu(app);
             }
             SchedulerEffect::OpenMainDeepLink(url) => {
-                emit_or_queue_desktop_action(
+                open_for_deep_link(app, &url);
+                queue_and_emit_desktop_action(
                     app,
                     DesktopAction {
                         kind: "open_deep_link".to_string(),
@@ -561,6 +586,8 @@ fn show_existing_alarm_popup_inner(
             SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
         };
         if let Ok(hwnd) = popup.hwnd() {
+            // SAFETY: `hwnd.0` is a live top-level Win32 `HWND` owned by `popup` on the main UI
+            // thread, and `ShowWindow`/`SetWindowPos` are invoked strictly with no-activate flags.
             unsafe {
                 ShowWindow(hwnd.0 as _, SW_SHOWNOACTIVATE);
                 SetWindowPos(
@@ -632,7 +659,13 @@ pub async fn sync_scheduler_snapshot(
         let needs_probe = scheduler
             .core
             .lock()
-            .map(|c| c.has_due_presence_gated_candidate(now_ms, mute_until_ms, true))
+            .map(|c| {
+                c.has_due_presence_gated_candidate(
+                    now_ms,
+                    mute_until_ms,
+                    CandidateScope::SnapshotOnly,
+                )
+            })
             .unwrap_or(false);
         if needs_probe {
             let threshold_sec = (prefs.idle_threshold_min.clamp(1, 60) as u64) * 60;
@@ -671,6 +704,14 @@ pub fn clear_scheduler_state(
         .lock()
         .map_err(|_| "Scheduler mutex poisoned".to_string())?;
     let (new_epoch, mut effects) = core.clear_state();
+    // Reset neutral tray state to Locked on logout / origin switch so no prior user status lingers.
+    let desktop_state = app.state::<AppDesktopState>();
+    if let Ok(mut neutral_guard) = desktop_state.tray_neutral_state.lock() {
+        *neutral_guard = Some(NeutralTrayState::default());
+    }
+    if let Ok(mut label_guard) = desktop_state.tray_status_label.lock() {
+        *label_guard = crate::tray::TRAY_TITLE_BASE.to_string();
+    }
     effects.push(SchedulerEffect::RefreshTrayMenu);
     scheduler.enqueue_locked(&mut core, &prefs, effects, false);
     Ok(new_epoch)
@@ -776,13 +817,32 @@ pub async fn custom_sound_pick(
     .map_err(|e| format!("Custom sound task panicked: {e}"))??;
 
     if let Some(ref filename) = picked_filename {
-        let desktop_state = app.state::<AppDesktopState>();
-        let mut prefs = desktop_state
-            .prefs
-            .lock()
-            .map_err(|_| "DesktopPrefs mutex poisoned".to_string())?;
-        prefs.custom_sound_file = Some(filename.clone());
-        save_prefs_to_disk(&app, &prefs)?;
+        let app_for_save = app.clone();
+        let filename_for_save = filename.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let desktop_state = app_for_save.state::<AppDesktopState>();
+            let _disk_guard = desktop_state
+                .prefs_disk_lock
+                .lock()
+                .map_err(|_| "prefs_disk_lock mutex poisoned".to_string())?;
+            let mut updated = {
+                let guard = desktop_state
+                    .prefs
+                    .lock()
+                    .map_err(|_| "DesktopPrefs mutex poisoned".to_string())?;
+                guard.clone()
+            };
+            updated.custom_sound_file = Some(filename_for_save.clone());
+            save_prefs_to_disk(&app_for_save, &updated)?;
+            let mut guard = desktop_state
+                .prefs
+                .lock()
+                .map_err(|_| "DesktopPrefs mutex poisoned".to_string())?;
+            guard.custom_sound_file = Some(filename_for_save);
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("Failed saving custom sound prefs: {e}"))??;
     }
 
     Ok(picked_filename)
@@ -799,12 +859,18 @@ pub fn custom_sound_clear(
         let _ = fs::remove_file(scheduler.app_data_dir.join(format!("custom-sound.{ext}")));
     }
     let desktop_state = app.state::<AppDesktopState>();
+    let _disk_guard = desktop_state
+        .prefs_disk_lock
+        .lock()
+        .map_err(|_| "prefs_disk_lock mutex poisoned".to_string())?;
     let mut prefs = desktop_state
         .prefs
         .lock()
         .map_err(|_| "DesktopPrefs mutex poisoned".to_string())?;
-    prefs.custom_sound_file = None;
-    save_prefs_to_disk(&app, &prefs)?;
+    let mut updated = prefs.clone();
+    updated.custom_sound_file = None;
+    save_prefs_to_disk(&app, &updated)?;
+    *prefs = updated;
     Ok(())
 }
 

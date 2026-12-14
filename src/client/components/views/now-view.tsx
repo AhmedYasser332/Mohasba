@@ -196,6 +196,17 @@ export function NowView({
     onResetToToday,
   });
 
+  useEffect(() => {
+    const onResetLive = () => {
+      setFullDayMode(false);
+      nav.handleReturnToLiveNow();
+    };
+    window.addEventListener('mohasba:now-reset-live', onResetLive);
+    return () => {
+      window.removeEventListener('mohasba:now-reset-live', onResetLive);
+    };
+  }, [nav, setFullDayMode]);
+
   const handleToggleDone = useCallback(
     async (action: Action) => {
       if (!settings) return;

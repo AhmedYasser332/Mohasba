@@ -1,4 +1,4 @@
-# Architectural Invariants & Protected Paths (Baseline `v2.3.1`)
+# Architectural Invariants & Protected Paths (Baseline `v2.3.2`)
 
 Any change violating these invariants or touching the protected paths below requires **Lane 3 (Architectural Evolution)** review (Mini-RFC `design.md`, targeted Stage 4/5/6 re-entry, Auto-OCD when forked, Adaptive Saturation `gemini-4-neon-high` + `Opus 5.5` review, and an immutable ADR).
 
@@ -41,7 +41,8 @@ Any change violating these invariants or touching the protected paths below requ
    - Capabilities MUST remain least-privilege and split: `alarm-popup` MUST NEVER be granted `core:window:allow-hide`, `core:window:allow-set-focus`, `main-commands`, keyring, dialog, opener, or updater access; Rust commands MUST enforce `ensure_main_window` / `ensure_alarm_popup_window` in addition to `AppManifest::commands`.
    - OS Keyring tokens MUST be isolated per normalized `server_origin` (`sha256(origin)`), probed with real write→read→delete sentinel, and fail closed to RAM with a visible notice when unavailable.
    - Rust offline alarm state MUST enforce monotonic `session_epoch` + `server_origin` + `user_id` isolation, lock-ordered FIFO persistence & effect dispatch, off-lock presence sampling, `instance_id` TOCTOU checks, Rust-authoritative `maxSnoozes` & `deepLinkUrl`, and unconditional cold-start `staged-update.bin` cleanup + SHA-256 re-verification prior to `update.install()`.
-   - Release pipeline (`.github/workflows/desktop-release.yml`) MUST verify 4-way version parity (`tauri.conf.json`, `Cargo.toml`, `package.json`, `src/domain/changelog.ts`) and non-empty `plugins.updater.pubkey` before publishing signed releases.
+   - Release pipeline (`.github/workflows/desktop-release.yml`) MUST verify 4-way version parity (`tauri.conf.json`, `Cargo.toml`, `package.json`, `src/domain/changelog.ts`) and non-empty `plugins.updater.pubkey` before publishing signed releases, and auto-publishes only after Windows and Linux signed bundles + `latest.json` pass verification.
+   - Desktop Ergonomics & Rust Hardening (`v2.3.2+`): keep `productName: "Mohasba"` unchanged for in-place NSIS upgrades alongside UTF-8 BOM `src-tauri/nsis/installer-hooks.nsh` (`${MAINBINARYNAME}.exe`, `!insertmacro SetLnkAppUserModelId`); keep all window-control commands synchronous with non-blocking `TransitionGuard::try_acquire` and strict lock order (`prefs_disk_lock -> prefs`, zero data locks across OS window calls); enforce width-aware `CompactNow` effective zoom (`>= 360px` CSS floor); keep System Tray tooltip strictly neutral (zero deed/period titles, expiring `Complete`/`Pending` on `period_end_ms`); maintain `rust-version = "1.82"` and `[lints]` (`unsafe_op_in_unsafe_fn`, `undocumented_unsafe_blocks`, `unwrap_used`) with `cargo clippy --all-targets -- -D warnings`.
 
 ---
 

@@ -34,7 +34,8 @@ describe('NowView Keyboard Ergonomics (Physical Code & Nested Control Guards)', 
       ),
     ).toEqual({ kind: 'move', delta: 1 });
 
-    // Ignore arrows outside action rows (sidebar/header/body scroll) or inside menu/listbox widgets
+    // Outside action rows -> ArrowDown enters roving focus cleanly (v2.3.2 focus rescue),
+    // while menu/listbox/tablist widgets keep native arrow handling
     expect(
       resolveNowRowKeyIntent(
         { code: 'ArrowDown', ...NO_MODS },
@@ -44,7 +45,7 @@ describe('NowView Keyboard Ergonomics (Physical Code & Nested Control Guards)', 
           isTargetNestedInteractive: false,
         },
       ),
-    ).toBeNull();
+    ).toEqual({ kind: 'move_entry', delta: 1 });
     expect(
       resolveNowRowKeyIntent(
         { code: 'ArrowDown', ...NO_MODS },

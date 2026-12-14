@@ -16,6 +16,12 @@ pub const MISSED_SUMMARY_DEBOUNCE_MS: i64 = 3 * 1000;
 pub const STALE_SNAPSHOT_THRESHOLD_MS: i64 = 24 * 3600 * 1000;
 pub const STALE_WARN_COOLDOWN_MS: i64 = 12 * 3600 * 1000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateScope {
+    SnapshotOnly,
+    AllQueues,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchedulerEffect {
     PlayAudioOnce {
@@ -184,32 +190,31 @@ impl SchedulerCore {
         &self,
         now_ms: i64,
         mute_until_ms: Option<i64>,
-        include_snapshot_only: bool,
+        scope: CandidateScope,
     ) -> bool {
         if mute_until_ms.is_some_and(|until| now_ms < until) {
             return false;
         }
         let has_due_snapshot = self.envelope.snapshot.alarms.iter().any(|ev| {
             ev.trigger_instant_ms <= now_ms
-                && now_ms - ev.trigger_instant_ms <= GRACE_WINDOW_MS
+                && now_ms.saturating_sub(ev.trigger_instant_ms) <= GRACE_WINDOW_MS
                 && ev.target_devices != "mobile"
                 && !self.fired_ledger.entries.contains_key(&ev.alarm_key)
-                && ev.window_end_instant_ms.map_or(true, |e| now_ms <= e)
+                && ev.window_end_instant_ms.is_none_or(|e| now_ms <= e)
         });
-        if has_due_snapshot || include_snapshot_only {
+        if has_due_snapshot || scope == CandidateScope::SnapshotOnly {
             return has_due_snapshot;
         }
         let has_due_snooze = self.snooze_queue.iter().any(|sn| {
             sn.due_ms <= now_ms
-                && now_ms - sn.due_ms <= GRACE_WINDOW_MS
+                && now_ms.saturating_sub(sn.due_ms) <= GRACE_WINDOW_MS
                 && !matches!(sn.kind, ActiveAlarmKind::QuickAlarm | ActiveAlarmKind::Test)
                 && sn.event.target_devices != "mobile"
-                && sn.event.window_end_instant_ms.map_or(true, |e| now_ms <= e)
+                && sn.event.window_end_instant_ms.is_none_or(|e| now_ms <= e)
         });
-        let has_due_followup = self
-            .followup_queue
-            .iter()
-            .any(|fu| fu.due_ms <= now_ms && now_ms - fu.due_ms <= GRACE_WINDOW_MS);
+        let has_due_followup = self.followup_queue.iter().any(|fu| {
+            fu.due_ms <= now_ms && now_ms.saturating_sub(fu.due_ms) <= GRACE_WINDOW_MS
+        });
         has_due_snooze || has_due_followup
     }
 
@@ -385,7 +390,7 @@ impl SchedulerCore {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("منبّه سريع ({clamped_min} د)")),
-            due_ms: now_ms + (clamped_min as i64) * 60_000,
+            due_ms: now_ms.saturating_add((clamped_min as i64).saturating_mul(60_000)),
             sound_id: "water_drop".to_string(),
         };
         self.quick_alarms.push(entry.clone());
@@ -476,10 +481,10 @@ impl SchedulerCore {
                 .snapshot
                 .generated_at_ms
                 .saturating_add(horizon_days.saturating_mul(86_400_000));
-            if horizon_end_ms < now_ms + STALE_SNAPSHOT_THRESHOLD_MS
+            if horizon_end_ms < now_ms.saturating_add(STALE_SNAPSHOT_THRESHOLD_MS)
                 && self
                     .last_stale_warn_ms
-                    .map_or(true, |prev| now_ms - prev >= STALE_WARN_COOLDOWN_MS)
+                    .is_none_or(|prev| now_ms.saturating_sub(prev) >= STALE_WARN_COOLDOWN_MS)
             {
                 self.last_stale_warn_ms = Some(now_ms);
                 effects.push(SchedulerEffect::SendOsToast {
@@ -520,7 +525,9 @@ impl SchedulerCore {
                     started_at_ms,
                     audio_stopped_at_cap,
                 } => {
-                    if !*audio_stopped_at_cap && now_ms - *started_at_ms >= AUDIO_LOOP_CAP_MS {
+                    if !*audio_stopped_at_cap
+                        && now_ms.saturating_sub(*started_at_ms) >= AUDIO_LOOP_CAP_MS
+                    {
                         *audio_stopped_at_cap = true;
                         effects.push(SchedulerEffect::StopAudio);
                         effects.push(SchedulerEffect::ShowAlarmPopup);
@@ -544,7 +551,7 @@ impl SchedulerCore {
             }
             self.dirty.quick_alarms = true;
             quick_changed = true;
-            if now_ms - q.due_ms > GRACE_WINDOW_MS {
+            if now_ms.saturating_sub(q.due_ms) > GRACE_WINDOW_MS {
                 self.record_missed(now_ms);
                 continue;
             }
@@ -599,7 +606,7 @@ impl SchedulerCore {
             {
                 continue;
             }
-            if now_ms - sn.due_ms > GRACE_WINDOW_MS
+            if now_ms.saturating_sub(sn.due_ms) > GRACE_WINDOW_MS
                 || sn.event.window_end_instant_ms.is_some_and(|e| now_ms > e)
             {
                 self.record_missed(now_ms);
@@ -670,7 +677,7 @@ impl SchedulerCore {
             ) {
                 continue;
             }
-            if now_ms - fu.due_ms > GRACE_WINDOW_MS {
+            if now_ms.saturating_sub(fu.due_ms) > GRACE_WINDOW_MS {
                 self.record_missed(now_ms);
                 continue;
             }
@@ -702,7 +709,7 @@ impl SchedulerCore {
                 only_if_unlogged: true,
                 window_end_instant_ms: None,
                 phase: ActiveAlarmPhase::FollowUpConfirming {
-                    confirming_until_ms: now_ms + FOLLOWUP_CONFIRM_WINDOW_MS,
+                    confirming_until_ms: now_ms.saturating_add(FOLLOWUP_CONFIRM_WINDOW_MS),
                 },
             };
             self.enqueue_active_alarm(item, now_ms, &mut effects);
@@ -722,9 +729,9 @@ impl SchedulerCore {
 
         // 6. Flush debounced missed-during-sleep summary notification
         if self.missed_during_sleep_count > 0
-            && self
-                .missed_first_recorded_ms
-                .is_some_and(|first| now_ms - first >= MISSED_SUMMARY_DEBOUNCE_MS)
+            && self.missed_first_recorded_ms.is_some_and(|first| {
+                now_ms.saturating_sub(first) >= MISSED_SUMMARY_DEBOUNCE_MS
+            })
         {
             let count = self.missed_during_sleep_count;
             self.missed_during_sleep_count = 0;
@@ -736,7 +743,7 @@ impl SchedulerCore {
         }
 
         // 7. Prune fired_ledger entries older than 21 days
-        let cutoff = now_ms - LEDGER_RETENTION_MS;
+        let cutoff = now_ms.saturating_sub(LEDGER_RETENTION_MS);
         let before_prune = self.fired_ledger.entries.len();
         self.fired_ledger.entries.retain(|_, ts| *ts >= cutoff);
         if self.fired_ledger.entries.len() != before_prune {
@@ -762,8 +769,11 @@ impl SchedulerCore {
         if !front.can_snooze() {
             return Err("تم الوصول إلى الحد الأقصى للغفوة لهذا المنبّه.".to_string());
         }
-        let item = self.active_queue.pop_front().unwrap();
-        let next_due = now_ms + (item.snooze_min.clamp(1, 30) as i64) * 60_000;
+        let Some(item) = self.active_queue.pop_front() else {
+            return Err("No active alarm to snooze".to_string());
+        };
+        let next_due =
+            now_ms.saturating_add((item.snooze_min.clamp(1, 30) as i64).saturating_mul(60_000));
         let snooze_entry = SnoozeEntry {
             snooze_id: Uuid::new_v4().to_string(),
             due_ms: next_due,
@@ -800,6 +810,43 @@ impl SchedulerCore {
         Ok(effects)
     }
 
+    fn schedule_followup_if_configured(&mut self, item: ActiveAlarmItem, now_ms: i64) {
+        if item.kind != ActiveAlarmKind::Scheduled {
+            return;
+        }
+        let Some(fu_min) = item.follow_up_check_min else {
+            return;
+        };
+        let clamped = fu_min.clamp(3, 30);
+        let completed_set: HashSet<&str> = self
+            .envelope
+            .completed_period_keys
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
+        let already_done = is_completed_in_set(
+            &item.source,
+            item.period_id.as_deref(),
+            &item.islamic_date,
+            &completed_set,
+        );
+        if !already_done {
+            self.followup_queue.push(FollowUpEntry {
+                followup_id: Uuid::new_v4().to_string(),
+                origin_alarm_key: item.alarm_key,
+                origin_source: item.source,
+                period_id: item.period_id,
+                islamic_date: item.islamic_date,
+                due_ms: now_ms.saturating_add((clamped as i64).saturating_mul(60_000)),
+                title_ar: item.title_ar,
+                body_ar: item.body_ar,
+                deep_link_url: item.deep_link_url,
+                sound_id: item.sound_id,
+            });
+            self.dirty.followups = true;
+        }
+    }
+
     pub fn alarm_dismiss(
         &mut self,
         expected_instance_id: Option<&str>,
@@ -814,39 +861,7 @@ impl SchedulerCore {
             return vec![SchedulerEffect::StopAudio, SchedulerEffect::HideAlarmPopup];
         };
 
-        // Schedule a single accountability follow-up check if configured on this scheduled alarm
-        if item.kind == ActiveAlarmKind::Scheduled {
-            if let Some(fu_min) = item.follow_up_check_min {
-                let clamped = fu_min.clamp(3, 30);
-                let completed_set: HashSet<&str> = self
-                    .envelope
-                    .completed_period_keys
-                    .iter()
-                    .map(|s| s.as_str())
-                    .collect();
-                let already_done = is_completed_in_set(
-                    &item.source,
-                    item.period_id.as_deref(),
-                    &item.islamic_date,
-                    &completed_set,
-                );
-                if !already_done {
-                    self.followup_queue.push(FollowUpEntry {
-                        followup_id: Uuid::new_v4().to_string(),
-                        origin_alarm_key: item.alarm_key,
-                        origin_source: item.source,
-                        period_id: item.period_id,
-                        islamic_date: item.islamic_date,
-                        due_ms: now_ms + (clamped as i64) * 60_000,
-                        title_ar: item.title_ar,
-                        body_ar: item.body_ar,
-                        deep_link_url: item.deep_link_url,
-                        sound_id: item.sound_id,
-                    });
-                    self.dirty.followups = true;
-                }
-            }
-        }
+        self.schedule_followup_if_configured(item, now_ms);
 
         let mut effects = vec![SchedulerEffect::StopAudio];
         self.start_front_or_hide(now_ms, &mut effects);
@@ -880,38 +895,7 @@ impl SchedulerCore {
         // Preserve accountability follow-up check on "Open & Log Now" too — if the user actually
         // logs the period, `completedPeriodKeys` auto-cancels this follow-up; if they get distracted,
         // it gently checks back after `follow_up_check_min`.
-        if item.kind == ActiveAlarmKind::Scheduled {
-            if let Some(fu_min) = item.follow_up_check_min {
-                let clamped = fu_min.clamp(3, 30);
-                let completed_set: HashSet<&str> = self
-                    .envelope
-                    .completed_period_keys
-                    .iter()
-                    .map(|s| s.as_str())
-                    .collect();
-                let already_done = is_completed_in_set(
-                    &item.source,
-                    item.period_id.as_deref(),
-                    &item.islamic_date,
-                    &completed_set,
-                );
-                if !already_done {
-                    self.followup_queue.push(FollowUpEntry {
-                        followup_id: Uuid::new_v4().to_string(),
-                        origin_alarm_key: item.alarm_key,
-                        origin_source: item.source,
-                        period_id: item.period_id,
-                        islamic_date: item.islamic_date,
-                        due_ms: now_ms + (clamped as i64) * 60_000,
-                        title_ar: item.title_ar,
-                        body_ar: item.body_ar,
-                        deep_link_url: item.deep_link_url,
-                        sound_id: item.sound_id,
-                    });
-                    self.dirty.followups = true;
-                }
-            }
-        }
+        self.schedule_followup_if_configured(item, now_ms);
 
         let mut effects = vec![
             SchedulerEffect::StopAudio,
@@ -972,14 +956,29 @@ impl SchedulerCore {
         F: FnMut(u64) -> bool,
     {
         let is_muted = mute_until_ms.is_some_and(|until| now_ms < until);
-        let alarms_snapshot = self.envelope.snapshot.alarms.clone();
-        for ev in &alarms_snapshot {
-            if ev.trigger_instant_ms > now_ms {
-                continue;
-            }
-            if self.fired_ledger.entries.contains_key(&ev.alarm_key) {
-                continue;
-            }
+        // Zero-allocation fast path on idle 1Hz ticks: collect indices of due unfired alarms first.
+        let due_indices: Vec<usize> = self
+            .envelope
+            .snapshot
+            .alarms
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, ev)| {
+                if ev.trigger_instant_ms <= now_ms
+                    && !self.fired_ledger.entries.contains_key(&ev.alarm_key)
+                {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if due_indices.is_empty() {
+            return;
+        }
+
+        for idx in due_indices {
+            let ev = self.envelope.snapshot.alarms[idx].clone();
 
             // Record in fired_ledger regardless of outcome so it never loops on 1s ticks
             self.fired_ledger.entries.insert(ev.alarm_key.clone(), now_ms);
@@ -996,7 +995,7 @@ impl SchedulerCore {
                 continue;
             }
 
-            if now_ms - ev.trigger_instant_ms > GRACE_WINDOW_MS
+            if now_ms.saturating_sub(ev.trigger_instant_ms) > GRACE_WINDOW_MS
                 || ev.window_end_instant_ms.is_some_and(|e| now_ms > e)
             {
                 self.record_missed(now_ms);
@@ -1014,7 +1013,7 @@ impl SchedulerCore {
                 continue;
             }
 
-            self.dispatch_scheduled_event(ev, 0, now_ms, prefs, effects);
+            self.dispatch_scheduled_event(&ev, 0, now_ms, prefs, effects);
         }
     }
 
@@ -1131,7 +1130,7 @@ impl SchedulerCore {
             ActiveAlarmPhase::FollowUpConfirming {
                 confirming_until_ms,
             } => {
-                *confirming_until_ms = now_ms + FOLLOWUP_CONFIRM_WINDOW_MS;
+                *confirming_until_ms = now_ms.saturating_add(FOLLOWUP_CONFIRM_WINDOW_MS);
                 effects.push(SchedulerEffect::ShowAlarmPopup);
             }
             ActiveAlarmPhase::FollowUpRinging {
@@ -1188,7 +1187,7 @@ impl SchedulerCore {
         }
 
         let mut should_emit = false;
-        let window_end = now_ms + PRE_FIRE_LEAD_MS;
+        let window_end = now_ms.saturating_add(PRE_FIRE_LEAD_MS);
 
         for ev in &self.envelope.snapshot.alarms {
             if !ev.only_if_unlogged || ev.target_devices == "mobile" {
@@ -1229,28 +1228,16 @@ impl SchedulerCore {
         if self.envelope.tray_windows.is_empty() {
             return None;
         }
-        let active = self
+        let has_active_or_next = self
             .envelope
             .tray_windows
             .iter()
-            .find(|w| w.start_instant_ms <= now_ms && w.end_instant_ms > now_ms);
-        let (key, label) = match active {
-            Some(w) => (
-                format!("active:{}:{}", w.islamic_date, w.period_id),
-                format!("الفترة الحالية: {}", w.title),
-            ),
-            None => match self
-                .envelope
-                .tray_windows
-                .iter()
-                .find(|w| w.start_instant_ms > now_ms)
-            {
-                Some(next) => (
-                    format!("next:{}:{}", next.islamic_date, next.period_id),
-                    format!("الفترة القادمة: {}", next.title),
-                ),
-                None => ("idle".to_string(), "جدول المحاسبة".to_string()),
-            },
+            .any(|w| w.end_instant_ms > now_ms);
+        // Strictly neutral fallback (zero period or deed titles — anti-riyaa invariant).
+        let (key, label) = if has_active_or_next {
+            ("ready".to_string(), "جدول المحاسبة — جاهز".to_string())
+        } else {
+            ("idle".to_string(), "جدول المحاسبة".to_string())
         };
         if self.last_tray_window_key.as_deref() == Some(&key) {
             return None;

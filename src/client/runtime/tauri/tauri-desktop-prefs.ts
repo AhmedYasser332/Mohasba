@@ -23,6 +23,10 @@ export interface DesktopPrefs {
   hotkeys: DesktopHotkeysConfig;
   autoDownloadUpdates: boolean;
   autoInstallOnQuit: boolean;
+  zoomPercent: number;
+  nowCompactMode: boolean;
+  compactAlwaysOnTop: boolean;
+  compactHideOnBlur: boolean;
 }
 
 export interface HotkeySlotStatus {
@@ -69,6 +73,10 @@ export const DEFAULT_DESKTOP_PREFS: DesktopPrefs = {
   },
   autoDownloadUpdates: true,
   autoInstallOnQuit: true,
+  zoomPercent: 100,
+  nowCompactMode: true,
+  compactAlwaysOnTop: true,
+  compactHideOnBlur: false,
 };
 
 export async function getDesktopPrefs(): Promise<DesktopPrefs> {

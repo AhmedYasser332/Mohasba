@@ -50,6 +50,8 @@ mod windows_impl {
     impl Drop for InputDesktopGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is a non-null `HDESK` handle obtained from `OpenInputDesktop`
+                // and exclusively owned by `InputDesktopGuard`, so closing it once on drop is valid.
                 unsafe {
                     CloseDesktop(self.0);
                 }
@@ -58,6 +60,8 @@ mod windows_impl {
     }
 
     pub fn is_workstation_locked() -> bool {
+        // SAFETY: `OpenInputDesktop` takes value flags with no borrowed pointers and returns
+        // either a valid owned desktop handle or NULL, which we check immediately below.
         let hdesk = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
         if hdesk.is_null() {
             // Unable to open interactive input desktop -> Winlogon / lock screen / UAC active
@@ -72,12 +76,15 @@ mod windows_impl {
             cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
             dwTime: 0,
         };
+        // SAFETY: `lii` is stack-allocated with `cbSize` initialized to `size_of::<LASTINPUTINFO>()`,
+        // satisfying the Win32 `GetLastInputInfo` contract.
         let ok = unsafe { GetLastInputInfo(&mut lii) };
         if ok == 0 {
             return 0;
         }
         // Use 32-bit wrapping subtraction against lower 32 bits of GetTickCount64
         // so Windows Fast Startup uptime > 49.7 days never underflows or wraps badly.
+        // SAFETY: `GetTickCount64` takes no arguments and has no preconditions.
         let now_tick32 = unsafe { GetTickCount64() } as u32;
         let idle_ms = now_tick32.wrapping_sub(lii.dwTime) as u64;
         idle_ms / 1000
@@ -97,7 +104,7 @@ mod windows_impl {
 #[cfg(target_os = "macos")]
 mod macos_impl {
     use super::PresenceSample;
-    use std::ffi::{c_char, c_void};
+    use std::ffi::{c_char, c_ulong, c_void};
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -113,10 +120,25 @@ mod macos_impl {
             encoding: u32,
         ) -> *const c_void;
         fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
-        fn CFBooleanGetTypeID() -> usize;
-        fn CFGetTypeID(cf: *const c_void) -> usize;
+        fn CFBooleanGetTypeID() -> c_ulong;
+        fn CFGetTypeID(cf: *const c_void) -> c_ulong;
         fn CFBooleanGetValue(boolean: *const c_void) -> u8;
         fn CFRelease(cf: *const c_void);
+    }
+
+    /// RAII guard for owned CoreFoundation objects (`Create` / `Copy` rule).
+    struct CfGuard(*const c_void);
+
+    impl Drop for CfGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned non-null CoreFoundation reference created via a
+                // `Create`/`Copy` API and released exactly once when `CfGuard` drops.
+                unsafe {
+                    CFRelease(self.0);
+                }
+            }
+        }
     }
 
     const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION: i32 = 0;
@@ -124,31 +146,33 @@ mod macos_impl {
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 
     fn is_screen_locked() -> bool {
+        // SAFETY: CoreGraphics/CoreFoundation C functions are invoked with valid NUL-terminated
+        // UTF-8 C strings; returned owned refs are wrapped in `CfGuard` and borrowed `val` is
+        // checked for null and verified to be a `CFBoolean` before calling `CFBooleanGetValue`.
         unsafe {
             let dict = CGSessionCopyCurrentDictionary();
             if dict.is_null() {
                 return false;
             }
+            let _dict_guard = CfGuard(dict);
             let key = CFStringCreateWithCString(
                 std::ptr::null(),
                 c"CGSSessionScreenIsLocked".as_ptr(),
                 K_CF_STRING_ENCODING_UTF8,
             );
-            let mut locked = false;
-            if !key.is_null() {
-                let val = CFDictionaryGetValue(dict, key);
-                if !val.is_null() && CFGetTypeID(val) == CFBooleanGetTypeID() {
-                    locked = CFBooleanGetValue(val) != 0;
-                }
-                CFRelease(key);
+            if key.is_null() {
+                return false;
             }
-            CFRelease(dict);
-            locked
+            let _key_guard = CfGuard(key);
+            let val = CFDictionaryGetValue(dict, key);
+            !val.is_null() && CFGetTypeID(val) == CFBooleanGetTypeID() && CFBooleanGetValue(val) != 0
         }
     }
 
     pub fn sample_presence() -> PresenceSample {
         let locked = is_screen_locked();
+        // SAFETY: `CGEventSourceSecondsSinceLastEventType` accepts integer constants with no
+        // pointer arguments and returns an `f64` duration.
         let secs = unsafe {
             CGEventSourceSecondsSinceLastEventType(
                 K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,

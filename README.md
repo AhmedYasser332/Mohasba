@@ -1,6 +1,6 @@
 # Mohasba Tracker v2 (`جدول المحاسبة`)
 
-Mohasba Tracker v2 (`v2.3.1`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app and native desktop application for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
+Mohasba Tracker v2 (`v2.3.2`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app and native desktop application for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
 
 ## What Mohasba does
 
@@ -30,9 +30,9 @@ Setting `OWNER_USERNAME` unlocks a privacy-preserving Owner Panel (`إدارة �
 
 ## Desktop app (Tauri v2)
 
-Mohasba Tracker `v2.3.0` ships a standalone native desktop app (`src-tauri/`) for Windows, Linux, and macOS built on top of the shared Vite native bundle (`dist-native/`) and a Rust background daemon. It stores session credentials per server origin in the OS Keyring (falling back to fail-closed RAM storage with a visible notice if the keyring is unavailable), handles Google sign-in via a local loopback PKCE listener, and keeps running quietly in the System Tray with quick timers and customisable global hotkeys (`Ctrl+Alt+M` to toggle the app, `Ctrl+Alt+N` for the Now view, and `Ctrl+Alt+G` for One-Glance mode).
+Mohasba Tracker ships a standalone native desktop app (`src-tauri/`) for Windows, Linux, and macOS built on top of the shared Vite native bundle (`dist-native/`) and a Rust background daemon, packaged with the unified Al-Mizan icon and bilingual Windows Start Menu shortcuts (`Mohasba` and `جدول المحاسبة`). It stores session credentials per server origin in the OS Keyring (falling back to fail-closed RAM storage with a visible notice if the keyring is unavailable), handles Google sign-in via a local loopback PKCE listener, and keeps running quietly in the System Tray with a privacy-first neutral status tooltip (showing only remaining task counts and time left, never deed or period titles), quick timers, and customisable global hotkeys (`Ctrl+Alt+M` to toggle or expand the app, `Ctrl+Alt+N` for the Now view, and `Ctrl+Alt+G` for One-Glance mode).
 
-Its offline Rust scheduler evaluates the 14-day alarm snapshot every second in UTC, detects OS idle and lock state to suppress or downgrade alerts when you are away, plays natural audio via `rodio`, and opens a non-activating mini alarm popup (`420x340`) without stealing focus from whatever you are typing. Signed background updates verify Ed25519 signatures from GitHub Releases before staging and installing cleanly.
+For fast street-style logging on desktop, the Now view supports a stateful Compact Floating overlay (`440x660` default, Always on Top, optional auto-hide on blur, independent saved window position) that remembers whether you prefer compact or full mode on your next `Ctrl+Alt+N`, alongside persisted UI zoom (`70%` to `175%` via `Ctrl + / - / 0` or `Ctrl+Wheel`), `F11` fullscreen, smart `Esc` precedence, and automatic first-unlogged keyboard focus. Its offline Rust scheduler evaluates the 14-day alarm snapshot every second in UTC, detects OS idle and lock state to suppress or downgrade alerts when you are away, plays natural audio via `rodio`, and opens a non-activating mini alarm popup (`420x340`) without stealing focus from whatever you are typing. Signed background updates verify Ed25519 signatures from GitHub Releases before staging and installing cleanly.
 
 ### Downloading a release
 
@@ -62,7 +62,7 @@ If you fork this repository and want to publish signed releases from your own Gi
    ```
 2. Paste the contents of `mohasba.key.pub` into `plugins.updater.pubkey` inside [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json), update the `endpoints` URL to point to your fork, and commit the change to `main`.
 3. Add `TAURI_SIGNING_PRIVATE_KEY` (the full contents of `mohasba.key`) and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (only if you set a password) under your repository's **Settings -> Secrets and variables -> Actions**.
-4. Tag and push a release matching the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `src/domain/changelog.ts` (for example `git tag v2.3.0 && git push origin v2.3.0`) to trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which creates a Draft Release ready to publish once all platform builds finish.
+4. Tag and push a release matching the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `src/domain/changelog.ts` (for example `git tag v2.3.2 && git push origin v2.3.2`) to trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds all desktop bundles, verifies the signed Windows/Linux assets and `latest.json`, and publishes the GitHub Release automatically.
 5. For rollback, keep in mind that Tauri's updater only installs versions strictly newer than the installed build (`installed < latest`). Reverting or editing `latest.json` stops new clients from downloading a faulty build, whereas rolling back machines that already upgraded requires publishing a higher patch release (for example `v2.3.1`) containing the fix or revert.
 
 ## Architecture and portability
@@ -72,7 +72,7 @@ The codebase is organised as a layered modular monolith with strict one-way boun
 - `src/domain/*` contains 100% pure TypeScript with zero imports from `react`, `next/*`, `@supabase/*`, the DOM, or Node-only APIs, covering the prayer engine, Hijri calendar, 5-state lifecycle, conflict resolution, Qadaa, target evolution, analytics, and the 14-day alarm/quiet-window scheduler.
 - `src/server/*` and `src/app/api/*` target standard **Node.js 22 Docker** (`Next.js 16` App Router with `output: 'standalone'`) talking to Supabase PostgreSQL over HTTP, with zero Vercel or edge-runtime lock-in.
 - `src/client/*` and `src/native-app/*` never import `src/server/*` or `next/*` (enforced by ESLint), allowing Next.js to serve the web PWA while Vite 7 compiles `dist-native/` for Tauri v2 desktop and upcoming Capacitor 8 Android builds.
-- `src-tauri/*` hosts the Rust `1.78+` desktop shell, OS Keyring adapter, loopback OAuth receiver, offline alarm daemon, `rodio` audio player, System Tray, global hotkeys, and signed updater.
+- `src-tauri/*` hosts the Rust `1.82+` desktop shell, OS Keyring adapter, loopback OAuth receiver, offline alarm daemon, `rodio` audio player, System Tray, global hotkeys, window controls, and signed updater.
 
 For a deeper technical inventory of tables, RPCs, modules, and invariants, see [`docs/baseline/system-map.md`](docs/baseline/system-map.md) and [`docs/baseline/invariants.md`](docs/baseline/invariants.md).
 

@@ -1,17 +1,16 @@
 'use client';
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { computeNeutralTrayState } from '@/domain';
 import type { AppView } from './shell-nav-config';
 import {
   getThemeServerSnapshot,
   getThemeSnapshot,
-  isEditableElement,
   subscribeThemeChange,
 } from './shell-nav-config';
 import { getConfiguredServerOrigin } from '../../runtime/server-config';
 import {
   getDesktopPrefs,
-  hideMainToTray,
   setDesktopPrefsTheme,
   takePendingDesktopAction,
   type DesktopAction,
@@ -26,7 +25,9 @@ import {
   syncDesktopSchedulerSnapshot,
 } from '../../runtime/tauri/tauri-scheduler-bridge';
 import { initDesktopUpdaterBridge } from '../../runtime/tauri/tauri-updater';
-import { useMohasba } from '../../store/mohasba-provider';
+import { updateNeutralTrayState } from '../../runtime/tauri/tauri-window-controls';
+import { useMohasba, useMohasbaClock } from '../../store/mohasba-provider';
+import { requestNowFocusFirstUnlogged } from '../views/now-view/use-now-keyboard';
 
 interface DesktopRuntimeBridgeProps {
   onNavigate: (view: AppView) => void;
@@ -64,6 +65,7 @@ export function DesktopRuntimeBridge({
     logs,
     refreshBootstrap,
   } = useMohasba();
+  const { nowMs } = useMohasbaClock();
 
   const theme = useSyncExternalStore(
     subscribeThemeChange,
@@ -76,10 +78,13 @@ export function DesktopRuntimeBridge({
   const [customAudioRev, setCustomAudioRev] = useState(0);
   const lastUserIdRef = useRef<string | null>(null);
   const lastPreFireRefreshRef = useRef<number>(0);
+  const lastNeutralTrayJsonRef = useRef<string>('');
 
   const dispatchDesktopAction = useRef((action: DesktopAction) => {
     if (action.kind === 'open_now') {
       onNavigate('now');
+      window.dispatchEvent(new CustomEvent('mohasba:now-reset-live'));
+      requestNowFocusFirstUnlogged();
       return;
     }
     if (action.kind === 'open_one_glance') {
@@ -89,6 +94,14 @@ export function DesktopRuntimeBridge({
     }
     if (action.kind === 'open_deep_link' && action.deepLinkUrl) {
       onNavigateInternalHref(action.deepLinkUrl);
+      if (
+        !action.deepLinkUrl.includes('view=week') &&
+        !action.deepLinkUrl.includes('view=qadaa') &&
+        !action.deepLinkUrl.includes('view=analytics') &&
+        !action.deepLinkUrl.includes('view=settings')
+      ) {
+        requestNowFocusFirstUnlogged();
+      }
     }
   });
 
@@ -96,6 +109,8 @@ export function DesktopRuntimeBridge({
     dispatchDesktopAction.current = (action: DesktopAction) => {
       if (action.kind === 'open_now') {
         onNavigate('now');
+        window.dispatchEvent(new CustomEvent('mohasba:now-reset-live'));
+        requestNowFocusFirstUnlogged();
         return;
       }
       if (action.kind === 'open_one_glance') {
@@ -105,6 +120,14 @@ export function DesktopRuntimeBridge({
       }
       if (action.kind === 'open_deep_link' && action.deepLinkUrl) {
         onNavigateInternalHref(action.deepLinkUrl);
+        if (
+          !action.deepLinkUrl.includes('view=week') &&
+          !action.deepLinkUrl.includes('view=qadaa') &&
+          !action.deepLinkUrl.includes('view=analytics') &&
+          !action.deepLinkUrl.includes('view=settings')
+        ) {
+          requestNowFocusFirstUnlogged();
+        }
       }
     };
   }, [onNavigate, onNavigateInternalHref, onSetOneGlanceMode]);
@@ -139,6 +162,8 @@ export function DesktopRuntimeBridge({
 
     void tauriListen<DesktopAction>('mohasba://desktop-action', (action) => {
       if (active && action) {
+        // Drain Rust's pending_action slot immediately so later WebView reloads never replay it
+        void takePendingDesktopAction().catch(() => {});
         dispatchDesktopAction.current(action);
       }
     }).then((fn) => {
@@ -257,26 +282,24 @@ export function DesktopRuntimeBridge({
     customAudioRev,
   ]);
 
-  // 5. Optional Esc-to-Tray shortcut when enabled and no modal/input is open
+  // 5. Push strictly neutral anti-riyaa tray state to Rust (Rust's unthrottled 60s loop
+  //    keeps the countdown fresh even while `main` WebView is hidden in Tray).
   useEffect(() => {
     if (!isTauriDesktopRuntime()) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (!prefsRef.current?.escHidesToTray) return;
-      if (isEditableElement(e.target)) return;
-      if (
-        document.querySelector(
-          '[role="dialog"], [role="alertdialog"], .modal-backdrop, .dialog-backdrop',
-        )
-      ) {
-        return;
-      }
-      e.preventDefault();
-      void hideMainToTray();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+    if (!hydrated && authStatus === 'checking') return;
+    const neutral = computeNeutralTrayState({
+      authUnlocked: authStatus === 'unlocked',
+      periods,
+      actions,
+      dailyLogs: logs,
+      settings,
+      nowMs,
+    });
+    const sig = JSON.stringify(neutral);
+    if (sig === lastNeutralTrayJsonRef.current) return;
+    lastNeutralTrayJsonRef.current = sig;
+    void updateNeutralTrayState(neutral).catch(() => {});
+  }, [actions, authStatus, hydrated, logs, nowMs, periods, settings]);
 
   return null;
 }

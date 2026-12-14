@@ -346,9 +346,14 @@ async fn await_listener_callback(
                 }
             }
             accepted = listener.accept() => {
-                if let Ok((stream, _addr)) = accepted {
-                    let tx = result_tx.clone();
-                    tokio::spawn(handle_single_connection(stream, tx));
+                match accepted {
+                    Ok((stream, _addr)) => {
+                        let tx = result_tx.clone();
+                        tokio::spawn(handle_single_connection(stream, tx));
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
                 }
             }
         }
@@ -433,9 +438,18 @@ pub async fn oauth_loopback_await(
         (listener, cancel_rx)
     };
 
-    tauri_plugin_opener::OpenerExt::opener(&app)
+    if let Err(err) = tauri_plugin_opener::OpenerExt::opener(&app)
         .open_url(validated_url.as_str(), None::<&str>)
-        .map_err(|e| format!("Failed opening system browser for Google OAuth: {e}"))?;
+    {
+        if let Ok(mut guard) = state.active.lock() {
+            if guard.as_ref().is_some_and(|f| f.flow_id == flow_id) {
+                *guard = None;
+            }
+        }
+        return Err(format!(
+            "Failed opening system browser for Google OAuth: {err}"
+        ));
+    }
 
     let response = await_listener_callback(
         listener,
@@ -559,7 +573,8 @@ mod tests {
         {
             let mut stream = TcpStream::connect(addr).await.unwrap();
             let mut req = b"GET /oauth/callback?ticket=test_ticket_999 HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: a=".to_vec();
-            req.extend(std::iter::repeat_n(b'x', 4200));
+            let target_len = req.len() + 4200;
+            req.resize(target_len, b'x');
             req.extend_from_slice(&[0xFF, 0xFE, b';', b' ', b'b', b'=', b'1']);
             req.extend_from_slice(b"\r\n\r\n");
             stream.write_all(&req).await.unwrap();

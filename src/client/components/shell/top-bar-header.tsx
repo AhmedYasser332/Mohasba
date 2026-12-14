@@ -6,6 +6,7 @@ import type { OutboxItem } from '../../db/idb';
 import type { AuthStatus } from '../../store/mohasba-provider';
 import { BellInbox, type BellInboxTab } from '../bell-inbox';
 import {
+  IconCompactOverlay,
   IconCross,
   IconMoon,
   IconRefresh,
@@ -43,6 +44,7 @@ interface TopBarHeaderProps {
   attentionItems: readonly OutboxItem[];
   actionsById: ReadonlyMap<string, Action>;
   onOpenSidebar: () => void;
+  onEnterCompactNow?: () => void;
   onToggleTheme: () => void;
   onNavigateHref: (href: string) => void;
   onTriggerManualSync: () => void;
@@ -75,6 +77,7 @@ export function TopBarHeader({
   attentionItems,
   actionsById,
   onOpenSidebar,
+  onEnterCompactNow,
   onToggleTheme,
   onNavigateHref,
   onTriggerManualSync,
@@ -134,6 +137,23 @@ export function TopBarHeader({
         </div>
 
         <div className="top-bar-end" ref={syncWrapRef}>
+          {onEnterCompactNow && (
+            <Tooltip
+              content="الوضع العائم المصغّر"
+              description="تحويل شاشة «الآن» إلى نافذة عائمة صغيرة فوق تطبيقاتك"
+            >
+              <button
+                type="button"
+                className="btn btn-icon min-h-[44px] min-w-[44px]"
+                data-testid="enter-compact-now-btn"
+                aria-label="الوضع العائم المصغّر"
+                onClick={onEnterCompactNow}
+              >
+                <IconCompactOverlay size="sm" />
+              </button>
+            </Tooltip>
+          )}
+
           {(authStatus === 'unlocked' || outboxLength > 0) && (
             <Tooltip
               content={syncLabel}

@@ -24,6 +24,53 @@ const INITIAL_CHECK_DELAY_SECS: u64 = 15;
 const PERIODIC_CHECK_INTERVAL_SECS: u64 = 6 * 3600;
 const PREPARE_QUIT_TIMEOUT_MS: u64 = 1500;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallTrigger {
+    ManualRestart,
+    AutoOnQuit,
+}
+
+/// RAII guard clearing `quit_or_install_in_progress` if an interactive install aborts or fails
+/// before process exit; disarmed once install succeeds or when triggered by `AutoOnQuit` (owned
+/// by `perform_clean_quit`).
+struct QuitClaimGuard<'a> {
+    app: &'a AppHandle,
+    armed: bool,
+}
+
+impl<'a> QuitClaimGuard<'a> {
+    fn acquire_or_attach(app: &'a AppHandle, trigger: InstallTrigger) -> Result<Self, String> {
+        match trigger {
+            InstallTrigger::ManualRestart => {
+                if app
+                    .state::<AppDesktopState>()
+                    .quit_or_install_in_progress
+                    .swap(true, Ordering::SeqCst)
+                {
+                    return Err("عملية تثبيت أو إغلاق قيد التنفيذ بالفعل.".to_string());
+                }
+                Ok(Self { app, armed: true })
+            }
+            InstallTrigger::AutoOnQuit => Ok(Self { app, armed: false }),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for QuitClaimGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.app
+                .state::<AppDesktopState>()
+                .quit_or_install_in_progress
+                .store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopUpdateStatus {
@@ -386,8 +433,8 @@ async fn download_and_stage_update_locked(
             msg
         })?;
 
-    // Hash and stage verified bytes to disk, then immediately drop `bytes` to free 15–25 MB RAM
-    let sha256_hex = compute_sha256_hex(&bytes);
+    // Offload SHA-256 hashing + 15–25 MB atomic disk write to a blocking pool thread so Tokio
+    // worker threads never stall, then drop `bytes` immediately to free RAM.
     let emit_stage_err = |msg: String| -> String {
         set_and_emit_status(
             app,
@@ -401,8 +448,16 @@ async fn download_and_stage_update_locked(
         msg
     };
     let staged_path = staged_update_path(app).map_err(&emit_stage_err)?;
-    write_bytes_atomic(&staged_path, &bytes).map_err(&emit_stage_err)?;
-    drop(bytes);
+    let path_for_write = staged_path.clone();
+    let sha256_hex = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let hex = compute_sha256_hex(&bytes);
+        write_bytes_atomic(&path_for_write, &bytes)?;
+        drop(bytes);
+        Ok(hex)
+    })
+    .await
+    .map_err(|e| emit_stage_err(format!("تعذر حفظ حزمة التحديث: {e}")))?
+    .map_err(&emit_stage_err)?;
 
     let state = app.state::<UpdaterState>();
     if let Ok(mut avail) = state.available.lock() {
@@ -442,29 +497,19 @@ async fn run_prepare_quit_handshake(app: &AppHandle) {
 
 pub async fn perform_staged_install(
     app: &AppHandle,
-    relaunch: bool,
-    already_claimed_quit: bool,
+    trigger: InstallTrigger,
 ) -> Result<(), String> {
-    if !already_claimed_quit
-        && app
-            .state::<AppDesktopState>()
-            .quit_or_install_in_progress
-            .swap(true, Ordering::SeqCst)
-    {
-        return Err("عملية تثبيت أو إغلاق قيد التنفيذ بالفعل.".to_string());
-    }
+    let relaunch = matches!(trigger, InstallTrigger::ManualRestart);
+    let mut quit_claim = QuitClaimGuard::acquire_or_attach(app, trigger)?;
 
     let state = app.state::<UpdaterState>();
     // Non-blocking try_lock prevents Quit from hanging behind a slow 6h background check/download
     let _guard = match state.op_lock.try_lock() {
         Ok(g) => g,
         Err(_) => {
-            if !already_claimed_quit {
-                app.state::<AppDesktopState>()
-                    .quit_or_install_in_progress
-                    .store(false, Ordering::SeqCst);
-            }
-            return Err("جاري تنزيل تحديث أحدث حالياً — يرجى الانتظار لحظات ثم المحاولة.".to_string());
+            return Err(
+                "جاري تنزيل تحديث أحدث حالياً — يرجى الانتظار لحظات ثم المحاولة.".to_string(),
+            );
         }
     };
 
@@ -472,33 +517,26 @@ pub async fn perform_staged_install(
         Ok(mut g) => match g.take() {
             Some(h) => h,
             None => {
-                if !already_claimed_quit {
-                    app.state::<AppDesktopState>()
-                        .quit_or_install_in_progress
-                        .store(false, Ordering::SeqCst);
-                }
                 return Err("لا يوجد تحديث جاهز للتثبيت حالياً.".to_string());
             }
         },
         Err(_) => {
-            if !already_claimed_quit {
-                app.state::<AppDesktopState>()
-                    .quit_or_install_in_progress
-                    .store(false, Ordering::SeqCst);
-            }
             return Err("UpdaterState mutex poisoned".to_string());
         }
     };
 
-    let bytes = match verify_staged_file_sha256(&handle.staged_path, &handle.sha256_hex) {
+    let verify_path = handle.staged_path.clone();
+    let expected_sha = handle.sha256_hex.clone();
+    let verify_res = tokio::task::spawn_blocking(move || {
+        verify_staged_file_sha256(&verify_path, &expected_sha)
+    })
+    .await
+    .map_err(|e| format!("فشل التحقق من حزمة التحديث: {e}"))?;
+
+    let bytes = match verify_res {
         Ok(b) => b,
         Err(err) => {
             let _ = fs::remove_file(&handle.staged_path);
-            if !already_claimed_quit {
-                app.state::<AppDesktopState>()
-                    .quit_or_install_in_progress
-                    .store(false, Ordering::SeqCst);
-            }
             set_and_emit_status(
                 app,
                 DesktopUpdateStatus {
@@ -535,14 +573,16 @@ pub async fn perform_staged_install(
 
     let _ = fs::remove_file(&handle.staged_path);
 
-    if let Err(err) = handle.update.install(bytes) {
+    let update_handle = handle.update;
+    let install_res = tokio::task::spawn_blocking(move || update_handle.install(bytes))
+        .await
+        .map_err(|e| format!("تعذر تشغيل المثبت: {e}"))?;
+
+    if let Err(err) = install_res {
         // Restore app liveness cleanly when user cancels UAC/NSIS or install fails during relaunch mode
         if relaunch {
             app.state::<AppDesktopState>()
                 .is_quitting
-                .store(false, Ordering::SeqCst);
-            app.state::<AppDesktopState>()
-                .quit_or_install_in_progress
                 .store(false, Ordering::SeqCst);
             restore_tray_on_main_thread(app).await;
             let hotkeys_cfg = app
@@ -565,6 +605,7 @@ pub async fn perform_staged_install(
         return Err(msg);
     }
 
+    quit_claim.disarm();
     if relaunch {
         #[cfg(not(target_os = "windows"))]
         app.restart();
@@ -639,7 +680,7 @@ pub async fn updater_install_and_restart(
     window: WebviewWindow,
 ) -> Result<(), String> {
     ensure_main_window(&window)?;
-    perform_staged_install(&app, true, false).await
+    perform_staged_install(&app, InstallTrigger::ManualRestart).await
 }
 
 #[tauri::command]
