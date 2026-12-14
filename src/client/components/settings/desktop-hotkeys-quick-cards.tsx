@@ -85,7 +85,11 @@ export function DesktopHotkeysQuickCards({
 
   return (
     <>
-      <section className="settings-group" aria-labelledby="desktop-hotkeys-title">
+      <section
+        className="settings-group"
+        aria-labelledby="desktop-hotkeys-title"
+        data-setting-id="desktop-hotkeys"
+      >
         <div className="settings-group-header">
           <div className="settings-group-heading">
             <h3 id="desktop-hotkeys-title" className="settings-group-title">
@@ -196,7 +200,11 @@ export function DesktopHotkeysQuickCards({
         </div>
       </section>
 
-      <section className="settings-group" aria-labelledby="desktop-quick-title">
+      <section
+        className="settings-group"
+        aria-labelledby="desktop-quick-title"
+        data-setting-id="desktop-quick-timer"
+      >
         <div className="settings-group-header">
           <div className="settings-group-heading">
             <h3 id="desktop-quick-title" className="settings-group-title">

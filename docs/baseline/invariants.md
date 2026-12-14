@@ -1,4 +1,4 @@
-# Architectural Invariants & Protected Paths (Baseline `v2.3.0`)
+# Architectural Invariants & Protected Paths (Baseline `v2.3.1`)
 
 Any change violating these invariants or touching the protected paths below requires **Lane 3 (Architectural Evolution)** review (Mini-RFC `design.md`, targeted Stage 4/5/6 re-entry, Auto-OCD when forked, Adaptive Saturation `gemini-4-neon-high` + `Opus 5.5` review, and an immutable ADR).
 

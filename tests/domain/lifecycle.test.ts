@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   canonicalizeLogMutation,
+  countExcludedPercentageInPeriod,
   DomainRuleError,
   getEffectiveCellState,
   isActionActiveOnDate,
@@ -363,6 +364,97 @@ describe('lifecycle & bulk planners', () => {
       ]);
       // Never touches bound Left-side ADHKAR_SLEEP
       expect(plannedIds).not.toContain(STARTER_PACK_ACTION_IDS.ADHKAR_SLEEP);
+    });
+
+    it('planPeriodDone includes EMPTY supports_percentage actions by default across TIME_BOUND direct/bound & DAILY_GROUP, and excludes them when opt-in flag is true (v2.3.1)', () => {
+      const boundPctAction: Action = {
+        id: '20000000-0000-4000-8000-000000000888',
+        period_id: STARTER_PACK_PERIOD_IDS.GROUP_DAILY_HABITS,
+        bound_time_period_id: STARTER_PACK_PERIOD_IDS.ISHA_QIYAM,
+        bound_time_period_ids: [STARTER_PACK_PERIOD_IDS.ISHA_QIYAM],
+        title: 'ورد قراءة مسائي مرتبط',
+        sort_order: 88,
+        is_mosque_action: false,
+        is_qadaa_eligible: false,
+        supports_percentage: true,
+        include_in_normal_day_preset: false,
+        analytics_role: 'standard',
+        default_disabled_days: [],
+        active_from: '2026-11-01',
+        archived_at: null,
+      };
+      const extendedActions = [...actions, boundPctAction];
+      const effMap = new Map<string, string | null>([
+        [boundPctAction.id, STARTER_PACK_PERIOD_IDS.ISHA_QIYAM],
+      ]);
+
+      // Default (excludePercentageFromBulkDone = false): includes BOTH direct ISHA_QIYAM and boundPctAction
+      const defaultPlanned = planPeriodDone({
+        periodId: STARTER_PACK_PERIOD_IDS.ISHA_QIYAM,
+        logDate,
+        actions: extendedActions,
+        periods,
+        logsByKey: new Map(),
+        includeBoundActions: true,
+        effectiveBoundPeriodByActionId: effMap,
+      });
+      const defaultIds = defaultPlanned.map((p) => p.action_id);
+      expect(defaultIds).toContain(STARTER_PACK_ACTION_IDS.ISHA_QIYAM);
+      expect(defaultIds).toContain(boundPctAction.id);
+      const qiyamMut = defaultPlanned.find(
+        (p) => p.action_id === STARTER_PACK_ACTION_IDS.ISHA_QIYAM,
+      );
+      expect(qiyamMut?.status).toBe('DONE');
+      expect(qiyamMut?.percent_value).toBeNull();
+
+      // Opt-in exclusion (excludePercentageFromBulkDone = true): skips BOTH direct and bound percentage actions
+      const excludedPlanned = planPeriodDone({
+        periodId: STARTER_PACK_PERIOD_IDS.ISHA_QIYAM,
+        logDate,
+        actions: extendedActions,
+        periods,
+        logsByKey: new Map(),
+        includeBoundActions: true,
+        effectiveBoundPeriodByActionId: effMap,
+        excludePercentageFromBulkDone: true,
+      });
+      const excludedIds = excludedPlanned.map((p) => p.action_id);
+      expect(excludedIds).not.toContain(STARTER_PACK_ACTION_IDS.ISHA_QIYAM);
+      expect(excludedIds).not.toContain(boundPctAction.id);
+
+      // countExcludedPercentageInPeriod accurately counts both direct + bound excluded percentage actions
+      expect(
+        countExcludedPercentageInPeriod({
+          periodId: STARTER_PACK_PERIOD_IDS.ISHA_QIYAM,
+          logDate,
+          actions: extendedActions,
+          periods,
+          logsByKey: new Map(),
+          includeBoundActions: true,
+          effectiveBoundPeriodByActionId: effMap,
+        }),
+      ).toBe(2);
+
+      // planMosqueDone invariant remains strictly unchanged: NEVER includes supports_percentage even if is_mosque_action=true
+      const mosquePctAction: Action = {
+        ...boundPctAction,
+        id: '20000000-0000-4000-8000-000000000889',
+        period_id: STARTER_PACK_PERIOD_IDS.ISHA_QIYAM,
+        bound_time_period_id: null,
+        bound_time_period_ids: [],
+        is_mosque_action: true,
+        supports_percentage: true,
+      };
+      const mosquePlanned = planMosqueDone({
+        periodId: STARTER_PACK_PERIOD_IDS.ISHA_QIYAM,
+        logDate,
+        actions: [...actions, mosquePctAction],
+        periods,
+        logsByKey: new Map(),
+      });
+      expect(mosquePlanned.map((p) => p.action_id)).not.toContain(
+        mosquePctAction.id,
+      );
     });
 
     it('planNormalDay strictly selects include_in_normal_day_preset=true and excludes core habits & existing/disabled cells', () => {

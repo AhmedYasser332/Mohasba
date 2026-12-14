@@ -825,13 +825,14 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
     await page.waitForTimeout(800);
     await expect(portalTooltip).toHaveCount(0);
     const searchInput = page.getByTestId('settings-search-input');
-    await searchInput.fill('مواقيت');
-    await expect(page.getByTestId('settings-nav-rollover')).toBeVisible();
-    await expect(page.getByTestId('settings-nav-backup')).toHaveCount(0);
-    await page.getByTestId('settings-nav-rollover').click();
+    await searchInput.fill('إزاحة');
+    await expect(page.getByTestId('settings-search-results')).toBeVisible();
+    await page
+      .getByTestId('settings-search-option-rollover-prayer-offsets')
+      .click();
     await expect(page.getByTestId('settings-rollover-section')).toBeVisible();
+    await expect(page.getByTestId('settings-drawer-rollover-advanced-body')).toBeVisible();
 
-    await page.getByRole('button', { name: 'مسح البحث' }).click();
     await expect(page.getByTestId('settings-nav-backup')).toBeVisible();
 
     await page.getByTestId('settings-nav-shortcuts').click();

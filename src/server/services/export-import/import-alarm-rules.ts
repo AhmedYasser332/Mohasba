@@ -23,6 +23,18 @@ export async function buildImportedSettingsUpdate(params: {
     updated_at: serverNow,
   };
 
+  if (replaceExisting) {
+    if (incoming.exclude_percentage_from_bulk_done === undefined) {
+      updatePayload.exclude_percentage_from_bulk_done = false;
+    }
+    if (incoming.exclude_multi_bound_from_bulk_done === undefined) {
+      updatePayload.exclude_multi_bound_from_bulk_done = false;
+    }
+    if (incoming.ntfy_multi_bound_last_only === undefined) {
+      updatePayload.ntfy_multi_bound_last_only = false;
+    }
+  }
+
   const hasV22QuietFields =
     incoming.prayer_quiet_enabled !== undefined ||
     incoming.prayer_quiet_windows !== undefined ||

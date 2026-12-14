@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import type { AlarmRule, PrayerQuietWindows, QuietWindow } from '@/domain';
 import { useMohasba } from '../../../store/mohasba-provider';
+import { SettingsAdvancedDrawer } from '../settings-advanced-drawer';
 import { AlarmRuleDialog } from './alarm-rule-dialog';
 import { AlarmRulesCard } from './alarm-rules-card';
 import { CustomQuietCard } from './custom-quiet-card';
@@ -194,14 +195,20 @@ export function AlarmsSection({ onStatusMessage }: AlarmsSectionProps) {
         onSaveQuietWindows={handleSaveCustomQuiet}
       />
 
-      <SchedulePreviewCard
-        settings={settings}
-        periods={periods}
-        actions={actions}
-        targetVersions={targetVersions}
-        logs={logs}
-        alarmRules={alarmRules}
-      />
+      <SettingsAdvancedDrawer
+        id="alarms-preview"
+        title="معاينة جدول المنبهات المحلي (7 / 14 يوماً)"
+        subtitle="عرض المواعيد القادمة المحسوبة محلياً بعد تطبيق أوقات الهدوء."
+      >
+        <SchedulePreviewCard
+          settings={settings}
+          periods={periods}
+          actions={actions}
+          targetVersions={targetVersions}
+          logs={logs}
+          alarmRules={alarmRules}
+        />
+      </SettingsAdvancedDrawer>
 
       <AlarmRuleDialog
         open={dialogOpen}

@@ -55,6 +55,7 @@ export const ImportSettingsSchema = z
     show_normal_day_badge: z.boolean().optional(),
     show_hijri_date: z.boolean().optional(),
     exclude_multi_bound_from_bulk_done: z.boolean().optional(),
+    exclude_percentage_from_bulk_done: z.boolean().optional(),
     ntfy_multi_bound_last_only: z.boolean().optional(),
     tutorial_completed_at: z.string().datetime({ offset: true }).nullable().optional(),
     default_home_view: DefaultHomeViewSchema.optional(),

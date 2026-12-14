@@ -374,7 +374,8 @@ test.describe('Slice 5: Full 5-View E2E (Qadaa, Analytics, Settings, Target Evol
     );
     fs.rmSync(tempImportPath, { force: true });
 
-    // Audit Logs viewer
+    // Audit Logs viewer (inside backup-diagnostics drawer in v2.3.1)
+    await page.getByTestId('settings-drawer-backup-diagnostics-trigger').click();
     await page.getByTestId('toggle-audit-logs-btn').click();
     await expect(page.getByTestId('audit-logs-list')).toBeVisible({
       timeout: 10_000,

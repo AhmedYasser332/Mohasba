@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AR_STRINGS,
+  countExcludedPercentageInPeriod,
   DAILY_WRAPUP_TAB_ID,
   getIsoDayOfWeek,
   isActionActiveOnDate,
@@ -342,6 +343,28 @@ export function NowView({
     ) => {
       const key = `period:${periodId}`;
       if (bulkBusyKey !== null) return;
+      const excludedPct = settings?.exclude_percentage_from_bulk_done
+        ? side === 'TIME_BOUND'
+          ? countExcludedPercentageInPeriod({
+              periodId,
+              logDate: selectedDate,
+              actions,
+              periods,
+              logsByKey,
+              includeBoundActions,
+              effectiveBoundPeriodByActionId,
+              excludeMultiBoundFromBulkDone:
+                settings.exclude_multi_bound_from_bulk_done ?? false,
+              windowLookup: dayWindowsByPeriodId,
+            })
+          : countExcludedPercentageInPeriod({
+              periodId,
+              logDate: selectedDate,
+              actions,
+              periods,
+              logsByKey,
+            })
+        : 0;
       setBulkBusyKey(key);
       try {
         const res =
@@ -353,23 +376,35 @@ export function NowView({
               })
             : await logBulkPeriodDone(periodId, selectedDate);
         if (res.items.length > 0) {
+          const countLabel = formatArabicCount(
+            res.items.length,
+            ARABIC_NOUN_FORMS.action,
+          );
+          const excludedSuffix = excludedPct > 0 ? ' — عدا النسب' : '';
           onActionFeedback(
             side === 'TIME_BOUND'
-              ? `تم تسجيل الفترة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`
-              : `تم تسجيل المجموعة بالكامل (${formatArabicCount(res.items.length, ARABIC_NOUN_FORMS.action)})`,
+              ? `تم تسجيل الفترة بالكامل (${countLabel}${excludedSuffix})`
+              : `تم تسجيل المجموعة بالكامل (${countLabel}${excludedSuffix})`,
           );
+        } else if (excludedPct > 0) {
+          onActionFeedback('المتبقي أعمال بنسبة (%) — مستبعدة بالإعدادات');
         }
       } finally {
         setBulkBusyKey(null);
       }
     },
     [
+      actions,
       bulkBusyKey,
       dayWindowsByPeriodId,
       effectiveBoundPeriodByActionId,
       logBulkPeriodDone,
+      logsByKey,
       onActionFeedback,
+      periods,
       selectedDate,
+      settings?.exclude_multi_bound_from_bulk_done,
+      settings?.exclude_percentage_from_bulk_done,
     ],
   );
 
@@ -679,6 +714,9 @@ export function NowView({
             actions={actions}
             periods={periods}
             logsByKey={logsByKey}
+            excludePercentageFromBulkDone={
+              settings.exclude_percentage_from_bulk_done ?? false
+            }
             bulkBusyKey={bulkBusyKey}
             onBulkPeriod={(periodId, side, includeBound) => {
               void handleBulkPeriod(periodId, side, includeBound);

@@ -417,6 +417,7 @@ test.describe('Stage 10 Batch 2: Observability, Instant Sync, Compact Sync Dot, 
     const backupNavBtn = page.getByTestId('settings-nav-backup');
     await backupNavBtn.click();
     await expect(backupNavBtn).toHaveAttribute('aria-current', 'page');
+    await page.getByTestId('settings-drawer-backup-diagnostics-trigger').click();
     await expect(page.getByTestId('settings-diagnostics-section')).toBeVisible();
     await page.getByTestId('toggle-diagnostics-btn').click();
     await expect(page.getByTestId('copy-diagnostics-btn')).toBeEnabled();

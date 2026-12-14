@@ -1633,6 +1633,7 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       'aria-current',
       'page',
     );
+    await page.getByTestId('settings-drawer-general-advanced-trigger').click();
     await page
       .getByTestId('pref-enter-key-mode')
       .getByTestId('pref-enter-key-mode-move_down')
@@ -1722,9 +1723,11 @@ test.describe('UX Upgrade: Geometry Fixes, 1-Click Cycling, Copy/Paste, Settings
       fullPage: true,
     });
 
-    // Reset Crosshair preferences back to defaults
+    // Reset Crosshair preferences back to defaults (desktop viewport where crosshair controls live)
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByTestId('settings-nav-general').click();
     await expect(page.getByTestId('settings-general-section')).toBeVisible();
+    await page.getByTestId('settings-drawer-general-advanced-trigger').click();
     await page.getByTestId('pref-crosshair-reset').click();
     await expect(page.getByTestId('pref-crosshair-mode-both')).toHaveAttribute(
       'aria-checked',

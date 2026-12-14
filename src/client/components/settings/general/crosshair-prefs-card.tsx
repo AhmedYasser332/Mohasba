@@ -12,24 +12,32 @@ import {
   CROSSHAIR_MOTION_OPTIONS,
 } from './general-options';
 
+export function isCrosshairCustomized(
+  crosshairPrefs: ReturnType<typeof useCrosshairPrefs>,
+): boolean {
+  return (
+    crosshairPrefs.mode !== DEFAULT_CROSSHAIR_PREFS.mode ||
+    crosshairPrefs.opacity !== DEFAULT_CROSSHAIR_PREFS.opacity ||
+    crosshairPrefs.motion !== DEFAULT_CROSSHAIR_PREFS.motion ||
+    crosshairPrefs.showHeaderIndicator !==
+      DEFAULT_CROSSHAIR_PREFS.showHeaderIndicator ||
+    crosshairPrefs.showFocusFallback !==
+      DEFAULT_CROSSHAIR_PREFS.showFocusFallback ||
+    crosshairPrefs.coverPeriodColumn !==
+      DEFAULT_CROSSHAIR_PREFS.coverPeriodColumn
+  );
+}
+
 export function CrosshairPrefsCard() {
   const crosshairPrefs = useCrosshairPrefs();
 
-  const isDefaultCrosshair =
-    crosshairPrefs.mode === DEFAULT_CROSSHAIR_PREFS.mode &&
-    crosshairPrefs.opacity === DEFAULT_CROSSHAIR_PREFS.opacity &&
-    crosshairPrefs.motion === DEFAULT_CROSSHAIR_PREFS.motion &&
-    crosshairPrefs.showHeaderIndicator ===
-      DEFAULT_CROSSHAIR_PREFS.showHeaderIndicator &&
-    crosshairPrefs.showFocusFallback ===
-      DEFAULT_CROSSHAIR_PREFS.showFocusFallback &&
-    crosshairPrefs.coverPeriodColumn ===
-      DEFAULT_CROSSHAIR_PREFS.coverPeriodColumn;
+  const isDefaultCrosshair = !isCrosshairCustomized(crosshairPrefs);
 
   return (
     <section
       className="settings-group"
       data-testid="pref-crosshair-section"
+      data-setting-id="pref-crosshair"
       aria-labelledby="group-crosshair"
     >
       <div className="settings-group-header">

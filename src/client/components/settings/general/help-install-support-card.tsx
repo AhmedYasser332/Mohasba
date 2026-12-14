@@ -4,10 +4,6 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../../api/api-client';
 import { isNativeRuntime } from '../../../runtime/platform';
 import {
-  formatDebugReportText,
-  getDebugEvents,
-} from '../../../observability/debug-log';
-import {
   getIosSafariSnapshot,
   getStandaloneSnapshot,
   subscribeDisplayMode,
@@ -35,9 +31,6 @@ export function HelpInstallSupportCard({
     () => false,
   );
   const [supportUrl, setSupportUrl] = useState<string | null>(null);
-  const [supportCopyFeedback, setSupportCopyFeedback] = useState<string | null>(
-    null,
-  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -93,52 +86,15 @@ export function HelpInstallSupportCard({
     }
   };
 
-  const handleCopySupportReport = async () => {
-    const report = formatDebugReportText(getDebugEvents());
-    try {
-      if (
-        typeof navigator !== 'undefined' &&
-        navigator.clipboard &&
-        typeof navigator.clipboard.writeText === 'function'
-      ) {
-        await navigator.clipboard.writeText(report);
-        setSupportCopyFeedback(
-          'تم نسخ تقرير التشخيص (بدون أي بيانات خاصة) للحافظة.',
-        );
-        return;
-      }
-    } catch {
-      // Fallback below
-    }
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = report;
-      ta.setAttribute('readonly', 'true');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      setSupportCopyFeedback(
-        'تم نسخ تقرير التشخيص (بدون أي بيانات خاصة) للحافظة.',
-      );
-    } catch {
-      setSupportCopyFeedback(
-        'تعذر النسخ التلقائي — افتح «النسخ الاحتياطي والسجلات» لنسخه يدوياً.',
-      );
-    }
-  };
-
   return (
     <section className="settings-group" aria-labelledby="group-help-tutorial">
       <div className="settings-group-header">
         <div className="settings-group-heading">
           <h3 id="group-help-tutorial" className="settings-group-title">
-            المساعدة والجولة التعريفية
+            المساعدة والتثبيت
           </h3>
           <p className="settings-group-desc">
-            دليل تفاعلي سريع للتعرّف على شاشة «الآن» والجدول الأسبوعي والقضاء في أي وقت.
+            الجولة التعريفية السريعة وتثبيت التطبيق على جهازك للعمل دون إنترنت.
           </p>
         </div>
       </div>
@@ -166,8 +122,13 @@ export function HelpInstallSupportCard({
             </button>
           </div>
         </div>
+
         {!isNativeRuntime() && (
-          <div className="settings-row" data-testid="pwa-install-card">
+          <div
+            className="settings-row"
+            data-testid="pwa-install-card"
+            data-setting-id="pref-pwa-install"
+          >
             <div className="settings-row-info">
               <span className="settings-row-title">
                 تثبيت التطبيق على الجهاز (<bdi dir="ltr">PWA</bdi>)
@@ -201,44 +162,27 @@ export function HelpInstallSupportCard({
           </div>
         )}
 
-        <div className="settings-row" data-testid="support-report-card">
-          <div className="settings-row-info">
-            <span className="settings-row-title">إبلاغ عن مشكلة أو اقتراح</span>
-            <span className="settings-row-desc">
-              انسخ تقرير التشخيص التقني (خالٍ تماماً من بياناتك وملاحظاتك الخاصة) وأرسله عند مواجهة أي خطأ.
-            </span>
-            {supportCopyFeedback && (
-              <span className="panel-meta" role="status">
-                {supportCopyFeedback}
+        {supportUrl && (
+          <div className="settings-row" data-testid="support-report-card">
+            <div className="settings-row-info">
+              <span className="settings-row-title">إبلاغ عن مشكلة أو اقتراح</span>
+              <span className="settings-row-desc">
+                يمكنك نسخ تقرير التشخيص التقني من قسم «النسخ الاحتياطي والسجلات» وإرساله عبر رابط الدعم.
               </span>
-            )}
-          </div>
-          <div className="settings-row-control">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="btn"
-                data-testid="copy-support-report-btn"
-                onClick={() => {
-                  void handleCopySupportReport();
-                }}
+            </div>
+            <div className="settings-row-control">
+              <a
+                href={supportUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-live"
+                data-testid="support-external-link"
               >
-                نسخ تقرير التشخيص
-              </button>
-              {supportUrl && (
-                <a
-                  href={supportUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-live"
-                  data-testid="support-external-link"
-                >
-                  فتح رابط الدعم
-                </a>
-              )}
+                فتح رابط الدعم
+              </a>
             </div>
           </div>
-        </div>
+        )}
       </div>
     </section>
   );

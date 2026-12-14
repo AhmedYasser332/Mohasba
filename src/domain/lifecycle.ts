@@ -30,9 +30,11 @@ export {
 } from './lifecycle/lifecycle-expiration';
 
 export {
+  countExcludedPercentageInPeriod,
   planDeferToQadaa,
   planExcuseDay,
   planMosqueDone,
   planNormalDay,
   planPeriodDone,
+  type PlanPeriodDoneParams,
 } from './lifecycle/lifecycle-planners';

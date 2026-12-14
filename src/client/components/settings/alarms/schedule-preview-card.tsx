@@ -98,6 +98,7 @@ export function SchedulePreviewCard({
       className="settings-group"
       aria-labelledby="schedule-preview-heading"
       data-testid="settings-schedule-preview-card"
+      data-setting-id="alarms-preview"
     >
       <div className="settings-group-header">
         <div className="settings-group-heading">

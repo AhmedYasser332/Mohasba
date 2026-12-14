@@ -1179,9 +1179,22 @@ button.window-countdown.is-live-countdown:focus-visible {
   }
 }
 
+.quick-split .portal-tooltip-disabled-wrap {
+  display: flex;
+  width: 100%;
+}
+
 .quick-split .btn {
+  width: 100%;
   min-height: 44px;
   font-size: 0.8125rem;
+}
+
+.quick-split .btn-live:disabled {
+  background: var(--disabled-fill);
+  color: var(--disabled-ink);
+  border-color: var(--disabled-border);
+  opacity: 1;
 }
 
 /* WHOOP-Style Action Rows (Divide-Y, Zero Card Nesting) */

@@ -73,6 +73,7 @@ export function ProfileIdentityCard({
     <section
       className="settings-group"
       data-testid="settings-account-section"
+      data-setting-id="account-display-name"
       aria-labelledby="account-identity-group"
     >
       <div className="settings-group-header">

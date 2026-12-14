@@ -68,6 +68,7 @@ export function BackupAuditLogsPanel({ isOnline }: { isOnline: boolean }) {
     <div
       className="settings-row is-vertical"
       data-testid="settings-audit-section"
+      data-setting-id="backup-audit-logs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="settings-row-info">

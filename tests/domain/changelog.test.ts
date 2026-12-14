@@ -10,13 +10,13 @@ import {
 } from '@/domain';
 
 describe('domain/changelog', () => {
-  it('defines APP_VERSION 2.3.0 and structured 2.3.0 + 2.2.0..2.0.0 releases', () => {
-    expect(APP_VERSION).toBe('2.3.0');
-    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(13);
+  it('defines APP_VERSION 2.3.1 and structured 2.3.1 + 2.3.0..2.0.0 releases', () => {
+    expect(APP_VERSION).toBe('2.3.1');
+    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(14);
 
     const latest = CHANGELOG_RELEASES[0];
-    expect(latest?.version).toBe('2.3.0');
-    expect(latest?.kind).toBe('minor');
+    expect(latest?.version).toBe('2.3.1');
+    expect(latest?.kind).toBe('patch');
     expect(latest?.highlights.length).toBeGreaterThan(0);
 
     const v210 = CHANGELOG_RELEASES.find((r) => r.version === '2.1.0');
@@ -82,13 +82,14 @@ describe('domain/changelog', () => {
 
     const minorRelease = CHANGELOG_RELEASES.find((r) => r.version === '2.1.0');
 
+    // Current latest release (2.3.1) is a patch release -> What's New modal does not auto-popup
     expect(
       shouldShowWhatsNewModal({
         lastSeenVersion: null,
         onboardingCompleted: true,
         tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
       }),
-    ).toBe(true);
+    ).toBe(false);
 
     expect(
       shouldShowWhatsNewModal({
@@ -161,6 +162,7 @@ describe('domain/changelog', () => {
     expect(hasUnreadChangelog('2.1.8')).toBe(true);
     expect(hasUnreadChangelog('2.1.9')).toBe(true);
     expect(hasUnreadChangelog('2.2.0')).toBe(true);
-    expect(hasUnreadChangelog('2.3.0')).toBe(false);
+    expect(hasUnreadChangelog('2.3.0')).toBe(true);
+    expect(hasUnreadChangelog('2.3.1')).toBe(false);
   });
 });

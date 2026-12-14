@@ -59,6 +59,7 @@ export function BackupDiagnosticsPanel() {
     <div
       className="settings-row is-vertical"
       data-testid="settings-diagnostics-section"
+      data-setting-id="backup-debug-report"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="settings-row-info">

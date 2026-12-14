@@ -78,6 +78,9 @@ export function normalizeAppSettingsRow(
     exclude_multi_bound_from_bulk_done: Boolean(
       row.exclude_multi_bound_from_bulk_done,
     ),
+    exclude_percentage_from_bulk_done: Boolean(
+      row.exclude_percentage_from_bulk_done,
+    ),
     ntfy_multi_bound_last_only: Boolean(row.ntfy_multi_bound_last_only),
     tutorial_completed_at: (() => {
       if (

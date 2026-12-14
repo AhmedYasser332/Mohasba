@@ -24,6 +24,7 @@ import { PasswordCard } from './account-security/password-card';
 import { ProfileIdentityCard } from './account-security/profile-identity-card';
 import { RecoveryCodesCard } from './account-security/recovery-codes-card';
 import { SessionsCard } from './account-security/sessions-card';
+import { SettingsAdvancedDrawer } from './settings-advanced-drawer';
 
 interface AccountSecuritySectionProps {
   onStatusMessage?: (msg: string) => void;
@@ -228,17 +229,24 @@ export function AccountSecuritySection({
         onGoogleReauthConsumed={handleGoogleReauthConsumed}
       />
 
-      <DeleteAccountCard
-        hasPassword={hasPassword}
-        needsGoogleReauth={needsGoogleReauth}
-        reauthBusy={reauthBusy}
-        onStartGoogleReauth={() => {
-          void handleStartGoogleReauth();
-        }}
-        onGoogleReauthConsumed={handleGoogleReauthConsumed}
-        onEmergencyExport={handleEmergencyExport}
-        onStatusMessage={onStatusMessage}
-      />
+      <SettingsAdvancedDrawer
+        id="account-danger"
+        variant="danger"
+        title="منطقة الخطر — حذف الحساب نهائياً"
+        subtitle="إزالة الحساب وجميع بياناته من الخادم بشكل دائم لا يمكن التراجع عنه."
+      >
+        <DeleteAccountCard
+          hasPassword={hasPassword}
+          needsGoogleReauth={needsGoogleReauth}
+          reauthBusy={reauthBusy}
+          onStartGoogleReauth={() => {
+            void handleStartGoogleReauth();
+          }}
+          onGoogleReauthConsumed={handleGoogleReauthConsumed}
+          onEmergencyExport={handleEmergencyExport}
+          onStatusMessage={onStatusMessage}
+        />
+      </SettingsAdvancedDrawer>
     </div>
   );
 }
