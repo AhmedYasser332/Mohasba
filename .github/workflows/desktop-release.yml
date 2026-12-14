@@ -99,16 +99,10 @@ jobs:
         include:
           - platform: windows-latest
             args: '--bundles nsis'
-            best_effort: false
           - platform: ubuntu-22.04
             args: '--bundles appimage,deb'
-            best_effort: false
-          - platform: macos-latest
-            args: '--bundles dmg,app'
-            best_effort: true
 
     runs-on: ${{ matrix.platform }}
-    continue-on-error: ${{ matrix.best_effort }}
 
     steps:
       - name: Checkout repository
@@ -261,3 +255,54 @@ jobs:
               `Published Mohasba Desktop v${version} with ${assets.length} verified assets ` +
                 `(platforms: ${Object.keys(platforms).join(', ')}).`,
             );
+
+  # Best-effort macOS build runs AFTER publish-release so GitHub macOS arm64 runner capacity
+  # outages or cancellations never block or delay publishing Windows + Linux releases.
+  publish-tauri-macos:
+    needs: [prepare-release, publish-release]
+    if: ${{ needs.prepare-release.result == 'success' && needs.publish-release.result == 'success' }}
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run unit tests & native bundle typecheck
+        run: |
+          npm run typecheck:native
+          npm run test:unit
+
+      - name: Run Rust tests & clippy
+        working-directory: src-tauri
+        run: |
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Build & attach signed macOS Tauri v2 artifacts
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          tagName: v${{ needs.prepare-release.outputs.version }}
+          args: '--config src-tauri/tauri.release.conf.json --bundles dmg,app'
