@@ -3,7 +3,7 @@
 - **Status:** Accepted (`2026-12-14`, Track `lane3-v23-tauri-desktop`)
 - **Version:** `v2.3.0` (`MIN_CLIENT_VERSION = '2.2.0'`)
 - **Builds Upon:** [ADR-001: Shared Native Foundation (`v2.2.0`)](ADR-001-shared-native-foundation-v22.md)
-- **Design & Spec:** [proposal.md](../../changes/v23-tauri-desktop/proposal.md), [design.md](../../changes/v23-tauri-desktop/design.md), [delta-spec.md](../../changes/v23-tauri-desktop/delta-spec.md), [tasks.md](../../changes/v23-tauri-desktop/tasks.md)
+- **Design & Spec:** [proposal.md](../../changes/archive/2026-12-14-v23-tauri-desktop/proposal.md), [design.md](../../changes/archive/2026-12-14-v23-tauri-desktop/design.md), [delta-spec.md](../../changes/archive/2026-12-14-v23-tauri-desktop/delta-spec.md), [tasks.md](../../changes/archive/2026-12-14-v23-tauri-desktop/tasks.md)
 
 ---
 
