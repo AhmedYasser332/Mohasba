@@ -51,6 +51,7 @@ interface WorkspaceViewRouterProps {
   onOpenCellEditor: (target: CellEditorTarget) => void;
   onActionFeedback: (msg: string, options?: { isError?: boolean }) => void;
   onSettingsStatusMessage: (msg: string) => void;
+  isCompactNow?: boolean;
 }
 
 export function WorkspaceViewRouter({
@@ -68,6 +69,7 @@ export function WorkspaceViewRouter({
   onOpenCellEditor,
   onActionFeedback,
   onSettingsStatusMessage,
+  isCompactNow,
 }: WorkspaceViewRouterProps) {
   return (
     <ViewErrorBoundary viewName={effectiveUrlState.view}>
@@ -135,6 +137,7 @@ export function WorkspaceViewRouter({
           }
           onOpenCellEditor={onOpenCellEditor}
           onActionFeedback={onActionFeedback}
+          isCompactNow={isCompactNow}
         />
       )}
 

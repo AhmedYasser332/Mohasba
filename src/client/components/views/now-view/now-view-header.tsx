@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AR_STRINGS,
   addDaysIso,
@@ -25,6 +25,7 @@ import {
   IconExpiredAlert,
 } from '../../icons';
 import { Tooltip } from '../../tooltip';
+import { CompactNowSubbar } from './compact-now-subbar';
 import type { LiveOpenEntry } from './now-view-types';
 
 interface NowViewHeaderProps {
@@ -62,6 +63,8 @@ interface NowViewHeaderProps {
   onStripScroll: () => void;
   onScrollToFullDayPeriod: (periodId: string) => void;
   onOpenPeriodContextMenu: (e: React.MouseEvent, period: Period) => void;
+  isCompactNow?: boolean;
+  compactResetToken?: number;
 }
 
 export function NowViewHeader({
@@ -99,12 +102,74 @@ export function NowViewHeader({
   onStripScroll,
   onScrollToFullDayPeriod,
   onOpenPeriodContextMenu,
+  isCompactNow = false,
+  compactResetToken = 0,
 }: NowViewHeaderProps) {
   const showHijriDate = settings.show_hijri_date !== false;
   const hijriText = showHijriDate ? formatHijriDateAr(selectedDate) : null;
   const selectedHijriParts = useMemo(
     () => (showHijriDate ? getHijriDateParts(selectedDate) : null),
     [selectedDate, showHijriDate],
+  );
+  const compactScopeKey = `${isCompactNow ? 1 : 0}:${compactResetToken}`;
+  const [compactDrawerState, setCompactDrawerState] = useState<{
+    scopeKey: string;
+    open: boolean;
+  }>({ scopeKey: compactScopeKey, open: false });
+  const compactFiltersOpen =
+    isCompactNow &&
+    compactDrawerState.scopeKey === compactScopeKey &&
+    compactDrawerState.open;
+  const setCompactFiltersOpen = useCallback(
+    (open: boolean) => {
+      setCompactDrawerState({ scopeKey: compactScopeKey, open });
+    },
+    [compactScopeKey],
+  );
+  const pendingScrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (
+        pendingScrollRafRef.current !== null &&
+        typeof cancelAnimationFrame === 'function'
+      ) {
+        cancelAnimationFrame(pendingScrollRafRef.current);
+        pendingScrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleSelectPeriodFromHeader = useCallback(
+    (periodId: string | null) => {
+      onSelectPeriodId(periodId);
+      if (isCompactNow) {
+        setCompactFiltersOpen(false);
+      }
+      if (periodId !== null && fullDayMode) {
+        if (isCompactNow && typeof requestAnimationFrame === 'function') {
+          if (
+            pendingScrollRafRef.current !== null &&
+            typeof cancelAnimationFrame === 'function'
+          ) {
+            cancelAnimationFrame(pendingScrollRafRef.current);
+          }
+          pendingScrollRafRef.current = requestAnimationFrame(() => {
+            pendingScrollRafRef.current = null;
+            onScrollToFullDayPeriod(periodId);
+          });
+        } else {
+          onScrollToFullDayPeriod(periodId);
+        }
+      }
+    },
+    [
+      fullDayMode,
+      isCompactNow,
+      onScrollToFullDayPeriod,
+      onSelectPeriodId,
+      setCompactFiltersOpen,
+    ],
   );
   const whiteDaysByIso = useMemo(() => {
     const map = new Map<string, HijriDateParts>();
@@ -118,36 +183,8 @@ export function NowViewHeader({
     return map;
   }, [showHijriDate, weekDates]);
 
-  return (
+  const headerFilterSections = (
     <>
-      {isStaleDate && (
-        <div
-          className="stale-date-banner"
-          data-testid="stale-date-banner"
-          role="region"
-          aria-label="تنبيه التاريخ المحدد"
-        >
-          <span className="stale-date-text">
-            أنت تسجّل ليوم{' '}
-            <strong>{formatArabicDateFull(selectedDate)}</strong>
-          </span>
-          <Tooltip
-            content="العودة لليوم"
-            description="الانتقال مباشرة إلى تاريخ اليوم والفترة المفتوحة الآن"
-            shortcutId="jump_today"
-          >
-            <button
-              type="button"
-              className="btn btn-live"
-              data-testid="stale-date-reset-btn"
-              onClick={onReturnToLiveNow}
-            >
-              العودة لليوم
-            </button>
-          </Tooltip>
-        </div>
-      )}
-
       {hijriText && (
         <div className="now-date-companion" data-testid="now-hijri-date">
           <span className="now-date-gregorian">
@@ -313,7 +350,10 @@ export function NowViewHeader({
                 data-testid="now-daily-wrapup-btn"
                 data-tour="now-wrapup-pill"
                 aria-pressed={isDailyWrapUpView}
-                onClick={() => onOpenDailyWrapUp()}
+                onClick={() => {
+                  if (isCompactNow) setCompactFiltersOpen(false);
+                  onOpenDailyWrapUp();
+                }}
               >
                 {dailyWrapUpRemainingCount > 0 ? (
                   <>
@@ -359,7 +399,10 @@ export function NowViewHeader({
                 type="button"
                 className="btn now-return-live-btn"
                 data-testid="now-return-live-btn"
-                onClick={onReturnToLiveNow}
+                onClick={() => {
+                  if (isCompactNow) setCompactFiltersOpen(false);
+                  onReturnToLiveNow();
+                }}
               >
                 <span className="live-indicator" aria-hidden="true" />
                 <span>
@@ -394,7 +437,7 @@ export function NowViewHeader({
                   data-testid="period-pill-live-all"
                   className="period-pill period-pill-live-all"
                   aria-selected={selectedPeriodId === null}
-                  onClick={() => onSelectPeriodId(null)}
+                  onClick={() => handleSelectPeriodFromHeader(null)}
                 >
                   <span className="live-indicator" />
                   <span className="nums">
@@ -424,12 +467,7 @@ export function NowViewHeader({
                     role="tab"
                     className="period-pill"
                     aria-selected={isSelected}
-                    onClick={() => {
-                      onSelectPeriodId(p.id);
-                      if (fullDayMode) {
-                        onScrollToFullDayPeriod(p.id);
-                      }
-                    }}
+                    onClick={() => handleSelectPeriodFromHeader(p.id)}
                     onContextMenu={(e) => onOpenPeriodContextMenu(e, p)}
                   >
                     {isLive && <span className="live-indicator" />}
@@ -455,7 +493,10 @@ export function NowViewHeader({
                   data-tour="now-wrapup-pill"
                   className="period-pill now-wrapup-pill"
                   aria-selected={isDailyWrapUpView}
-                  onClick={() => onOpenDailyWrapUp()}
+                  onClick={() => {
+                    if (isCompactNow) setCompactFiltersOpen(false);
+                    onOpenDailyWrapUp();
+                  }}
                 >
                   <span>أعمال اليوم</span>
                 </button>
@@ -475,12 +516,7 @@ export function NowViewHeader({
                   role="tab"
                   className="period-pill"
                   aria-selected={isSelected}
-                  onClick={() => {
-                    onSelectPeriodId(g.id);
-                    if (fullDayMode) {
-                      onScrollToFullDayPeriod(g.id);
-                    }
-                  }}
+                  onClick={() => handleSelectPeriodFromHeader(g.id)}
                   onContextMenu={(e) => onOpenPeriodContextMenu(e, g)}
                 >
                   <span>{g.title}</span>
@@ -490,6 +526,63 @@ export function NowViewHeader({
           </div>
         </div>
       </div>
+    </>
+  );
+
+  return (
+    <>
+      {isStaleDate && (
+        <div
+          className="stale-date-banner"
+          data-testid="stale-date-banner"
+          role="region"
+          aria-label="تنبيه التاريخ المحدد"
+        >
+          <span className="stale-date-text">
+            أنت تسجّل ليوم{' '}
+            <strong>{formatArabicDateFull(selectedDate)}</strong>
+          </span>
+          <Tooltip
+            content="العودة لليوم"
+            description="الانتقال مباشرة إلى تاريخ اليوم والفترة المفتوحة الآن"
+            shortcutId="jump_today"
+          >
+            <button
+              type="button"
+              className="btn btn-live"
+              data-testid="stale-date-reset-btn"
+              onClick={onReturnToLiveNow}
+            >
+              العودة لليوم
+            </button>
+          </Tooltip>
+        </div>
+      )}
+
+      {isCompactNow ? (
+        <CompactNowSubbar
+          selectedDate={selectedDate}
+          hijriText={hijriText}
+          selectedHijriParts={selectedHijriParts}
+          isStaleDate={isStaleDate}
+          showReturnToLiveBtn={showReturnToLiveBtn}
+          isAwayFromLiveNow={isAwayFromLiveNow}
+          showCatchUpBadge={
+            catchUpCount > 0 && settings.show_catchup_banner !== false
+          }
+          catchUpCount={catchUpCount}
+          compactFiltersOpen={compactFiltersOpen}
+          onToggleFilters={() => setCompactFiltersOpen(!compactFiltersOpen)}
+          onReturnToLive={() => {
+            setCompactFiltersOpen(false);
+            onReturnToLiveNow();
+          }}
+        >
+          {headerFilterSections}
+        </CompactNowSubbar>
+      ) : (
+        headerFilterSections
+      )}
     </>
   );
 }

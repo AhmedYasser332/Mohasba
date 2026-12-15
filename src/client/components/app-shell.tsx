@@ -234,6 +234,7 @@ export function MohasbaAppShell() {
   const desktopWin = useDesktopWindowControls({
     hydrated,
     authStatus,
+    settingsLoaded: settings !== null,
     showWorkspaceViews,
     onNavigate: nav.handleNavigate,
     onNavigateInternalHref: nav.navigateInternalHref,
@@ -754,6 +755,7 @@ export function MohasbaAppShell() {
           {showWorkspaceViews && (
             <WorkspaceViewRouter
               effectiveUrlState={nav.effectiveUrlState}
+              isCompactNow={desktopWin.isCompactNow}
               effectiveSelectedDate={effectiveSelectedDate}
               overnightLiveDate={overnightLiveDate}
               todayIslamicDate={todayIslamicDate}
@@ -792,7 +794,10 @@ export function MohasbaAppShell() {
         />
       )}
 
-      <CelebrationLayer activeView={nav.effectiveUrlState.view} />
+      <CelebrationLayer
+        activeView={nav.effectiveUrlState.view}
+        isCompactNow={desktopWin.isCompactNow}
+      />
 
       <SignupRecoveryCodesDialog
         pendingRecoveryCodes={pendingRecoveryCodes}

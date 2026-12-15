@@ -34,6 +34,7 @@ function broadcastWindowState(next: DesktopWindowState): void {
 interface UseDesktopWindowControlsArgs {
   hydrated: boolean;
   authStatus: AuthStatus;
+  settingsLoaded?: boolean;
   showWorkspaceViews: boolean;
   onNavigate: (view: AppView, tab?: string | null, section?: string | null) => void;
   onNavigateInternalHref: (href: string) => void;
@@ -48,6 +49,7 @@ interface UseDesktopWindowControlsArgs {
 export function useDesktopWindowControls({
   hydrated,
   authStatus,
+  settingsLoaded = true,
   showWorkspaceViews,
   onNavigate,
   onNavigateInternalHref,
@@ -102,17 +104,27 @@ export function useDesktopWindowControls({
   // 2. Auth / Onboarding safety guard: never strand AuthGate or OnboardingWizard in CompactNow
   useEffect(() => {
     if (!isTauriDesktopRuntime()) return;
+    const isResolvingWorkspace =
+      authStatus === 'checking' ||
+      (authStatus === 'unlocked' && !settingsLoaded);
     if (
       windowState.mode === 'compact_now' &&
       hydrated &&
-      authStatus !== 'checking' &&
+      !isResolvingWorkspace &&
       !showWorkspaceViews
     ) {
       void exitCompactNow(false)
         .then((next) => commitState(next))
         .catch(() => {});
     }
-  }, [authStatus, commitState, hydrated, showWorkspaceViews, windowState.mode]);
+  }, [
+    authStatus,
+    commitState,
+    hydrated,
+    settingsLoaded,
+    showWorkspaceViews,
+    windowState.mode,
+  ]);
 
   // 3. Global Desktop keyboard (`F11`, `Ctrl/Cmd +/-/0`, sole `Esc`) & `Ctrl+Wheel` zoom
   useEffect(() => {

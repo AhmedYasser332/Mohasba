@@ -27,7 +27,50 @@ import {
 import { initDesktopUpdaterBridge } from '../../runtime/tauri/tauri-updater';
 import { updateNeutralTrayState } from '../../runtime/tauri/tauri-window-controls';
 import { useMohasba, useMohasbaClock } from '../../store/mohasba-provider';
-import { requestNowFocusFirstUnlogged } from '../views/now-view/use-now-keyboard';
+import {
+  requestNowFocusFirstUnlogged,
+  requestNowLiveReset,
+} from '../views/now-view/now-focus-settle';
+
+function executeDesktopAction(
+  action: DesktopAction,
+  callbacks: {
+    onNavigate: (view: AppView) => void;
+    onSetOneGlanceMode: (enabled: boolean) => void;
+    onNavigateInternalHref: (href: string) => void;
+  },
+): void {
+  if (action.kind === 'open_now') {
+    requestNowLiveReset();
+    requestNowFocusFirstUnlogged();
+    callbacks.onNavigate('now');
+    window.dispatchEvent(new CustomEvent('mohasba:now-reset-live'));
+    return;
+  }
+  if (action.kind === 'open_one_glance') {
+    callbacks.onSetOneGlanceMode(true);
+    callbacks.onNavigate('week');
+    return;
+  }
+  if (action.kind === 'open_deep_link' && action.deepLinkUrl) {
+    callbacks.onNavigateInternalHref(action.deepLinkUrl);
+    const targetsNowView =
+      !action.deepLinkUrl.includes('view=week') &&
+      !action.deepLinkUrl.includes('view=qadaa') &&
+      !action.deepLinkUrl.includes('view=analytics') &&
+      !action.deepLinkUrl.includes('view=settings');
+    if (targetsNowView) {
+      const hasExplicitTarget =
+        action.deepLinkUrl.includes('date=') ||
+        action.deepLinkUrl.includes('period=');
+      if (!hasExplicitTarget) {
+        requestNowLiveReset();
+        window.dispatchEvent(new CustomEvent('mohasba:now-reset-live'));
+      }
+      requestNowFocusFirstUnlogged();
+    }
+  }
+}
 
 interface DesktopRuntimeBridgeProps {
   onNavigate: (view: AppView) => void;
@@ -81,54 +124,20 @@ export function DesktopRuntimeBridge({
   const lastNeutralTrayJsonRef = useRef<string>('');
 
   const dispatchDesktopAction = useRef((action: DesktopAction) => {
-    if (action.kind === 'open_now') {
-      onNavigate('now');
-      window.dispatchEvent(new CustomEvent('mohasba:now-reset-live'));
-      requestNowFocusFirstUnlogged();
-      return;
-    }
-    if (action.kind === 'open_one_glance') {
-      onSetOneGlanceMode(true);
-      onNavigate('week');
-      return;
-    }
-    if (action.kind === 'open_deep_link' && action.deepLinkUrl) {
-      onNavigateInternalHref(action.deepLinkUrl);
-      if (
-        !action.deepLinkUrl.includes('view=week') &&
-        !action.deepLinkUrl.includes('view=qadaa') &&
-        !action.deepLinkUrl.includes('view=analytics') &&
-        !action.deepLinkUrl.includes('view=settings')
-      ) {
-        requestNowFocusFirstUnlogged();
-      }
-    }
+    executeDesktopAction(action, {
+      onNavigate,
+      onSetOneGlanceMode,
+      onNavigateInternalHref,
+    });
   });
 
   useEffect(() => {
     dispatchDesktopAction.current = (action: DesktopAction) => {
-      if (action.kind === 'open_now') {
-        onNavigate('now');
-        window.dispatchEvent(new CustomEvent('mohasba:now-reset-live'));
-        requestNowFocusFirstUnlogged();
-        return;
-      }
-      if (action.kind === 'open_one_glance') {
-        onSetOneGlanceMode(true);
-        onNavigate('week');
-        return;
-      }
-      if (action.kind === 'open_deep_link' && action.deepLinkUrl) {
-        onNavigateInternalHref(action.deepLinkUrl);
-        if (
-          !action.deepLinkUrl.includes('view=week') &&
-          !action.deepLinkUrl.includes('view=qadaa') &&
-          !action.deepLinkUrl.includes('view=analytics') &&
-          !action.deepLinkUrl.includes('view=settings')
-        ) {
-          requestNowFocusFirstUnlogged();
-        }
-      }
+      executeDesktopAction(action, {
+        onNavigate,
+        onSetOneGlanceMode,
+        onNavigateInternalHref,
+      });
     };
   }, [onNavigate, onNavigateInternalHref, onSetOneGlanceMode]);
 

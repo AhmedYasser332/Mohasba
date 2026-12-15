@@ -1,7 +1,7 @@
 'use client';
 
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getIsoDayOfWeek,
   resolveDisabledDaysForDate,
@@ -20,159 +20,31 @@ import type {
   LiveOpenEntry,
   RenamingTarget,
 } from './now-view-types';
+import {
+  clearPendingNowFocusRequest,
+  createNowFocusSettleController,
+  hasPendingNowFocusRequest,
+  requestNowFocusFirstUnlogged,
+} from './now-focus-settle';
+import {
+  computeNextRovingIndex,
+  isEditableOrModalActive,
+  isMenuOrListWidget,
+  isNestedInteractiveControl,
+  resolveNowRowKeyIntent,
+  type MinimalKeyEventLike,
+  type NowRowKeyIntent,
+} from './now-key-intents';
 
-export type NowRowKeyIntent =
-  | { kind: 'move'; delta: -1 | 1 }
-  | { kind: 'move_entry'; delta: -1 | 1 }
-  | { kind: 'toggle_done' }
-  | { kind: 'toggle_missed' }
-  | { kind: 'toggle_qadaa' }
-  | { kind: 'open_percent_editor' }
-  | { kind: 'toggle_disabled' }
-  | { kind: 'open_editor' };
-
-const FOCUS_REQUEST_TTL_MS = 1500;
-let pendingFocusFirstUnloggedUntilMs = 0;
-
-/**
- * Requests `NowView` to focus its first unlogged action row (or first row).
- * Survives view mount transitions and async OS window focus wakeups via a
- * `1500ms` module-level request token consumed once when rows are mounted.
- */
-export function requestNowFocusFirstUnlogged(): void {
-  pendingFocusFirstUnloggedUntilMs = Date.now() + FOCUS_REQUEST_TTL_MS;
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('mohasba:now-focus-first-unlogged'));
-  }
-}
-
-export function hasPendingNowFocusRequest(nowMs = Date.now()): boolean {
-  return pendingFocusFirstUnloggedUntilMs > nowMs;
-}
-
-export function clearPendingNowFocusRequest(): void {
-  pendingFocusFirstUnloggedUntilMs = 0;
-}
-
-export interface MinimalKeyEventLike {
-  code: string;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-  defaultPrevented?: boolean;
-  isComposing?: boolean;
-}
-
-/**
- * Pure physical-code keyboard intent resolver for `NowView` action rows.
- * Arabic-101 layout safe (matches `event.code`), ignores modifier combinations,
- * and respects nested interactive controls (`<button>`, `<a>`, `<input>`) for
- * `Space` / `Enter` so native button activation never double-triggers row logging.
- */
-export function resolveNowRowKeyIntent(
-  event: MinimalKeyEventLike,
-  options: {
-    hasFocusedRow: boolean;
-    isTargetInsideActionRow: boolean;
-    isTargetNestedInteractive: boolean;
-    isTargetMenuOrListWidget?: boolean;
-  },
-): NowRowKeyIntent | null {
-  if (event.defaultPrevented || event.isComposing) return null;
-  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
-    return null;
-  }
-
-  if (options.isTargetMenuOrListWidget) {
-    return null;
-  }
-
-  if (event.code === 'ArrowDown') {
-    return options.isTargetInsideActionRow
-      ? { kind: 'move', delta: 1 }
-      : { kind: 'move_entry', delta: 1 };
-  }
-  if (event.code === 'ArrowUp') {
-    return options.isTargetInsideActionRow
-      ? { kind: 'move', delta: -1 }
-      : { kind: 'move_entry', delta: -1 };
-  }
-
-  if (!options.isTargetInsideActionRow || !options.hasFocusedRow) return null;
-
-  if (event.code === 'Space') {
-    if (options.isTargetNestedInteractive) return null;
-    return { kind: 'toggle_done' };
-  }
-  if (event.code === 'Enter' || event.code === 'NumpadEnter') {
-    if (options.isTargetNestedInteractive) return null;
-    return { kind: 'open_editor' };
-  }
-  if (event.code === 'Digit1' || event.code === 'Numpad1') {
-    return { kind: 'toggle_done' };
-  }
-  if (event.code === 'Digit2' || event.code === 'Numpad2') {
-    return { kind: 'toggle_missed' };
-  }
-  if (event.code === 'Digit3' || event.code === 'Numpad3') {
-    return { kind: 'toggle_qadaa' };
-  }
-  if (event.code === 'Digit4' || event.code === 'Numpad4') {
-    return { kind: 'open_percent_editor' };
-  }
-  if (event.code === 'KeyX') {
-    return { kind: 'toggle_disabled' };
-  }
-  return null;
-}
-
-export function computeNextRovingIndex(
-  currentIndex: number,
-  total: number,
-  delta: -1 | 1,
-): number {
-  if (total <= 0) return -1;
-  if (currentIndex < 0 || currentIndex >= total) {
-    return delta === 1 ? 0 : total - 1;
-  }
-  return Math.max(0, Math.min(total - 1, currentIndex + delta));
-}
-
-function isEditableOrModalActive(target: EventTarget | null): boolean {
-  if (
-    typeof document !== 'undefined' &&
-    document.querySelector(
-      'dialog[open], [role="dialog"], [role="alertdialog"], #sync-popover-panel, .bell-popover, [data-popover-open="true"]',
-    ) !== null
-  ) {
-    return true;
-  }
-  const el = target as HTMLElement | null;
-  if (!el || typeof el.closest !== 'function') return false;
-  return (
-    el.isContentEditable ||
-    el.closest(
-      'input, textarea, select, [contenteditable="true"], [contenteditable=""]',
-    ) !== null
-  );
-}
-
-function isNestedInteractiveControl(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el || typeof el.closest !== 'function') return false;
-  return el.closest('button, a, input, textarea, select') !== null;
-}
-
-function isMenuOrListWidget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el || typeof el.closest !== 'function') return false;
-  return (
-    el.closest(
-      '[role="menu"], [role="listbox"], [role="tablist"], [role="radiogroup"]',
-    ) !== null
-  );
-}
+export {
+  clearPendingNowFocusRequest,
+  computeNextRovingIndex,
+  hasPendingNowFocusRequest,
+  requestNowFocusFirstUnlogged,
+  resolveNowRowKeyIntent,
+  type MinimalKeyEventLike,
+  type NowRowKeyIntent,
+};
 
 interface UseNowKeyboardArgs {
   surfaceRef: React.RefObject<HTMLDivElement | null>;
@@ -208,6 +80,8 @@ interface UseNowKeyboardArgs {
   ) => Promise<void>;
   onOpenCellEditor: (target: CellEditorTarget) => void;
   onActionFeedback: (message: string, options?: { isError?: boolean }) => void;
+  requestedResetSeqRef?: React.RefObject<number>;
+  liveResetSeq?: number;
 }
 
 export function useNowKeyboard({
@@ -240,6 +114,8 @@ export function useNowKeyboard({
   onBulkPeriod,
   onOpenCellEditor,
   onActionFeedback,
+  requestedResetSeqRef,
+  liveResetSeq = 0,
 }: UseNowKeyboardArgs) {
   const scopeKey = `${selectedDate}:${selectedPeriodId ?? ''}:${fullDayMode ? 1 : 0}:${nowRemainingOnly ? 1 : 0}:${wrapUpRemainingOnly ? 1 : 0}`;
   const [focusState, setFocusState] = useState<{
@@ -296,7 +172,7 @@ export function useNowKeyboard({
     );
   }, [surfaceRef]);
 
-  const focusRowElement = useCallback(
+  const focusRowElementWithoutScroll = useCallback(
     (el: HTMLElement | undefined) => {
       if (!el) return;
       const actionId = el.getAttribute('data-action-id');
@@ -304,11 +180,19 @@ export function useNowKeyboard({
         setFocusedActionId(actionId);
       }
       el.focus({ preventScroll: true });
+    },
+    [setFocusedActionId],
+  );
+
+  const focusRowElement = useCallback(
+    (el: HTMLElement | undefined) => {
+      if (!el) return;
+      focusRowElementWithoutScroll(el);
       if (typeof el.scrollIntoView === 'function') {
         el.scrollIntoView({ block: 'nearest' });
       }
     },
-    [setFocusedActionId],
+    [focusRowElementWithoutScroll],
   );
 
   const handleToggleQadaa = useCallback(
@@ -351,17 +235,11 @@ export function useNowKeyboard({
         percent_value: null,
         clientTargetVersionId: info.targetVersion?.id ?? null,
       });
-      onActionFeedback(
-        isClearing
-          ? `تم مسح قضاء ${action.title}`
-          : `تم تسجيل قضاء ${action.title}`,
-      );
     },
     [
       logCellTap,
       logsByKey,
       nowMs,
-      onActionFeedback,
       onMarkRecentlyLoggedHold,
       onOpenCellEditor,
       periods,
@@ -412,17 +290,11 @@ export function useNowKeyboard({
         percent_value: null,
         clientTargetVersionId: info.targetVersion?.id ?? null,
       });
-      onActionFeedback(
-        isCurrentlyDisabled
-          ? `تم تفعيل ${action.title} اليوم`
-          : `تم تعطيل ${action.title} اليوم`,
-      );
     },
     [
       logCellTap,
       logsByKey,
       nowMs,
-      onActionFeedback,
       onMarkRecentlyLoggedHold,
       periods,
       periodsById,
@@ -484,49 +356,8 @@ export function useNowKeyboard({
       void onBulkPeriod(targetPeriod.id, targetPeriod.side, !fullDayMode);
     };
 
-    const tryFocusFirstUnloggedNow = (): boolean => {
-      const rows = queryVisibleRowElements();
-      if (rows.length === 0) return false;
-      const firstUnlogged =
-        rows.find((row) => row.getAttribute('data-unlogged') === 'true') ??
-        rows[0];
-      focusRowElement(firstUnlogged);
-      clearPendingNowFocusRequest();
-      return true;
-    };
-
-    const scheduleFocusFirstUnlogged = () => {
-      requestAnimationFrame(() => {
-        if (tryFocusFirstUnloggedNow()) {
-          // If OS window focus is still settling right after hotkey wake, re-assert once on `focus`
-          if (typeof document !== 'undefined' && !document.hasFocus()) {
-            const onWinFocus = () => {
-              window.removeEventListener('focus', onWinFocus);
-              requestAnimationFrame(() => {
-                tryFocusFirstUnloggedNow();
-              });
-            };
-            window.addEventListener('focus', onWinFocus, { once: true });
-          }
-        }
-      });
-    };
-
-    const onFocusFirstUnlogged = () => {
-      scheduleFocusFirstUnlogged();
-    };
-
-    // Consume pending focus request if `NowView` mounted right after `open_now` / Compact entry
-    if (hasPendingNowFocusRequest()) {
-      scheduleFocusFirstUnlogged();
-    }
-
     window.addEventListener('mohasba:now-bulk-mosque', onBulkMosqueShortcut);
     window.addEventListener('mohasba:now-bulk-period', onBulkPeriodShortcut);
-    window.addEventListener(
-      'mohasba:now-focus-first-unlogged',
-      onFocusFirstUnlogged,
-    );
     return () => {
       window.removeEventListener(
         'mohasba:now-bulk-mosque',
@@ -536,23 +367,84 @@ export function useNowKeyboard({
         'mohasba:now-bulk-period',
         onBulkPeriodShortcut,
       );
+    };
+  }, [
+    entityMenu,
+    fullDayMode,
+    onActionFeedback,
+    onBulkMosque,
+    onBulkPeriod,
+    renamingTarget,
+    resolveBulkTargetPeriod,
+  ]);
+
+  const settleControllerRef = useRef<ReturnType<
+    typeof createNowFocusSettleController
+  > | null>(null);
+  const lastStartedTriggerSeqRef = useRef<number>(-1);
+  const [focusTriggerSeq, setFocusTriggerSeq] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      settleControllerRef.current?.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onFocusFirstUnlogged = () => {
+      setFocusTriggerSeq((prev) => prev + 1);
+    };
+    window.addEventListener(
+      'mohasba:now-focus-first-unlogged',
+      onFocusFirstUnlogged,
+    );
+    return () => {
       window.removeEventListener(
         'mohasba:now-focus-first-unlogged',
         onFocusFirstUnlogged,
       );
     };
+  }, []);
+
+  useEffect(() => {
+    if (
+      requestedResetSeqRef !== undefined &&
+      liveResetSeq < requestedResetSeqRef.current
+    ) {
+      return;
+    }
+    if (!hasPendingNowFocusRequest()) return;
+
+    if (!settleControllerRef.current) {
+      settleControllerRef.current = createNowFocusSettleController();
+    }
+    const controller = settleControllerRef.current;
+    if (
+      controller.isActive() &&
+      lastStartedTriggerSeqRef.current === focusTriggerSeq
+    ) {
+      return;
+    }
+    lastStartedTriggerSeqRef.current = focusTriggerSeq;
+    controller.start({
+      queryVisibleRowElements,
+      focusRowElementWithoutScroll,
+    });
   }, [
     actions.length,
-    entityMenu,
-    focusRowElement,
+    focusRowElementWithoutScroll,
+    focusTriggerSeq,
     fullDayMode,
-    onActionFeedback,
-    onBulkMosque,
-    onBulkPeriod,
+    isDailyWrapUpView,
+    isMultiLiveView,
+    liveOpenEntries.length,
+    liveResetSeq,
+    nowRemainingOnly,
     queryVisibleRowElements,
-    renamingTarget,
-    resolveBulkTargetPeriod,
-    scopeKey,
+    requestedResetSeqRef,
+    selectedDate,
+    selectedPeriodId,
+    wrapUpRemainingOnly,
   ]);
 
   useEffect(() => {

@@ -28,6 +28,7 @@ import { NowDailyWrapUpPanel } from './now-view/now-daily-wrapup-panel';
 import { NowPeriodPanel } from './now-view/now-period-panel';
 import { NowViewHeader } from './now-view/now-view-header';
 import type { NowViewProps } from './now-view/now-view-types';
+import { consumeNowLiveReset } from './now-view/now-focus-settle';
 import { useNowEntityActions } from './now-view/use-now-entity-actions';
 import { useNowKeyboard } from './now-view/use-now-keyboard';
 import { useNowNavigation } from './now-view/use-now-navigation';
@@ -44,6 +45,7 @@ export function NowView({
   onNavigateToSettings,
   onOpenCellEditor,
   onActionFeedback,
+  isCompactNow = false,
 }: NowViewProps) {
   const {
     settings,
@@ -77,6 +79,9 @@ export function NowView({
   >(new Map());
   const prevSelectedPeriodIdRef = useRef<string | null>(null);
   const nowSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const requestedResetSeqRef = useRef(0);
+  const pendingMountResetRef = useRef(false);
+  const [liveResetSeq, setLiveResetSeq] = useState(0);
 
   useEffect(() => {
     const timers = recentHoldTimersRef.current;
@@ -197,15 +202,46 @@ export function NowView({
   });
 
   useEffect(() => {
-    const onResetLive = () => {
+    const applyLiveReset = () => {
+      consumeNowLiveReset();
+      pendingMountResetRef.current = false;
+      requestedResetSeqRef.current += 1;
+      const nextSeq = requestedResetSeqRef.current;
       setFullDayMode(false);
-      nav.handleReturnToLiveNow();
+      onResetToToday();
+      setLiveResetSeq(nextSeq);
     };
-    window.addEventListener('mohasba:now-reset-live', onResetLive);
+
+    let rafId: number | null = null;
+    if (pendingMountResetRef.current || consumeNowLiveReset()) {
+      pendingMountResetRef.current = true;
+      requestedResetSeqRef.current += 1;
+      const targetSeq = requestedResetSeqRef.current;
+      const schedule =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame
+          : (cb: () => void) => window.setTimeout(cb, 0);
+      rafId = schedule(() => {
+        rafId = null;
+        pendingMountResetRef.current = false;
+        setFullDayMode(false);
+        onResetToToday();
+        setLiveResetSeq(targetSeq);
+      });
+    }
+
+    window.addEventListener('mohasba:now-reset-live', applyLiveReset);
     return () => {
-      window.removeEventListener('mohasba:now-reset-live', onResetLive);
+      if (rafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        } else {
+          clearTimeout(rafId);
+        }
+      }
+      window.removeEventListener('mohasba:now-reset-live', applyLiveReset);
     };
-  }, [nav, setFullDayMode]);
+  }, [onResetToToday, setFullDayMode]);
 
   const handleToggleDone = useCallback(
     async (action: Action) => {
@@ -243,11 +279,6 @@ export function NowView({
         percent_value: null,
         clientTargetVersionId: info.targetVersion?.id ?? null,
       });
-      onActionFeedback(
-        isClearing
-          ? `تم مسح تسجيل ${action.title}`
-          : `تم تسجيل ${action.title}`,
-      );
     },
     [
       logCellTap,
@@ -255,7 +286,6 @@ export function NowView({
       markRecentlyLoggedHold,
       nowMs,
       nowRemainingOnly,
-      onActionFeedback,
       onOpenCellEditor,
       periods,
       periodsById,
@@ -303,11 +333,6 @@ export function NowView({
         percent_value: null,
         clientTargetVersionId: info.targetVersion?.id ?? null,
       });
-      onActionFeedback(
-        isClearing
-          ? `تم مسح تسجيل ${action.title}`
-          : `تم تسجيل فوات ${action.title}`,
-      );
     },
     [
       logCellTap,
@@ -315,7 +340,6 @@ export function NowView({
       markRecentlyLoggedHold,
       nowMs,
       nowRemainingOnly,
-      onActionFeedback,
       onOpenCellEditor,
       periods,
       periodsById,
@@ -449,6 +473,8 @@ export function NowView({
     onBulkPeriod: handleBulkPeriod,
     onOpenCellEditor,
     onActionFeedback,
+    requestedResetSeqRef,
+    liveResetSeq,
   });
 
   if (!settings) {
@@ -646,6 +672,8 @@ export function NowView({
         onStripScroll={nav.updateStripFade}
         onScrollToFullDayPeriod={nav.scrollToFullDayPeriod}
         onOpenPeriodContextMenu={entityActions.openPeriodContextMenu}
+        isCompactNow={isCompactNow}
+        compactResetToken={liveResetSeq}
       />
 
       <div

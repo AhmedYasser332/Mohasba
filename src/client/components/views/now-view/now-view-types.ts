@@ -13,6 +13,7 @@ export interface NowViewProps {
   onNavigateToSettings?: (section: 'periods' | 'backup') => void;
   onOpenCellEditor: (target: CellEditorTarget) => void;
   onActionFeedback: (message: string, options?: { isError?: boolean }) => void;
+  isCompactNow?: boolean;
 }
 
 export type RenamingTarget =

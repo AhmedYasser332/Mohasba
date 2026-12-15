@@ -2,10 +2,10 @@
 
 > **Managed by Start-From-Scratch Plugin.** Authoritative approvals, hashes, and policies are stored outside the workspace to prevent drift.
 
-- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.3.2)
+- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.3.3)
 - **Classification:** Rigor `standard` | Governance `balanced` | Risk Overlays: none
 - **Active Track:** `none`
-- **Last Action:** Promoted MVP to active Post-MVP baseline (2.3.2).
+- **Last Action:** Promoted MVP to active Post-MVP baseline (2.3.3).
 
 ## Active Tracks
 - None (ready to launch a new Post-MVP lane).
@@ -15,3 +15,4 @@
 - `lane3-v23-tauri-desktop` (archived) — v2.3 Tauri v2 Desktop App -> `docs/changes/archive/2026-12-14-v23-tauri-desktop`
 - `lane3-v231-settings-redesign-bulk-done` (archived) — v2.3.1: Settings UX Redesign & Bulk-Done Percentage Fix -> `docs/changes/archive/2026-12-14-v231-settings-redesign-bulk-done`
 - `lane3-v232-desktop-ergonomics-quick-now` (archived) — v2.3.2 Desktop Ergonomics, Quick-Now Overlay & Brand Icon -> `docs/changes/archive/2026-12-14-v232-desktop-ergonomics-quick-now`
+- `lane3-v233-compact-now-and-toast-ux` (archived) — v2.3.3 CompactNow Quick-Entry Ergonomics & Non-Blocking Feedback Toasts -> `docs/changes/archive/2026-12-15-v233-compact-now-and-toast-ux`

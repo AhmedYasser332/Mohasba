@@ -44,42 +44,76 @@ const WEEK_PARTICLES: readonly ParticleSpec[] = [
   { id: 20, dx: 32, dy: 52, rot: 18, delay: 125, tone: 'teal', shape: 'sliver' },
 ];
 
-export function CelebrationLayer({ activeView }: { activeView?: string } = {}) {
+export function CelebrationLayer({
+  activeView,
+  isCompactNow = false,
+}: {
+  activeView?: string;
+  isCompactNow?: boolean;
+} = {}) {
   const [activeState, setActiveState] = useState<{
     payload: CelebrationPayload;
     view: string | undefined;
   } | null>(null);
   const activeViewRef = React.useRef(activeView);
+  const isCompactNowRef = React.useRef(isCompactNow);
+  const dismissTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
   useEffect(() => {
     activeViewRef.current = activeView;
   }, [activeView]);
 
-  useEffect(() => {
-    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+  React.useLayoutEffect(() => {
+    isCompactNowRef.current = Boolean(isCompactNow);
+  }, [isCompactNow]);
 
+  useEffect(() => {
+    if (!isCompactNow) return;
+    if (dismissTimerRef.current) {
+      clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      const frameId = requestAnimationFrame(() => setActiveState(null));
+      return () => cancelAnimationFrame(frameId);
+    }
+    const timer = setTimeout(() => setActiveState(null), 0);
+    return () => clearTimeout(timer);
+  }, [isCompactNow]);
+
+  useEffect(() => {
     const onCelebrate = (event: Event) => {
+      if (isCompactNowRef.current) return;
       const detail = (event as CustomEvent<CelebrationPayload>).detail;
       if (!detail) return;
-      if (dismissTimer) {
-        clearTimeout(dismissTimer);
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
       }
       setActiveState({ payload: detail, view: activeViewRef.current });
       const durationMs =
         detail.tier === 'week' ? 3800 : detail.tier === 'day' ? 3100 : 2500;
-      dismissTimer = setTimeout(() => {
+      dismissTimerRef.current = setTimeout(() => {
+        dismissTimerRef.current = null;
         setActiveState((prev) => (prev?.payload.id === detail.id ? null : prev));
       }, durationMs);
     };
 
     window.addEventListener(CELEBRATION_EVENT_NAME, onCelebrate);
     return () => {
-      if (dismissTimer) clearTimeout(dismissTimer);
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
       window.removeEventListener(CELEBRATION_EVENT_NAME, onCelebrate);
     };
   }, []);
 
   const active =
-    activeState && activeState.view === activeView ? activeState.payload : null;
+    !isCompactNow && activeState && activeState.view === activeView
+      ? activeState.payload
+      : null;
   if (!active) return null;
 
   const particles =

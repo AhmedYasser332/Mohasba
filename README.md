@@ -1,6 +1,6 @@
 # Mohasba Tracker v2 (`جدول المحاسبة`)
 
-Mohasba Tracker v2 (`v2.3.2`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app and native desktop application for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
+Mohasba Tracker v2 (`v2.3.3`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app and native desktop application for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
 
 ## What Mohasba does
 
@@ -62,7 +62,7 @@ If you fork this repository and want to publish signed releases from your own Gi
    ```
 2. Paste the contents of `mohasba.key.pub` into `plugins.updater.pubkey` inside [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json), update the `endpoints` URL to point to your fork, and commit the change to `main`.
 3. Add `TAURI_SIGNING_PRIVATE_KEY` (the full contents of `mohasba.key`) and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (only if you set a password) under your repository's **Settings -> Secrets and variables -> Actions**.
-4. Tag and push a release matching the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `src/domain/changelog.ts` (for example `git tag v2.3.2 && git push origin v2.3.2`) to trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds all desktop bundles, verifies the signed Windows/Linux assets and `latest.json`, and publishes the GitHub Release automatically.
+4. Tag and push a release matching the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `src/domain/changelog.ts` (for example `git tag v2.3.3 && git push origin v2.3.3`) to trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds all desktop bundles, verifies the signed Windows/Linux assets and `latest.json`, and publishes the GitHub Release automatically.
 5. For rollback, keep in mind that Tauri's updater only installs versions strictly newer than the installed build (`installed < latest`). Reverting or editing `latest.json` stops new clients from downloading a faulty build, whereas rolling back machines that already upgraded requires publishing a higher patch release (for example `v2.3.1`) containing the fix or revert.
 
 ## Architecture and portability
