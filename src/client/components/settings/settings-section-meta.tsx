@@ -127,6 +127,8 @@ export function renderSettingsPaneMeta(
       );
     case 'desktop':
       return <span className="count-chip">سطح المكتب</span>;
+    case 'android':
+      return <span className="count-chip">أندرويد</span>;
     case 'ntfy':
       return (
         <span
@@ -212,6 +214,8 @@ export function formatSettingsMobileSummary(
       );
     case 'desktop':
       return 'صينية النظام، التشغيل التلقائي، والصوت';
+    case 'android':
+      return 'موثوقية المنبهات، الويدجت، والتحديثات';
     case 'shortcuts':
       return ctx.customShortcutsCount > 0
         ? `${ctx.customShortcutsCount} اختصار مُخصّص`

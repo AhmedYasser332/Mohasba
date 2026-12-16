@@ -3,6 +3,7 @@ import type { RuntimeConfig } from '../../config';
 import { ServiceError } from '../../errors';
 import { writeAuditLog } from '../../observability/logger';
 import { toBase64Url, toHex } from '../../security/encoding';
+import { invalidateBearerCacheForUser } from '../auth/device-token-service';
 import { writeUserNotification } from '../notifications-service';
 import { RESET_TOKEN_TTL_MS } from './owner-schemas';
 
@@ -205,6 +206,8 @@ export async function ownerSignoutAllUser(params: {
       'User session version changed concurrently; please retry.',
     );
   }
+
+  invalidateBearerCacheForUser(targetUserId);
 
   const { error: deviceRevokeErr } = await supabase
     .from('device_tokens')

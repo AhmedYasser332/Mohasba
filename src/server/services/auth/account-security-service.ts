@@ -17,6 +17,7 @@ import {
   writeSecurityNotification,
   type AuthProfileResult,
 } from './auth-shared';
+import { invalidateBearerCacheForUser } from './device-token-service';
 
 export async function unlinkGoogleAccount(params: {
   supabase: SupabaseClient;
@@ -520,6 +521,8 @@ export async function deleteOwnUserAccount(params: {
   if (delErr) {
     throw new Error(`Failed deleting account: ${delErr.message}`);
   }
+
+  invalidateBearerCacheForUser(user.id);
 
   return { ok: true };
 }

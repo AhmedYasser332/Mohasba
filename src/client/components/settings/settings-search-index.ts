@@ -11,6 +11,7 @@ export interface SettingSearchEntry {
   keywords: string;
   desktopOnly?: boolean;
   desktopRuntimeOnly?: boolean;
+  androidRuntimeOnly?: boolean;
   webOnly?: boolean;
   ownerOnly?: boolean;
 }
@@ -18,6 +19,7 @@ export interface SettingSearchEntry {
 export interface SearchSettingsOptions {
   isOwner: boolean;
   isDesktopSurface: boolean;
+  isAndroidSurface?: boolean;
   isNative: boolean;
   hideDesktopOnlyControls: boolean;
   limit?: number;
@@ -427,6 +429,62 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingSearchEntry[] = [
     desktopRuntimeOnly: true,
   },
 
+  // ── Android App (Capacitor) ─────────────────────────────────────────────
+  {
+    id: 'android-reliability',
+    sectionKey: 'android',
+    title: 'فحص موثوقية المنبهات وأذونات أندرويد',
+    description: 'المنبهات الدقيقة، استثناء تحسين البطارية، الإشعارات، وإرشادات الشركة المصنّعة.',
+    breadcrumb: 'تطبيق أندرويد',
+    keywords: 'موثوقية المنبهات بطارية اذن منبهات دقيقة android exact alarm battery samsung xiaomi doze',
+    androidRuntimeOnly: true,
+  },
+  {
+    id: 'android-alarms',
+    sectionKey: 'android',
+    title: 'منبهات الهاتف والإيقاف التلقائي وتدرّج الصوت',
+    description: 'مدة الإيقاف التلقائي، شدة الصوت، تدرّج الصوت الهادئ، الاهتزاز، والكتم المؤقت.',
+    breadcrumb: 'تطبيق أندرويد',
+    keywords: 'منبهات الهاتف ايقاف تلقائي تدرج الصوت شدة الصوت اهتزاز لمسي haptics كتم مؤقت',
+    androidRuntimeOnly: true,
+  },
+  {
+    id: 'android-desktop-delay',
+    sectionKey: 'android',
+    title: 'مهلة أولوية سطح المكتب للمنبهات المشتركة',
+    description: 'انتظار الحاسوب قبل رنين الهاتف لمنع تداخل المنبهات بين الأجهزة.',
+    breadcrumb: 'تطبيق أندرويد',
+    keywords: 'اولوية سطح المكتب مهلة انتظار منبهات مشتركة synced dismiss desktop priority delay',
+    androidRuntimeOnly: true,
+  },
+  {
+    id: 'android-alarm-privacy',
+    sectionKey: 'android',
+    title: 'إخفاء تفاصيل الأعمال على شاشة القفل (حماية من الرياء)',
+    description: 'عرض عنوان محايد على شاشة القفل دون كشف أسماء العبادات أو الفترات.',
+    breadcrumb: 'تطبيق أندرويد',
+    keywords: 'خصوصية شاشة القفل رياء اخفاء تفاصيل الاعمال lock screen privacy anti riyaa',
+    androidRuntimeOnly: true,
+  },
+  {
+    id: 'android-widgets',
+    sectionKey: 'android',
+    title: 'ويدجت الشاشة الرئيسية وخصوصية الويدجت',
+    description: 'إعدادات خصوصية ويدجت التسجيل السريع (4×2) والويدجت المصغّر (2×2) والتحديث الفوري.',
+    breadcrumb: 'تطبيق أندرويد',
+    keywords: 'ويدجت شاشة رئيسية تسجيل سريع مصغر خصوصية widget glance 4x2 2x2',
+    androidRuntimeOnly: true,
+  },
+  {
+    id: 'android-updates',
+    sectionKey: 'android',
+    title: 'تحديثات تطبيق أندرويد (SHA-256)',
+    description: 'فحص وتحميل إصدارات أندرويد الرسمية مع التحقق الأمني قبل التثبيت.',
+    breadcrumb: 'تطبيق أندرويد',
+    keywords: 'تحديثات تطبيق اندرويد اصدار apk github sha256 google play update',
+    androidRuntimeOnly: true,
+  },
+
   // ── Shortcuts ───────────────────────────────────────────────────────────
   {
     id: 'shortcuts-customize',
@@ -585,6 +643,7 @@ export function filterVisibleSearchEntries(
   return entries.filter((entry) => {
     if (entry.ownerOnly && !options.isOwner) return false;
     if (entry.desktopRuntimeOnly && !options.isDesktopSurface) return false;
+    if (entry.androidRuntimeOnly && !options.isAndroidSurface) return false;
     if (entry.webOnly && options.isNative) return false;
     if (entry.desktopOnly && options.hideDesktopOnlyControls) return false;
     return true;

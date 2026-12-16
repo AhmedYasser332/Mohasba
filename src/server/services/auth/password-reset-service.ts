@@ -20,6 +20,7 @@ import {
   writeSecurityNotification,
   type AuthServiceResult,
 } from './auth-shared';
+import { invalidateBearerCacheForUser } from './device-token-service';
 
 export async function resetPasswordWithToken(params: {
   supabase: SupabaseClient;
@@ -184,6 +185,7 @@ export async function resetPasswordWithToken(params: {
 
   const updatedRow = rpcResult.user;
   const rotatedVersion = Number(updatedRow.session_version);
+  invalidateBearerCacheForUser(String(userRow.id));
 
   await Promise.all([
     clearRateLimitBucket(supabase, userBucket),
@@ -377,6 +379,7 @@ export async function resetPasswordWithRecoveryCode(params: {
     clearRateLimitBucket(supabase, userBucket),
     clearRateLimitBucket(supabase, ipUserBucket),
   ]);
+  invalidateBearerCacheForUser(rpcResult.user.id);
 
   const sessionToken = await createSessionToken(config, {
     id: rpcResult.user.id,

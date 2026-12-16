@@ -148,3 +148,83 @@ jobs:
             RAISE NOTICE 'CI RLS & privilege lockdown checks PASSED cleanly.';
           END $$;
           SQL
+
+  android-check:
+    name: Android Capacitor Sync, Unit Tests, Lint & Play Debug Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build static native bundle & sync Capacitor Android
+        run: |
+          npm run typecheck:native
+          npm run build:native
+          npm run sounds:android
+          npx cap sync android
+
+      - name: Assert Capacitor release config hygiene
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("android/app/src/main/assets/capacitor.config.json", "utf8"));
+            if (cfg.server?.url || cfg.server?.cleartext === true || cfg.android?.webContentsDebuggingEnabled === true) {
+              console.error("ERROR: Dev settings leaked into capacitor.config.json:", JSON.stringify(cfg));
+              process.exit(1);
+            }
+            console.log("Capacitor release config hygiene PASSED.");
+          '
+
+      - name: Run Android JUnit tests, Lint (GitHub + Play), Debug & Unsigned R8 Release Shrink check
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testGithubDebugUnitTest testPlayDebugUnitTest lintGithubDebug lintPlayDebug assembleGithubDebug assemblePlayDebug assembleGithubRelease --stacktrace
+
+      - name: Verify per-flavor APK permission matrix with aapt2
+        run: |
+          set -euo pipefail
+          GITHUB_APK="android/app/build/outputs/apk/github/debug/app-github-debug.apk"
+          PLAY_APK="android/app/build/outputs/apk/play/debug/app-play-debug.apk"
+          test -s "$GITHUB_APK"
+          test -s "$PLAY_APK"
+
+          AAPT2=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt2 | sort -V | tail -n 1)
+          test -n "$AAPT2"
+
+          GH_PERMS=$("$AAPT2" dump permissions "$GITHUB_APK")
+          PLAY_PERMS=$("$AAPT2" dump permissions "$PLAY_APK")
+
+          for perm in FOREGROUND_SERVICE_MEDIA_PLAYBACK USE_FULL_SCREEN_INTENT; do
+            echo "$GH_PERMS" | grep -q "android.permission.$perm"
+            echo "$PLAY_PERMS" | grep -q "android.permission.$perm"
+          done
+          for perm in REQUEST_INSTALL_PACKAGES USE_EXACT_ALARM REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; do
+            echo "$GH_PERMS" | grep -q "android.permission.$perm"
+          done
+          for forbidden in REQUEST_INSTALL_PACKAGES USE_EXACT_ALARM REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; do
+            if echo "$PLAY_PERMS" | grep -q "android.permission.$forbidden"; then
+              echo "ERROR: Forbidden permission $forbidden leaked into Play flavor APK!"
+              exit 1
+            fi
+          done
+          echo "$PLAY_PERMS" | grep -q "android.permission.SCHEDULE_EXACT_ALARM"
+          echo "PR CI per-flavor APK permission matrix check PASSED."

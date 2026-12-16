@@ -5,6 +5,7 @@ import type { RuntimeConfig } from '../../config';
 import { fetchAllRangePages } from '../../db/pagination';
 import { ServiceError } from '../../errors';
 import { writeAuditLog } from '../../observability/logger';
+import { invalidateBearerCacheForUser } from '../auth/device-token-service';
 import { mapUserSummary, type UpdateOwnerUserSchema } from './owner-schemas';
 
 /**
@@ -270,6 +271,7 @@ export async function updateOwnerUser(params: {
   }
 
   if (patch.is_active === false) {
+    invalidateBearerCacheForUser(targetUserId);
     const { error: deviceRevokeErr } = await supabase
       .from('device_tokens')
       .update({ revoked_at: new Date().toISOString() })
@@ -407,6 +409,8 @@ export async function deleteOwnerUser(params: {
   if (outcome !== 'deleted') {
     throw new Error('Unexpected response from delete_user_account_atomic.');
   }
+
+  invalidateBearerCacheForUser(targetUserId);
 
   await writeAuditLog(supabase, {
     user_id: ownerUserId,

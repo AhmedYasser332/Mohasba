@@ -196,30 +196,46 @@ export async function runDailyMaintenanceIfNeeded(params: {
     }
   }
 
-  // Daily prune of expired native OAuth flows (>1h) & stale/revoked device tokens (>7d)
+  // Daily prune of expired native OAuth flows (>1h), stale/revoked device tokens (>7d), & expired alarm_acks
   const nativeOAuthCutoffIso = new Date(nowMs - 60 * 60_000).toISOString();
   const staleDeviceCutoffIso = new Date(nowMs - 7 * 86_400_000).toISOString();
   try {
-    const [oauthPruneRes, expiredDeviceRes, revokedDeviceRes] = await Promise.all([
-      supabase
-        .from('oauth_native_flows')
-        .delete()
-        .lt('expires_at', nativeOAuthCutoffIso),
-      supabase
-        .from('device_tokens')
-        .delete()
-        .lt('expires_at', staleDeviceCutoffIso),
-      supabase
-        .from('device_tokens')
-        .delete()
-        .lt('revoked_at', staleDeviceCutoffIso),
-    ]);
+    const [oauthPruneRes, expiredDeviceRes, revokedDeviceRes, alarmAcksPruneRes] =
+      await Promise.all([
+        supabase
+          .from('oauth_native_flows')
+          .delete()
+          .lt('expires_at', nativeOAuthCutoffIso),
+        supabase
+          .from('device_tokens')
+          .delete()
+          .lt('expires_at', staleDeviceCutoffIso),
+        supabase
+          .from('device_tokens')
+          .delete()
+          .lt('revoked_at', staleDeviceCutoffIso),
+        supabase.rpc('cleanup_expired_alarm_acks_atomic', {
+          p_batch_limit: MAINT_BATCH_LIMIT,
+        }),
+      ]);
+    if (
+      !alarmAcksPruneRes?.error &&
+      typeof alarmAcksPruneRes?.data === 'number' &&
+      alarmAcksPruneRes.data >= MAINT_BATCH_LIMIT
+    ) {
+      moreBacklogRemains = true;
+    }
     for (const [step, res] of [
       ['oauth_native_flows', oauthPruneRes],
       ['device_tokens_expired', expiredDeviceRes],
       ['device_tokens_revoked', revokedDeviceRes],
+      ['alarm_acks_expired', alarmAcksPruneRes],
     ] as const) {
-      if (res?.error && res.error.code !== 'PGRST205') {
+      if (
+        res?.error &&
+        res.error.code !== 'PGRST205' &&
+        res.error.code !== 'PGRST202'
+      ) {
         await writeAuditLog(supabase, {
           level: 'WARN',
           category: 'CRON',
@@ -231,7 +247,7 @@ export async function runDailyMaintenanceIfNeeded(params: {
       }
     }
   } catch {
-    // Non-fatal on pre-0014 test mocks without native tables
+    // Non-fatal on pre-0014/0017 test mocks without native tables/RPCs
   }
 
   const trimAuditRes = await supabase.rpc('trim_audit_logs_if_needed', {

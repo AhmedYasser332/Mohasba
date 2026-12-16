@@ -11,6 +11,75 @@ export const DEVICE_TOKEN_MAX_ACTIVE = 20;
 const LAST_USED_THROTTLE_MS = 15 * 60_000;
 const SLIDING_EXPIRY_THROTTLE_MS = 24 * 60 * 60_000;
 
+const BEARER_CACHE_TTL_MS = 60_000;
+const BEARER_CACHE_MAX_ENTRIES = 2_000;
+
+interface CachedBearerAuthEntry {
+  user: AuthenticatedUser;
+  tokenExpiresMs: number;
+  cachedAtMs: number;
+}
+
+const bearerAuthCache = new Map<string, CachedBearerAuthEntry>();
+let bearerInvalidationEpoch = 0;
+
+function hashRawBearerCacheKey(rawToken: string): string {
+  return createHash('sha256').update(rawToken, 'utf8').digest('hex');
+}
+
+function setCachedBearerEntry(
+  cacheKey: string,
+  entry: CachedBearerAuthEntry,
+): void {
+  if (bearerAuthCache.has(cacheKey)) {
+    bearerAuthCache.delete(cacheKey);
+  } else if (bearerAuthCache.size >= BEARER_CACHE_MAX_ENTRIES) {
+    const oldestKey = bearerAuthCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      bearerAuthCache.delete(oldestKey);
+    }
+  }
+  bearerAuthCache.set(cacheKey, entry);
+}
+
+/**
+ * Immediately evicts all cached Bearer entries belonging to a specific device token.
+ * Must be called on device revoke, native logout, and step-up `reauth_verified_until` updates.
+ */
+export function invalidateBearerCacheForDevice(
+  deviceTokenId: string | null | undefined,
+): void {
+  if (!deviceTokenId) return;
+  bearerInvalidationEpoch += 1;
+  for (const [key, entry] of bearerAuthCache.entries()) {
+    if (entry.user.deviceTokenId === deviceTokenId) {
+      bearerAuthCache.delete(key);
+    }
+  }
+}
+
+/**
+ * Immediately evicts all cached Bearer entries belonging to a user.
+ * Must be called on signout-all, password change/reset, account suspension/deletion,
+ * and `issueDeviceToken()` LRU evictions.
+ */
+export function invalidateBearerCacheForUser(
+  userId: string | null | undefined,
+): void {
+  if (!userId) return;
+  bearerInvalidationEpoch += 1;
+  for (const [key, entry] of bearerAuthCache.entries()) {
+    if (entry.user.id === userId) {
+      bearerAuthCache.delete(key);
+    }
+  }
+}
+
+export function clearBearerTokenCacheForTests(): void {
+  bearerAuthCache.clear();
+  bearerInvalidationEpoch = 0;
+}
+
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
@@ -130,6 +199,8 @@ export async function issueDeviceToken(params: {
 
   const evictedCount = Number(res.evicted_count ?? 0);
   if (evictedCount > 0) {
+    // Evict any cached Bearer entries for this user so LRU-revoked tokens fail immediately
+    invalidateBearerCacheForUser(userId);
     await writeAuditLog(supabase, {
       user_id: userId,
       level: 'INFO',
@@ -154,11 +225,18 @@ export async function verifyDeviceBearerToken(params: {
   config: RuntimeConfig;
   rawToken: string;
   clientVersion?: string | null;
+  allowBearerCache?: boolean;
 }): Promise<
   | { ok: true; user: AuthenticatedUser }
   | { ok: false; status: 401 | 503; code: string; message: string }
 > {
-  const { supabase, config, rawToken, clientVersion } = params;
+  const {
+    supabase,
+    config,
+    rawToken,
+    clientVersion,
+    allowBearerCache = false,
+  } = params;
   const parsed = parseRawDeviceToken(rawToken);
   if (!parsed) {
     return {
@@ -168,6 +246,25 @@ export async function verifyDeviceBearerToken(params: {
       message: 'Invalid bearer token.',
     };
   }
+
+  const cacheKey = allowBearerCache ? hashRawBearerCacheKey(rawToken.trim()) : null;
+  if (allowBearerCache && cacheKey) {
+    const cached = bearerAuthCache.get(cacheKey);
+    if (cached) {
+      const nowMs = Date.now();
+      if (
+        nowMs - cached.cachedAtMs < BEARER_CACHE_TTL_MS &&
+        cached.tokenExpiresMs > nowMs
+      ) {
+        bearerAuthCache.delete(cacheKey);
+        bearerAuthCache.set(cacheKey, cached);
+        return { ok: true, user: cached.user };
+      }
+      bearerAuthCache.delete(cacheKey);
+    }
+  }
+
+  const invalidationEpoch0 = bearerInvalidationEpoch;
 
   let dtRow: Record<string, unknown> | null = null;
   let dbErr: { message?: string } | null = null;
@@ -320,26 +417,40 @@ export async function verifyDeviceBearerToken(params: {
       ? dtRow.reauth_verified_until
       : null;
 
+  const authenticatedUser: AuthenticatedUser = {
+    id: String(userRow.id),
+    username,
+    sessionVersion: liveSessionVersion,
+    displayName,
+    isOwner: Boolean(
+      config.ownerUsername && username.toLowerCase() === config.ownerUsername,
+    ),
+    hasPassword:
+      passwordHash.startsWith('pbkdf2_sha256$') ||
+      passwordHash.startsWith('scrypt$'),
+    googleLinked: Boolean(googleSub),
+    googleEmail,
+    lastSeenAt,
+    authMode: 'bearer',
+    deviceTokenId: String(dtRow.id),
+    reauthVerifiedUntil,
+  };
+
+  if (
+    allowBearerCache &&
+    cacheKey &&
+    bearerInvalidationEpoch === invalidationEpoch0
+  ) {
+    setCachedBearerEntry(cacheKey, {
+      user: authenticatedUser,
+      tokenExpiresMs: expiresMs,
+      cachedAtMs: nowMs,
+    });
+  }
+
   return {
     ok: true,
-    user: {
-      id: String(userRow.id),
-      username,
-      sessionVersion: liveSessionVersion,
-      displayName,
-      isOwner: Boolean(
-        config.ownerUsername && username.toLowerCase() === config.ownerUsername,
-      ),
-      hasPassword:
-        passwordHash.startsWith('pbkdf2_sha256$') ||
-        passwordHash.startsWith('scrypt$'),
-      googleLinked: Boolean(googleSub),
-      googleEmail,
-      lastSeenAt,
-      authMode: 'bearer',
-      deviceTokenId: String(dtRow.id),
-      reauthVerifiedUntil,
-    },
+    user: authenticatedUser,
   };
 }
 
@@ -415,6 +526,8 @@ export async function revokeUserDevice(params: {
   if (!data) {
     return false;
   }
+
+  invalidateBearerCacheForDevice(deviceId);
 
   await writeAuditLog(supabase, {
     user_id: userId,

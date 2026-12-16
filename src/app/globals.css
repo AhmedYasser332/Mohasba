@@ -72,6 +72,12 @@
   /* Motion & Layout */
   --t-fast: 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
   --sidebar-w: clamp(228px, 14.5rem, 268px);
+
+  /* Edge-to-Edge Safe-Area Insets (Capacitor 8 SystemBars corrected vars -> CSS env fallback) */
+  --safe-area-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --safe-area-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --safe-area-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+  --safe-area-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
 }
 
 [data-theme="dark"] {
@@ -381,11 +387,12 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding-block-end: 96px;
+  padding-block-end: calc(96px + var(--safe-area-bottom));
 }
 
 .app-shell.no-chrome .main-col {
-  padding-block-end: 28px;
+  padding-block-start: var(--safe-area-top);
+  padding-block-end: calc(28px + var(--safe-area-bottom));
 }
 
 @media (min-width: 1024px) {
@@ -403,8 +410,10 @@
   max-width: 100%;
   background: var(--bg-surface);
   border-block-end: 1px solid var(--border-hairline);
-  padding-block: 10px;
-  padding-inline: 0;
+  padding-block-start: calc(10px + var(--safe-area-top));
+  padding-block-end: 10px;
+  padding-inline-start: var(--safe-area-left);
+  padding-inline-end: var(--safe-area-right);
 }
 
 .top-bar-inner {
@@ -722,7 +731,9 @@
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   padding-block: 4px;
-  padding-block-end: max(4px, env(safe-area-inset-bottom));
+  padding-block-end: max(4px, var(--safe-area-bottom));
+  padding-inline-start: var(--safe-area-left);
+  padding-inline-end: var(--safe-area-right);
 }
 
 @media (min-width: 1024px) {
@@ -2196,7 +2207,7 @@ table.ledger-table {
 /* Floating Toast Stack (Status Feedback + Transient 5-Second Undo Toast — Zero Layout Shift) */
 .floating-toast-stack {
   position: fixed;
-  inset-block-end: calc(68px + env(safe-area-inset-bottom, 0px));
+  inset-block-end: calc(68px + var(--safe-area-bottom));
   inset-inline: 14px;
   max-width: 440px;
   margin-inline: auto;
@@ -2459,6 +2470,17 @@ dialog.app-dialog::backdrop {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
+}
+
+.pct-steps-grid .pct-chip {
+  min-width: 0;
+  padding-inline: 4px;
+}
+
+@media (max-width: 400px) {
+  .pct-steps-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .empty-state {
@@ -3659,7 +3681,7 @@ table.analytics-table {
 
 @media (max-width: 1023px) {
   .celebration-overlay {
-    inset-block-end: calc(var(--bottom-nav-h, 64px) + 12px + env(safe-area-inset-bottom, 0px));
+    inset-block-end: calc(var(--bottom-nav-h, 64px) + 12px + var(--safe-area-bottom));
   }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "mohasba-tracker",
-  "version": "2.3.3",
+  "version": "2.4.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -10,6 +10,9 @@
     "start": "next start",
     "tauri": "tauri",
     "icons:tauri": "node scripts/generate-tauri-icons.mjs",
+    "sounds:android": "node scripts/sync-android-sounds.mjs",
+    "icons:android": "node scripts/generate-android-icons.mjs",
+    "cap:sync:android": "npm run build:native && npm run sounds:android && npx cap sync android",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "typecheck:native": "tsc -p tsconfig.vite.json --noEmit",
@@ -20,6 +23,11 @@
     "generate:vapid": "node scripts/generate-vapid-keys.mjs"
   },
   "dependencies": {
+    "@capacitor/android": "8.7.1",
+    "@capacitor/app": "8.1.2",
+    "@capacitor/browser": "8.0.5",
+    "@capacitor/core": "8.7.1",
+    "@capacitor/haptics": "8.0.2",
     "@fontsource-variable/readex-pro": "^5.3.1",
     "@supabase/supabase-js": "^2.49.1",
     "@tauri-apps/api": "^2.13.0",
@@ -32,6 +40,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@capacitor/cli": "8.7.1",
     "@playwright/test": "^1.50.1",
     "@tailwindcss/postcss": "^4.0.0",
     "@tailwindcss/vite": "^4.3.5",

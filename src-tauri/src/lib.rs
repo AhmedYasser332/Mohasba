@@ -195,6 +195,7 @@ pub fn run() {
             window_controls::window_handle_escape,
             window_controls::window_enter_compact_now,
             window_controls::window_exit_compact_now,
+            scheduler::scheduler_set_server_origin,
             scheduler::get_scheduler_session_epoch,
             scheduler::sync_scheduler_snapshot,
             scheduler::clear_scheduler_state,

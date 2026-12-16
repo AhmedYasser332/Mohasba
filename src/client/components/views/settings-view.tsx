@@ -19,6 +19,7 @@ import {
   SHORTCUT_ACTION_IDS,
 } from '@/domain';
 import { lazyView } from '../../runtime/lazy-view';
+import { isCapacitorAndroidRuntime } from '../../runtime/capacitor/capacitor-plugins';
 import { detectClientRuntime, isNativeRuntime } from '../../runtime/platform';
 import { useMohasba } from '../../store/mohasba-provider';
 import { IconChevronRight, IconExpiredAlert } from '../icons';
@@ -87,6 +88,11 @@ const DesktopSection = lazyView(
   () => import('../settings/desktop-section').then((m) => m.DesktopSection),
   SectionChunkLoading,
 );
+const AndroidSection = lazyView(
+  () =>
+    import('../settings/android/android-section').then((m) => m.AndroidSection),
+  SectionChunkLoading,
+);
 const NtfySection = lazyView(
   () => import('../settings/ntfy-section').then((m) => m.NtfySection),
   SectionChunkLoading,
@@ -153,16 +159,24 @@ export function SettingsView({
   const isNative = isNativeRuntime();
   const runtime = detectClientRuntime();
   const isDesktopSurface = runtime === 'tauri' || runtime === 'vite_native_dev';
+  const isAndroidSurface = isCapacitorAndroidRuntime();
   const hideDesktopOnlyControls = isCompactViewport && !isDesktopSurface;
 
   const accessCaps = useMemo(
     () => ({
       isOwner,
       isDesktopSurface,
+      isAndroidSurface,
       isNative,
       hideDesktopOnlyControls,
     }),
-    [hideDesktopOnlyControls, isDesktopSurface, isNative, isOwner],
+    [
+      hideDesktopOnlyControls,
+      isAndroidSurface,
+      isDesktopSurface,
+      isNative,
+      isOwner,
+    ],
   );
 
   const [rawActiveSection, setRawActiveSection] = useActiveSettingsSection();
@@ -360,10 +374,11 @@ export function SettingsView({
         (sec) =>
           (sec.key !== 'owner' || isOwner) &&
           (sec.key !== 'desktop' || isDesktopSurface) &&
+          (sec.key !== 'android' || isAndroidSurface) &&
           !(isNative && sec.key === 'ntfy') &&
           !(hideDesktopOnlyControls && sec.key === 'shortcuts'),
       ),
-    [hideDesktopOnlyControls, isDesktopSurface, isNative, isOwner],
+    [hideDesktopOnlyControls, isAndroidSurface, isDesktopSurface, isNative, isOwner],
   );
 
   const searchResults = useMemo(
@@ -371,10 +386,18 @@ export function SettingsView({
       searchSettingsIndex(searchQuery, {
         isOwner,
         isDesktopSurface,
+        isAndroidSurface,
         isNative,
         hideDesktopOnlyControls,
       }),
-    [hideDesktopOnlyControls, isDesktopSurface, isNative, isOwner, searchQuery],
+    [
+      hideDesktopOnlyControls,
+      isAndroidSurface,
+      isDesktopSurface,
+      isNative,
+      isOwner,
+      searchQuery,
+    ],
   );
 
   const handleSelectSearchResult = useCallback(
@@ -468,6 +491,12 @@ export function SettingsView({
       case 'desktop':
         return isDesktopSurface ? (
           <DesktopSection onStatusMessage={onStatusMessage} />
+        ) : (
+          <GeneralPreferencesSection />
+        );
+      case 'android':
+        return isAndroidSurface ? (
+          <AndroidSection onStatusMessage={onStatusMessage} />
         ) : (
           <GeneralPreferencesSection />
         );

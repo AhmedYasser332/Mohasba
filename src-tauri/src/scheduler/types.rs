@@ -8,6 +8,8 @@ pub struct ScheduledAlarmEvent {
     pub source: String,
     pub rule_id: Option<String>,
     pub period_id: Option<String>,
+    #[serde(default)]
+    pub period_key: Option<String>,
     pub islamic_date: String,
     pub trigger_instant_ms: i64,
     pub original_trigger_instant_ms: i64,
@@ -163,7 +165,9 @@ pub struct ActiveAlarmItem {
     pub alarm_key: String,
     pub source: String,
     pub period_id: Option<String>,
+    pub period_key: Option<String>,
     pub islamic_date: String,
+    pub target_devices: String,
     pub title_ar: String,
     pub body_ar: String,
     pub deep_link_url: String,
@@ -205,4 +209,37 @@ pub struct ActiveAlarmView {
     pub audio_stopped_at_cap: bool,
     pub queued_count: usize,
     pub theme: String,
+}
+
+/// Formats canonical snooze-scoped `alarm_key` matching TS & Kotlin `formatAlarmAckKey()`.
+pub fn format_alarm_ack_key(base_key: &str, snooze_count: u8) -> String {
+    let trimmed = base_key.trim();
+    if snooze_count == 0 {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}:s{snooze_count}")
+    }
+}
+
+/// Resolves canonical `period_key` (`"{islamicDate}:{periodId}"` or `"{islamicDate}:__nightly_digest__"`).
+pub fn resolve_period_key(
+    source: &str,
+    period_id: Option<&str>,
+    islamic_date: &str,
+    explicit: Option<&str>,
+) -> Option<String> {
+    if let Some(pk) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(pk.to_string());
+    }
+    let date = islamic_date.trim();
+    if date.is_empty() {
+        return None;
+    }
+    if source == "nightly_digest" {
+        return Some(format!("{date}:__nightly_digest__"));
+    }
+    period_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|pid| format!("{date}:{pid}"))
 }

@@ -376,6 +376,7 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
+  padding-block-end: calc(84px + var(--safe-area-bottom, 0px));
 }
 
 .settings-mobile-back-bar {

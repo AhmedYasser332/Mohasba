@@ -36,6 +36,7 @@ import { CelebrationLayer } from './celebration-layer';
 import type { CellEditorTarget } from './cell-editor-dialog';
 import { EpochMismatchDialog } from './epoch-mismatch-dialog';
 import { ShellHeaderBar } from './shell/shell-header-bar';
+import { CapacitorRuntimeBridge } from './shell/capacitor-runtime-bridge';
 import { DesktopRuntimeBridge } from './shell/desktop-runtime-bridge';
 import { DesktopSidebarRail } from './shell/desktop-sidebar-rail';
 import { MobileBottomNav } from './shell/mobile-bottom-nav';
@@ -881,6 +882,11 @@ export function MohasbaAppShell() {
       <DesktopRuntimeBridge
         onNavigate={desktopWin.handleShellNavigate}
         onSetOneGlanceMode={handleSetOneGlance}
+        onNavigateInternalHref={desktopWin.handleShellNavigateHref}
+      />
+      <CapacitorRuntimeBridge
+        activeView={nav.effectiveUrlState.view}
+        onNavigate={desktopWin.handleShellNavigate}
         onNavigateInternalHref={desktopWin.handleShellNavigateHref}
       />
     </div>

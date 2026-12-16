@@ -1,6 +1,6 @@
 # Mohasba Tracker v2 (`جدول المحاسبة`)
 
-Mohasba Tracker v2 (`v2.3.3`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app and native desktop application for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
+Mohasba Tracker v2 (`v2.4.0`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app, native desktop application (`Tauri v2`), and native Android application (`Capacitor 8` + `Jetpack Glance` widgets) for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
 
 ## What Mohasba does
 
@@ -24,7 +24,7 @@ Audio stays strictly non-musical across the whole application, bundling 12 CC0 n
 
 ### Multi-user security, owner controls, and notifications
 
-All database traffic stays strictly server-side over HTTPS to Supabase PostgreSQL using `SUPABASE_SERVICE_ROLE_KEY`, with default-deny RLS across all 21 tables, composite tenant foreign keys, 26 `service_role`-only atomic RPCs, and zero `NEXT_PUBLIC_*` database keys in the client bundle. Users sign in with a username and PBKDF2-SHA256 password or optional Sign in with Google (Web OAuth 2.0 and server-mediated native PKCE), backed by 8 single-use account recovery codes, fail-closed 180-day `HttpOnly` HMAC cookies on web, and revocable per-device Bearer tokens (`device_tokens`, capped at 20 per user and manageable from Security settings) for native clients.
+All database traffic stays strictly server-side over HTTPS to Supabase PostgreSQL using `SUPABASE_SERVICE_ROLE_KEY`, with default-deny RLS across all 22 tables, composite tenant foreign keys, 28 `service_role`-only atomic RPCs, and zero `NEXT_PUBLIC_*` database keys in the client bundle. Users sign in with a username and PBKDF2-SHA256 password or optional Sign in with Google (Web OAuth 2.0 and server-mediated native PKCE), backed by 8 single-use account recovery codes, fail-closed 180-day `HttpOnly` HMAC cookies on web, and revocable per-device Bearer tokens (`device_tokens`, capped at 20 per user and manageable from Security settings) for native clients.
 
 Setting `OWNER_USERNAME` unlocks a privacy-preserving Owner Panel (`إدارة السيرفر`) for managing dynamic invite codes, registration policies, announcements delivered through the in-app Bell Inbox, and user administration without exposing personal worship logs. Server-side reminders support native Web Push (`VAPID`) and per-user `ntfy` topics configured inside Settings, alongside the offline local alarm daemon on desktop.
 
@@ -62,8 +62,26 @@ If you fork this repository and want to publish signed releases from your own Gi
    ```
 2. Paste the contents of `mohasba.key.pub` into `plugins.updater.pubkey` inside [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json), update the `endpoints` URL to point to your fork, and commit the change to `main`.
 3. Add `TAURI_SIGNING_PRIVATE_KEY` (the full contents of `mohasba.key`) and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (only if you set a password) under your repository's **Settings -> Secrets and variables -> Actions**.
-4. Tag and push a release matching the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `src/domain/changelog.ts` (for example `git tag v2.3.3 && git push origin v2.3.3`) to trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds all desktop bundles, verifies the signed Windows/Linux assets and `latest.json`, and publishes the GitHub Release automatically.
-5. For rollback, keep in mind that Tauri's updater only installs versions strictly newer than the installed build (`installed < latest`). Reverting or editing `latest.json` stops new clients from downloading a faulty build, whereas rolling back machines that already upgraded requires publishing a higher patch release (for example `v2.3.1`) containing the fix or revert.
+4. Tag and push a release matching the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `android/app/build.gradle` (plus exact `versionCode = major * 10000 + minor * 100 + patch`), and `src/domain/changelog.ts` (for example `git tag v2.4.0 && git push origin v2.4.0`) to trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds Desktop + Android bundles, verifies signed assets, `latest.json`, `android-latest.json`, and the `aapt2` per-flavor APK permission matrix, and publishes the GitHub Release automatically.
+5. For rollback, keep in mind that Tauri's updater only installs versions strictly newer than the installed build (`installed < latest`). Reverting or editing `latest.json` stops new clients from downloading a faulty build, whereas rolling back machines that already upgraded requires publishing a higher patch release (for example `v2.4.1`) containing the fix or revert.
+
+## Android app (Capacitor 8 + Jetpack Glance)
+
+Mohasba Tracker also ships a native Android app (`android/`, `minSdk 24`, `targetSdk 36`) sharing the exact Vite static bundle (`dist-native/`) with native Kotlin security, widgets, and alarms:
+
+- **Hardware security & sign-in:** Encrypts per-origin Bearer tokens in hardware-backed `AndroidKeyStore` AES-256-GCM + DataStore (fail-closed to RAM if invalidated, excluded from Android cloud backup and device transfer), supports Chrome Custom Tabs PKCE Google OAuth (`mohasba://oauth/callback`), Edge-to-Edge safe areas, hardware back-button LIFO navigation, and optional tactile haptics.
+- **Interactive home-screen widgets (`Jetpack Glance`):** Ships a resizable `4×2` Quick-Log widget (one-tap offline `✓`, `🕌 تم المسجد`, `✓ تم الكل`, percentage deep-link into `الآن`, and Anti-Riyaa privacy toggle) and a privacy-first `2×2` Compact Status widget with a native `<Chronometer>` countdown, backed by `WorkManager` background sync and a `0`-DB-hit `304` `ETag` snapshot cache (`/api/widget/snapshot`).
+- **Doze-resistant & Direct-Boot offline alarms:** Arms exact alarms (`setAlarmClock` for ringing alarms, `setExactAndAllowWhileIdle` for gentle chimes) from a zero-PII Device-Encrypted mirror after overnight reboots, strictly enforces zero music across every notification channel and `MediaPlayer`, downgrades to vibrate during phone calls, ramps volume gently over 15 seconds, and coordinates across Desktop and Android via **Desktop-First Priority Grace Delay** (default `15s` online, `0s` offline) and **`Synced Dismiss`** (`/api/alarms/ack`).
+- **Dual distribution flavours & SHA-256 self-updater:** The `github` flavour includes `USE_EXACT_ALARM`, battery-optimisation request shortcut, and an in-app SHA-256 verified APK updater (validating HTTPS and GitHub hosts on every redirect hop). The `play` flavour omits all restricted permissions (`SCHEDULE_EXACT_ALARM` only, no-op updater) and is verified automatically in CI via `aapt2 dump permissions`.
+
+### Android signing setup (for forks)
+
+To sign release APKs in GitHub Actions, generate a permanent release keystore outside the repository once (`keytool -genkeypair -v -keystore mohasba-release.jks -alias mohasba -keyalg RSA -keysize 4096 -validity 10000`), back it up safely, and add four repository secrets under **Settings -> Secrets and variables -> Actions**:
+
+- `ANDROID_KEYSTORE_BASE64` (base64-encoded contents of `mohasba-release.jks`)
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
 
 ## Architecture and portability
 
@@ -71,8 +89,9 @@ The codebase is organised as a layered modular monolith with strict one-way boun
 
 - `src/domain/*` contains 100% pure TypeScript with zero imports from `react`, `next/*`, `@supabase/*`, the DOM, or Node-only APIs, covering the prayer engine, Hijri calendar, 5-state lifecycle, conflict resolution, Qadaa, target evolution, analytics, and the 14-day alarm/quiet-window scheduler.
 - `src/server/*` and `src/app/api/*` target standard **Node.js 22 Docker** (`Next.js 16` App Router with `output: 'standalone'`) talking to Supabase PostgreSQL over HTTP, with zero Vercel or edge-runtime lock-in.
-- `src/client/*` and `src/native-app/*` never import `src/server/*` or `next/*` (enforced by ESLint), allowing Next.js to serve the web PWA while Vite 7 compiles `dist-native/` for Tauri v2 desktop and upcoming Capacitor 8 Android builds.
-- `src-tauri/*` hosts the Rust `1.82+` desktop shell, OS Keyring adapter, loopback OAuth receiver, offline alarm daemon, `rodio` audio player, System Tray, global hotkeys, window controls, and signed updater.
+- `src/client/*` and `src/native-app/*` never import `src/server/*` or `next/*` (enforced by ESLint), allowing Next.js to serve the web PWA while Vite 7 compiles `dist-native/` for Tauri v2 desktop and Capacitor 8 Android builds.
+- `src-tauri/*` hosts the Rust `1.82+` desktop shell, OS Keyring adapter, loopback OAuth receiver, offline alarm daemon with cross-device `Synced Dismiss`, `rodio` audio player, System Tray, global hotkeys, window controls, and signed updater.
+- `android/*` hosts the Capacitor 8 Kotlin Android shell, hardware `AndroidKeyStore` token storage, `Jetpack Glance` widgets, `WorkManager` offline sync, Direct-Boot offline alarm engine, and dual-flavour SHA-256 updater.
 
 For a deeper technical inventory of tables, RPCs, modules, and invariants, see [`docs/baseline/system-map.md`](docs/baseline/system-map.md) and [`docs/baseline/invariants.md`](docs/baseline/invariants.md).
 
@@ -80,7 +99,7 @@ For a deeper technical inventory of tables, RPCs, modules, and invariants, see [
 
 ### 1. Create a Supabase project and run migrations
 
-When creating your free Supabase project, set **Enable Data API** to `ON`, **Grant API access to new tables automatically** to `OFF`, and **Enable Row Level Security (RLS) on new tables automatically** to `ON`. Then open the **SQL Editor** and execute all 16 migrations in exact numerical order:
+When creating your free Supabase project, set **Enable Data API** to `ON`, **Grant API access to new tables automatically** to `OFF`, and **Enable Row Level Security (RLS) on new tables automatically** to `ON`. Then open the **SQL Editor** and execute all 17 migrations in exact numerical order:
 
 1. [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) (core workspace tables, `commit_sync_batch`, `trim_audit_logs_if_needed`, default-deny RLS, and privilege lockdown)
 2. [`supabase/migrations/0002_ux_preferences.sql`](supabase/migrations/0002_ux_preferences.sql) (UX preferences, `enter_key_mode`, `keyboard_shortcuts`, and per-user `ntfy` columns)
@@ -98,8 +117,9 @@ When creating your free Supabase project, set **Enable Data API** to `ON`, **Gra
 14. [`supabase/migrations/0014_v22_shared_native_foundation.sql`](supabase/migrations/0014_v22_shared_native_foundation.sql) (prayer and custom quiet windows, `device_tokens`, `oauth_native_flows`, `alarm_rules`, and native atomic RPCs)
 15. [`supabase/migrations/0015_v23_alarm_controls.sql`](supabase/migrations/0015_v23_alarm_controls.sql) (additive `target_devices`, `max_snoozes`, and `follow_up_check_min` columns and single-overload RPC updates)
 16. [`supabase/migrations/0016_v231_bulk_done_percentage_setting.sql`](supabase/migrations/0016_v231_bulk_done_percentage_setting.sql) (additive `exclude_percentage_from_bulk_done` preference on `app_settings`)
+17. [`supabase/migrations/0017_v24_android_widget_and_alarm_acks.sql`](supabase/migrations/0017_v24_android_widget_and_alarm_acks.sql) (`alarm_acks` default-deny RLS table + `upsert_alarm_ack_atomic` and `cleanup_expired_alarm_acks_atomic` RPCs for cross-device `Synced Dismiss`)
 
-After applying all 16 files, check **Database -> Advisors** in the Supabase Dashboard to confirm there are zero exposed-table warnings.
+After applying all 17 files, check **Database -> Advisors** in the Supabase Dashboard to confirm there are zero exposed-table warnings.
 
 ### 2. Configure environment variables
 
@@ -190,9 +210,9 @@ The single official hosting target is Docker (`node:22-alpine`) bound to `127.0.
 
 ## Roadmap
 
-- `v2.3.0` (shipped): Web PWA, Shared Native Foundation (`v2.2`), and standalone Tauri v2 Desktop App with offline Rust alarms, System Tray, global hotkeys, and signed Ed25519 updates.
-- `v2.4` (planned): Capacitor 8 Android app with exact offline alarms (`AlarmManager`), Chrome Custom Tabs PKCE sign-in, Android Keystore session storage, and a Jetpack Glance home-screen widget.
-- `v2.5` (planned): Retire legacy `ntfy` reminder plumbing once both desktop and Android native alarm daemons have settled in daily use.
+- `v2.3.x` (shipped): Web PWA, Shared Native Foundation (`v2.2`), and standalone Tauri v2 Desktop App with offline Rust alarms, Compact Floating overlay, System Tray, global hotkeys, and signed Ed25519 updates.
+- `v2.4.0` (shipped): Capacitor 8 Android app with `Jetpack Glance` interactive widgets, Doze & Direct-Boot offline alarms, cross-device `Synced Dismiss`, hardware Keystore auth, and dual-flavour signed APK releases.
+- `v2.5` (next): Retire legacy `ntfy` reminder plumbing once both desktop and Android native alarm daemons have settled in daily use.
 
 ## Licence
 

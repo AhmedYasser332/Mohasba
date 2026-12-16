@@ -149,6 +149,7 @@ export async function guardAppRequest(
     requireAuth?: boolean;
     requireCsrf?: boolean;
     requireJsonContentType?: boolean;
+    allowBearerCache?: boolean;
   } = {},
 ): Promise<
   | { ok: true; user: AuthenticatedUser | null }
@@ -203,6 +204,7 @@ export async function guardAppRequest(
         config,
         rawToken: bearerMatch[1],
         clientVersion: req.headers.get('x-mohasba-client-version'),
+        allowBearerCache: options.allowBearerCache === true,
       });
       if (!verified.ok) {
         return {

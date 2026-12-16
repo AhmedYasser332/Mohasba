@@ -1,6 +1,6 @@
 [package]
 name = "mohasba-desktop"
-version = "2.3.3"
+version = "2.4.0"
 description = "جدول المحاسبة — تطبيق سطح المكتب المستقل (Mohasba Tracker Desktop)"
 authors = ["Ahmed Yasser"]
 license = "MIT"
@@ -28,6 +28,7 @@ sha2 = "0.10"
 url = "2"
 rodio = "0.20"
 uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"

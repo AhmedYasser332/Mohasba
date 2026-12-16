@@ -22,6 +22,7 @@ import {
 } from '../../runtime/tauri/tauri-invoke';
 import {
   clearDesktopSchedulerState,
+  setDesktopSchedulerServerOrigin,
   syncDesktopSchedulerSnapshot,
 } from '../../runtime/tauri/tauri-scheduler-bridge';
 import { initDesktopUpdaterBridge } from '../../runtime/tauri/tauri-updater';
@@ -231,7 +232,7 @@ export function DesktopRuntimeBridge({
     };
   }, [theme]);
 
-  // 3. Wipe Rust scheduler state on logout / 401 lock / account switch
+  // 3. Wipe Rust scheduler state on logout / 401 lock / account switch & keep serverOrigin synced
   useEffect(() => {
     if (!isTauriDesktopRuntime()) return;
     if (authStatus === 'locked') {
@@ -244,6 +245,7 @@ export function DesktopRuntimeBridge({
         void clearDesktopSchedulerState();
       }
       lastUserIdRef.current = currentUser.id;
+      void setDesktopSchedulerServerOrigin(getConfiguredServerOrigin());
     }
   }, [authStatus, currentUser?.id]);
 

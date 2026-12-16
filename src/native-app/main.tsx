@@ -7,10 +7,12 @@ import '../app/ux-compact-now.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MohasbaAppShell } from '@/client/components/app-shell';
+import { bootstrapCapacitorRuntime } from '@/client/runtime/capacitor';
 import { bootstrapTauriRuntime } from '@/client/runtime/tauri';
 import { MohasbaProvider } from '@/client/store/mohasba-provider';
 
 bootstrapTauriRuntime();
+bootstrapCapacitorRuntime();
 
 const rootEl = document.getElementById('root');
 if (rootEl) {

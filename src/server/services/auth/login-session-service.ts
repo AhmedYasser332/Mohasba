@@ -23,6 +23,7 @@ import {
   type AuthProfileResult,
   type AuthServiceResult,
 } from './auth-shared';
+import { invalidateBearerCacheForUser } from './device-token-service';
 
 function normalizePushEndpointForKeep(raw?: string | null): string | null {
   const trimmed = raw?.trim();
@@ -341,6 +342,7 @@ export async function changeUserPassword(params: {
   }
 
   const rotatedVersion = Number(rpcRes.session_version);
+  invalidateBearerCacheForUser(user.id);
 
   const { data: updated, error: fetchUpdatedErr } = await supabase
     .from('users')
@@ -440,6 +442,7 @@ export async function signOutAllOtherSessions(params: {
   }
 
   const rotatedVersion = Number(rpcRes.session_version);
+  invalidateBearerCacheForUser(user.id);
 
   const { data: updated, error: fetchUpdatedErr } = await supabase
     .from('users')

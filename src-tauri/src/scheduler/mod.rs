@@ -1,3 +1,4 @@
+pub mod ack_client;
 pub mod audio;
 pub mod engine;
 pub mod presence;
@@ -23,11 +24,11 @@ use crate::window_controls::open_for_deep_link;
 use chrono::Utc;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
@@ -196,7 +197,11 @@ impl SchedulerState {
         tauri::async_runtime::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(1));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut last_tray_refresh_ms: i64 = 0;
+            // Monotonic instants prevent backward NTP/system clock jumps from freezing tray/ack polling
+            let mut last_tray_refresh: Option<Instant> = None;
+            let mut last_ack_poll: Option<Instant> = None;
+            let ack_poll_in_flight = Arc::new(AtomicBool::new(false));
+            let rate_limited_instance: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
             loop {
                 ticker.tick().await;
@@ -210,8 +215,9 @@ impl SchedulerState {
                 }
 
                 let now_ms = Utc::now().timestamp_millis();
-                if now_ms.saturating_sub(last_tray_refresh_ms) >= 60_000 {
-                    last_tray_refresh_ms = now_ms;
+                let now_mono = Instant::now();
+                if last_tray_refresh.is_none_or(|prev| now_mono.duration_since(prev) >= Duration::from_secs(60)) {
+                    last_tray_refresh = Some(now_mono);
                     refresh_neutral_tray_label_if_needed(&app, now_ms);
                 }
 
@@ -253,6 +259,69 @@ impl SchedulerState {
                         effects.push(SchedulerEffect::RefreshTrayMenu);
                     }
                     state.enqueue_locked(&mut core, &prefs, effects, true);
+                }
+
+                // Cross-device `Synced Dismiss` 3s poller: strictly active while a Desktop `target_devices == "all"`
+                // scheduled alarm is actively ringing (0 background traffic otherwise).
+                if last_ack_poll.is_none_or(|prev| now_mono.duration_since(prev) >= Duration::from_secs(3)) {
+                    let sync_target = state
+                        .core
+                        .lock()
+                        .ok()
+                        .and_then(|c| c.active_sync_ack_target());
+                    if let Some(target) = sync_target {
+                        let is_rate_limited = rate_limited_instance
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone())
+                            .is_some_and(|id| id == target.instance_id);
+                        if !is_rate_limited
+                            && ack_poll_in_flight
+                                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                        {
+                            last_ack_poll = Some(now_mono);
+                            let poll_state = state.clone();
+                            let poll_app = app.clone();
+                            let poll_in_flight = Arc::clone(&ack_poll_in_flight);
+                            let poll_rate_limited = Arc::clone(&rate_limited_instance);
+                            tauri::async_runtime::spawn(async move {
+                                let outcome = ack_client::poll_alarm_ack(
+                                    &target.server_origin,
+                                    &target.canonical_alarm_key,
+                                    target.period_key.as_deref(),
+                                )
+                                .await;
+                                if outcome.rate_limited {
+                                    if let Ok(mut guard) = poll_rate_limited.lock() {
+                                        *guard = Some(target.instance_id.clone());
+                                    }
+                                } else if outcome.should_stop_ringing() {
+                                    let dismiss_ms = Utc::now().timestamp_millis();
+                                    let (dismiss_prefs, _) =
+                                        read_desktop_prefs_and_mute_readonly(&poll_app, dismiss_ms);
+                                    if let Ok(mut core) = poll_state.core.lock() {
+                                        let effects = core.alarm_dismiss_from_remote(
+                                            &target.instance_id,
+                                            dismiss_ms,
+                                            outcome.period_completed,
+                                        );
+                                        if !effects.is_empty() {
+                                            poll_state.enqueue_locked(
+                                                &mut core,
+                                                &dismiss_prefs,
+                                                effects,
+                                                false,
+                                            );
+                                        }
+                                    }
+                                }
+                                poll_in_flight.store(false, Ordering::SeqCst);
+                            });
+                        }
+                    } else if let Ok(mut guard) = rate_limited_instance.lock() {
+                        *guard = None;
+                    }
                 }
             }
         });
@@ -440,6 +509,15 @@ fn execute_effects_serialized(
                         deep_link_url: Some(url),
                     },
                 );
+            }
+            SchedulerEffect::PostAlarmAck {
+                server_origin,
+                alarm_key,
+                action,
+            } => {
+                tauri::async_runtime::spawn(async move {
+                    ack_client::post_alarm_ack(&server_origin, &alarm_key, &action).await;
+                });
             }
         }
     }
@@ -630,6 +708,21 @@ fn hide_alarm_popup_on_main_thread(app: &AppHandle) {
 // ---------------------------------------------------------------------------
 // Main-Window-Only Tauri Commands (`ensure_main_window`)
 // ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn scheduler_set_server_origin(
+    window: WebviewWindow,
+    scheduler: State<'_, SchedulerState>,
+    server_origin: Option<String>,
+) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    let mut core = scheduler
+        .core
+        .lock()
+        .map_err(|_| "Scheduler mutex poisoned".to_string())?;
+    core.set_server_origin(server_origin);
+    Ok(())
+}
 
 #[tauri::command]
 pub fn get_scheduler_session_epoch(

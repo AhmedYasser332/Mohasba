@@ -7,6 +7,7 @@ import {
   parseJsonBody,
 } from '@/server/http/response';
 import { handleAuthedAppRoute } from '@/server/http/route-handler';
+import { invalidateBearerCacheForDevice } from '@/server/services/auth/device-token-service';
 import { regenerateUserRecoveryCodes } from '@/server/services/auth-service';
 import {
   buildClearGoogleReauthCookieHeader,
@@ -99,6 +100,7 @@ export async function POST(req: Request): Promise<Response> {
               `Failed clearing native reauth proof: ${clearReauthErr.message}`,
             );
           }
+          invalidateBearerCacheForDevice(user.deviceTokenId);
         } else {
           headers.append(
             'Set-Cookie',

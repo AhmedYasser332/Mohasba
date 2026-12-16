@@ -1,4 +1,4 @@
-name: Desktop Release (Tauri v2)
+name: Unified Release (Desktop Tauri v2 + Android Capacitor 8)
 
 on:
   push:
@@ -15,14 +15,19 @@ jobs:
     outputs:
       release_id: ${{ steps.create_release.outputs.release_id }}
       version: ${{ steps.preflight.outputs.version }}
+      version_code: ${{ steps.preflight.outputs.version_code }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Pre-flight signing & version checks
+      - name: Pre-flight 5-way version, versionCode & signing secrets check
         id: preflight
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           node -e '
             const fs = require("fs");
@@ -30,33 +35,69 @@ jobs:
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
             const cargoToml = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
             const changelogTs = fs.readFileSync("src/domain/changelog.ts", "utf8");
+            const buildGradle = fs.readFileSync("android/app/build.gradle", "utf8");
+
             const cargoMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
             const appVerMatch = changelogTs.match(/APP_VERSION\s*=\s*["\x27]([^"\x27]+)["\x27]/);
+            const gradleVerNameMatch = buildGradle.match(/versionName\s+"([^"]+)"/);
+            const gradleVerCodeMatch = buildGradle.match(/versionCode\s+(\d+)/);
+
             const versions = {
               tauriConf: conf.version,
               packageJson: pkg.version,
               cargoToml: cargoMatch ? cargoMatch[1] : null,
               appVersion: appVerMatch ? appVerMatch[1] : null,
+              androidVersionName: gradleVerNameMatch ? gradleVerNameMatch[1] : null,
             };
             if (new Set(Object.values(versions)).size !== 1 || !conf.version) {
-              console.error("ERROR: Version mismatch across manifests:", JSON.stringify(versions));
+              console.error("ERROR: 5-way version mismatch across manifests:", JSON.stringify(versions));
               process.exit(1);
             }
+
+            const semverParts = conf.version.match(/^(\d+)\.(\d+)\.(\d+)$/);
+            if (!semverParts) {
+              console.error(`ERROR: Release version must be strict major.minor.patch, got "${conf.version}".`);
+              process.exit(1);
+            }
+            const major = Number(semverParts[1]);
+            const minor = Number(semverParts[2]);
+            const patch = Number(semverParts[3]);
+            if (minor >= 100 || patch >= 100) {
+              console.error(`ERROR: minor (${minor}) and patch (${patch}) must be < 100 for versionCode formula.`);
+              process.exit(1);
+            }
+            const expectedVersionCode = major * 10000 + minor * 100 + patch;
+            const actualVersionCode = gradleVerCodeMatch ? Number(gradleVerCodeMatch[1]) : null;
+            if (actualVersionCode !== expectedVersionCode) {
+              console.error(`ERROR: android/app/build.gradle versionCode=${actualVersionCode}, expected ${expectedVersionCode}.`);
+              process.exit(1);
+            }
+
             const pubkey = (conf.plugins?.updater?.pubkey || "").trim();
             if (!pubkey || pubkey.startsWith("REPLACE_WITH_")) {
               console.error("ERROR: src-tauri/tauri.conf.json plugins.updater.pubkey is empty or placeholder.");
               process.exit(1);
             }
-            if (!process.env.TAURI_SIGNING_PRIVATE_KEY || !process.env.TAURI_SIGNING_PRIVATE_KEY.trim()) {
-              console.error("ERROR: TAURI_SIGNING_PRIVATE_KEY secret is missing.");
+            const requiredSecrets = [
+              "TAURI_SIGNING_PRIVATE_KEY",
+              "ANDROID_KEYSTORE_BASE64",
+              "ANDROID_KEYSTORE_PASSWORD",
+              "ANDROID_KEY_ALIAS",
+              "ANDROID_KEY_PASSWORD",
+            ];
+            const missingSecrets = requiredSecrets.filter((k) => !process.env[k] || !process.env[k].trim());
+            if (missingSecrets.length > 0) {
+              console.error("ERROR: Missing required signing secret(s):", missingSecrets.join(", "));
               process.exit(1);
             }
+
             const refName = process.env.GITHUB_REF_NAME || "";
             if (process.env.GITHUB_REF_TYPE === "tag" && refName !== `v${conf.version}`) {
-              console.error(`ERROR: Git tag ${refName} does not match tauri.conf.json version v${conf.version}.`);
+              console.error(`ERROR: Git tag ${refName} does not match manifest version v${conf.version}.`);
               process.exit(1);
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${conf.version}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version_code=${expectedVersionCode}\n`);
           '
 
       - name: Create single draft GitHub Release
@@ -82,8 +123,8 @@ jobs:
               repo,
               tag_name: tag,
               target_commitish: context.sha,
-              name: `Mohasba Desktop v${version}`,
-              body: 'Signed Mohasba Tracker Desktop release (Windows NSIS, Linux AppImage/deb, macOS DMG). See README for SmartScreen/Gatekeeper notes.',
+              name: `Mohasba v${version}`,
+              body: 'Signed Mohasba Tracker Desktop (Windows NSIS, Linux AppImage/deb, macOS DMG) and Native Android APK (`github` flavor + SHA-256 manifest) release. See README for SmartScreen/Gatekeeper and Android install notes.',
               draft: true,
               prerelease: false,
             });
@@ -159,16 +200,207 @@ jobs:
           tagName: v${{ needs.prepare-release.outputs.version }}
           args: '--config src-tauri/tauri.release.conf.json ${{ matrix.args }}'
 
+  publish-android:
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build native web bundle & sync Capacitor Android
+        run: |
+          npm run typecheck:native
+          npm run build:native
+          npm run sounds:android
+          npx cap sync android
+
+      - name: Assert Capacitor release config hygiene
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("android/app/src/main/assets/capacitor.config.json", "utf8"));
+            if (cfg.server?.url || cfg.server?.cleartext === true || cfg.android?.webContentsDebuggingEnabled === true) {
+              console.error("ERROR: Dev settings leaked into capacitor.config.json:", JSON.stringify(cfg));
+              process.exit(1);
+            }
+          '
+
+      - name: Decode Android release keystore into runner temp
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${{ runner.temp }}/release.jks"
+          chmod 600 "${{ runner.temp }}/release.jks"
+
+      - name: Run Android tests, Lint & build signed GitHub + Play APKs
+        working-directory: android
+        env:
+          MOHASBA_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          MOHASBA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MOHASBA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MOHASBA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew testGithubDebugUnitTest testPlayDebugUnitTest lintGithubDebug lintPlayDebug assembleGithubRelease assemblePlayRelease --stacktrace
+
+      - name: Verify APK v2/v3 signatures & per-flavor permission matrix with apksigner + aapt2
+        run: |
+          set -euo pipefail
+          GITHUB_APK="android/app/build/outputs/apk/github/release/app-github-release.apk"
+          PLAY_APK="android/app/build/outputs/apk/play/release/app-play-release.apk"
+          test -s "$GITHUB_APK"
+          test -s "$PLAY_APK"
+
+          BUILD_TOOLS_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          AAPT2="${BUILD_TOOLS_DIR}/aapt2"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          test -x "$AAPT2"
+          test -x "$APKSIGNER"
+
+          "$APKSIGNER" verify --verbose "$GITHUB_APK"
+          "$APKSIGNER" verify --verbose "$PLAY_APK"
+
+          GH_PERMS=$("$AAPT2" dump permissions "$GITHUB_APK")
+          PLAY_PERMS=$("$AAPT2" dump permissions "$PLAY_APK")
+
+          echo "--- GitHub Flavor Permissions ---"
+          echo "$GH_PERMS"
+          echo "--- Play Flavor Permissions ---"
+          echo "$PLAY_PERMS"
+
+          # Both flavors must declare FGS media playback + full-screen intent
+          for perm in FOREGROUND_SERVICE_MEDIA_PLAYBACK USE_FULL_SCREEN_INTENT; do
+            echo "$GH_PERMS" | grep -q "android.permission.$perm"
+            echo "$PLAY_PERMS" | grep -q "android.permission.$perm"
+          done
+
+          # GitHub flavor MUST declare self-updater + exact alarm + battery whitelist
+          for perm in REQUEST_INSTALL_PACKAGES USE_EXACT_ALARM REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; do
+            echo "$GH_PERMS" | grep -q "android.permission.$perm"
+          done
+
+          # Play flavor MUST NOT declare restricted GitHub-only permissions
+          for forbidden in REQUEST_INSTALL_PACKAGES USE_EXACT_ALARM REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; do
+            if echo "$PLAY_PERMS" | grep -q "android.permission.$forbidden"; then
+              echo "ERROR: Forbidden permission $forbidden leaked into Play flavor APK!"
+              exit 1
+            fi
+          done
+          echo "$PLAY_PERMS" | grep -q "android.permission.SCHEDULE_EXACT_ALARM"
+          echo "Per-flavor APK permission matrix check PASSED."
+
+      - name: Package signed APK & SHA-256 android-latest.json
+        env:
+          RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+          RELEASE_VERSION_CODE: ${{ needs.prepare-release.outputs.version_code }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-android-release
+          APK_NAME="mohasba-android-v${RELEASE_VERSION}.apk"
+          cp "android/app/build/outputs/apk/github/release/app-github-release.apk" "dist-android-release/${APK_NAME}"
+          SHA256=$(sha256sum "dist-android-release/${APK_NAME}" | awk '{print tolower($1)}')
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          export APK_NAME SHA256 PUBLISHED_AT
+          node -e '
+            const fs = require("fs");
+            const manifest = {
+              version: process.env.RELEASE_VERSION,
+              versionCode: Number(process.env.RELEASE_VERSION_CODE),
+              apkUrl: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/v${process.env.RELEASE_VERSION}/${process.env.APK_NAME}`,
+              sha256: process.env.SHA256,
+              minAndroidSdk: 24,
+              publishedAt: process.env.PUBLISHED_AT,
+            };
+            fs.writeFileSync("dist-android-release/android-latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+          cat dist-android-release/android-latest.json
+
+      - name: Upload Android APK & android-latest.json to draft GitHub Release (retry-safe)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const version = '${{ needs.prepare-release.outputs.version }}';
+            const releaseId = Number('${{ needs.prepare-release.outputs.release_id }}');
+            const { owner, repo } = context.repo;
+            const apkName = `mohasba-android-v${version}.apk`;
+
+            const existingAssets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              owner,
+              repo,
+              release_id: releaseId,
+              per_page: 100,
+            });
+            for (const targetName of [apkName, 'android-latest.json']) {
+              const dup = existingAssets.find((a) => a.name === targetName);
+              if (dup) {
+                core.info(`Deleting stale draft asset ${targetName} (id=${dup.id}) before re-upload.`);
+                await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: dup.id });
+              }
+            }
+
+            const uploadOne = async (filePath, name, contentType) => {
+              const data = fs.readFileSync(filePath);
+              await github.rest.repos.uploadReleaseAsset({
+                owner,
+                repo,
+                release_id: releaseId,
+                name,
+                data,
+                headers: {
+                  'content-type': contentType,
+                  'content-length': data.length,
+                },
+              });
+            };
+
+            await uploadOne(`dist-android-release/${apkName}`, apkName, 'application/vnd.android.package-archive');
+            await uploadOne('dist-android-release/android-latest.json', 'android-latest.json', 'application/json');
+
+      - name: Upload Play-compliant signed APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mohasba-android-play-v${{ needs.prepare-release.outputs.version }}
+          path: android/app/build/outputs/apk/play/release/app-play-release.apk
+          retention-days: 14
+
+      - name: Shred temporary Android release keystore
+        if: always()
+        run: |
+          if [ -f "${{ runner.temp }}/release.jks" ]; then
+            shred -u "${{ runner.temp }}/release.jks" || rm -f "${{ runner.temp }}/release.jks"
+          fi
+
   publish-release:
-    needs: [prepare-release, publish-tauri]
-    if: ${{ needs.prepare-release.result == 'success' && needs.publish-tauri.result == 'success' }}
+    needs: [prepare-release, publish-tauri, publish-android]
+    if: ${{ needs.prepare-release.result == 'success' && needs.publish-tauri.result == 'success' && needs.publish-android.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
-      - name: Verify signed artifacts & auto-publish GitHub Release
+      - name: Verify signed Desktop & Android artifacts & auto-publish GitHub Release
         uses: actions/github-script@v7
         with:
           script: |
             const version = '${{ needs.prepare-release.outputs.version }}';
+            const expectedVersionCode = Number('${{ needs.prepare-release.outputs.version_code }}');
             const releaseId = Number('${{ needs.prepare-release.outputs.release_id }}');
             const { owner, repo } = context.repo;
 
@@ -196,31 +428,38 @@ jobs:
 
             const hasAsset = (re) => assets.some((a) => re.test(a.name) && a.size > 0);
             const latestAsset = assets.find((a) => a.name === 'latest.json' && a.size > 0);
+            const androidLatestAsset = assets.find((a) => a.name === 'android-latest.json' && a.size > 0);
+            const androidApkAsset = assets.find((a) => a.name === `mohasba-android-v${version}.apk` && a.size > 0);
             const hasWin = hasAsset(/-setup\.exe$/i) && hasAsset(/-setup\.exe\.sig$/i);
             const hasLinux =
               (hasAsset(/\.AppImage$/i) && hasAsset(/\.AppImage\.sig$/i)) ||
               (hasAsset(/\.deb$/i) && hasAsset(/\.deb\.sig$/i));
 
-            if (!latestAsset || !hasWin || !hasLinux) {
+            if (!latestAsset || !hasWin || !hasLinux || !androidLatestAsset || !androidApkAsset) {
               core.setFailed(
                 `Refusing to publish v${version}: missing required signed assets ` +
-                  `(latestJson=${Boolean(latestAsset)}, win=${hasWin}, linux=${hasLinux}). ` +
+                  `(latestJson=${Boolean(latestAsset)}, win=${hasWin}, linux=${hasLinux}, ` +
+                  `androidJson=${Boolean(androidLatestAsset)}, androidApk=${Boolean(androidApkAsset)}). ` +
                   `Found: ${assets.map((a) => a.name).join(', ')}`,
               );
               return;
             }
 
-            const assetResp = await github.rest.repos.getReleaseAsset({
-              owner,
-              repo,
-              asset_id: latestAsset.id,
-              headers: { accept: 'application/octet-stream' },
-            });
-            const rawJson =
-              typeof assetResp.data === 'string'
-                ? assetResp.data
-                : Buffer.from(assetResp.data).toString('utf8');
-            const manifest = JSON.parse(rawJson);
+            const readAssetJson = async (assetId) => {
+              const resp = await github.rest.repos.getReleaseAsset({
+                owner,
+                repo,
+                asset_id: assetId,
+                headers: { accept: 'application/octet-stream' },
+              });
+              const raw =
+                typeof resp.data === 'string'
+                  ? resp.data
+                  : Buffer.from(resp.data).toString('utf8');
+              return JSON.parse(raw);
+            };
+
+            const manifest = await readAssetJson(latestAsset.id);
             const manifestVersion = String(manifest.version || '').replace(/^v/, '');
             if (manifestVersion !== version) {
               core.setFailed(
@@ -238,8 +477,23 @@ jobs:
             if (!hasWinPlatform || !hasLinuxPlatform) {
               core.setFailed(
                 `Refusing to publish v${version}: latest.json missing required platform entries ` +
-                  `(windows=${hasWinPlatform}, linux=${hasLinuxPlatform}). ` +
-                  `Keys: ${Object.keys(platforms).join(', ')}`,
+                  `(windows=${hasWinPlatform}, linux=${hasLinuxPlatform}).`,
+              );
+              return;
+            }
+
+            const androidManifest = await readAssetJson(androidLatestAsset.id);
+            const expectedApkUrl = `https://github.com/${owner}/${repo}/releases/download/v${version}/mohasba-android-v${version}.apk`;
+            if (
+              androidManifest.version !== version ||
+              Number(androidManifest.versionCode) !== expectedVersionCode ||
+              androidManifest.apkUrl !== expectedApkUrl ||
+              !Number.isInteger(Number(androidManifest.minAndroidSdk)) ||
+              Number(androidManifest.minAndroidSdk) < 24 ||
+              !/^[0-9a-f]{64}$/.test(String(androidManifest.sha256 || ''))
+            ) {
+              core.setFailed(
+                `Refusing to publish v${version}: invalid android-latest.json: ${JSON.stringify(androidManifest)}`,
               );
               return;
             }
@@ -252,12 +506,11 @@ jobs:
               make_latest: 'true',
             });
             core.info(
-              `Published Mohasba Desktop v${version} with ${assets.length} verified assets ` +
-                `(platforms: ${Object.keys(platforms).join(', ')}).`,
+              `Published Mohasba v${version} with ${assets.length} verified Desktop + Android assets.`,
             );
 
   # Best-effort macOS build runs AFTER publish-release so GitHub macOS arm64 runner capacity
-  # outages or cancellations never block or delay publishing Windows + Linux releases.
+  # outages or cancellations never block or delay publishing Windows + Linux + Android releases.
   publish-tauri-macos:
     needs: [prepare-release, publish-release]
     if: ${{ needs.prepare-release.result == 'success' && needs.publish-release.result == 'success' }}

@@ -14,6 +14,7 @@ import {
   writeSecurityNotification,
 } from '../auth-service';
 import {
+  invalidateBearerCacheForDevice,
   issueDeviceToken,
   type DevicePlatform,
 } from '../auth/device-token-service';
@@ -424,6 +425,8 @@ export async function exchangeNativeGoogleTicket(params: {
   if (stampErr) {
     throw new Error(`Failed recording native Google re-auth: ${stampErr.message}`);
   }
+
+  invalidateBearerCacheForDevice(callerUser.deviceTokenId);
 
   await writeAuditLog(supabase, {
     user_id: callerUser.id,

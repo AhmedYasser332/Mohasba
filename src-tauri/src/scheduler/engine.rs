@@ -1,8 +1,8 @@
 use crate::prefs::{DesktopPrefs, DesktopPresenceMode};
 use crate::scheduler::types::{
-    ActiveAlarmItem, ActiveAlarmKind, ActiveAlarmPhase, ActiveAlarmView, FiredLedger,
-    FollowUpEntry, PersistedSnapshotEnvelope, QuickAlarmEntry, ScheduledAlarmEvent, SnoozeEntry,
-    SyncSchedulerPayload,
+    format_alarm_ack_key, resolve_period_key, ActiveAlarmItem, ActiveAlarmKind, ActiveAlarmPhase,
+    ActiveAlarmView, FiredLedger, FollowUpEntry, PersistedSnapshotEnvelope, QuickAlarmEntry,
+    ScheduledAlarmEvent, SnoozeEntry, SyncSchedulerPayload,
 };
 use std::collections::{HashSet, VecDeque};
 use uuid::Uuid;
@@ -42,6 +42,19 @@ pub enum SchedulerEffect {
     UpdateTrayLabel(String),
     RefreshTrayMenu,
     OpenMainDeepLink(String),
+    PostAlarmAck {
+        server_origin: String,
+        alarm_key: String,
+        action: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveSyncAckTarget {
+    pub instance_id: String,
+    pub server_origin: String,
+    pub canonical_alarm_key: String,
+    pub period_key: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -182,6 +195,54 @@ impl SchedulerCore {
 
     pub fn has_active_alarm(&self) -> bool {
         !self.active_queue.is_empty()
+    }
+
+    pub fn set_server_origin(&mut self, server_origin: Option<String>) {
+        let normalized = server_origin
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        match normalized {
+            Some(origin) => {
+                // Never mask a persisted envelope's origin mismatch — let `sync_snapshot` force a clean wipe.
+                if self.envelope.server_origin.is_empty() || self.envelope.server_origin == origin {
+                    self.active_server_origin = Some(origin);
+                }
+            }
+            None => {
+                self.active_server_origin = None;
+            }
+        }
+    }
+
+    /// Returns the active ringing alarm's cross-device `Synced Dismiss` polling target
+    /// strictly when a `Scheduled` alarm with `target_devices == "all"` is actively ringing
+    /// and a valid `active_server_origin` is configured.
+    pub fn active_sync_ack_target(&self) -> Option<ActiveSyncAckTarget> {
+        let front = self.active_queue.front()?;
+        if front.kind != ActiveAlarmKind::Scheduled || front.target_devices != "all" {
+            return None;
+        }
+        if !matches!(front.phase, ActiveAlarmPhase::Ringing { .. }) {
+            return None;
+        }
+        let server_origin = self
+            .active_server_origin
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())?
+            .to_string();
+        let canonical_alarm_key = format_alarm_ack_key(&front.alarm_key, front.snooze_count);
+        let period_key = resolve_period_key(
+            &front.source,
+            front.period_id.as_deref(),
+            &front.islamic_date,
+            front.period_key.as_deref(),
+        );
+        Some(ActiveSyncAckTarget {
+            instance_id: front.instance_id.clone(),
+            server_origin,
+            canonical_alarm_key,
+            period_key,
+        })
     }
 
     /// Cheap lock-scoped pre-check so `mod.rs` only runs OS presence sampling (outside `core.lock()`)
@@ -435,7 +496,9 @@ impl SchedulerCore {
             alarm_key: format!("test:{now_ms}"),
             source: "test".to_string(),
             period_id: None,
+            period_key: None,
             islamic_date: String::new(),
+            target_devices: "desktop".to_string(),
             title_ar: "تجربة المنبّه الكامل".to_string(),
             body_ar: "يمكنك اختبار الغفوة أو فتح التطبيق أو إيقاف المنبّه من هنا.".to_string(),
             deep_link_url: "/?view=now".to_string(),
@@ -564,7 +627,9 @@ impl SchedulerCore {
                 alarm_key: format!("quick:{}", q.quick_id),
                 source: "quick_alarm".to_string(),
                 period_id: None,
+                period_key: None,
                 islamic_date: String::new(),
+                target_devices: "desktop".to_string(),
                 title_ar: q.label,
                 body_ar: "حان وقت المنبّه السريع — راجع ما كنت تخطط لإنجازه.".to_string(),
                 deep_link_url: "/?view=now".to_string(),
@@ -631,7 +696,9 @@ impl SchedulerCore {
                     alarm_key: sn.event.alarm_key,
                     source: sn.event.source,
                     period_id: sn.event.period_id,
+                    period_key: sn.event.period_key,
                     islamic_date: sn.event.islamic_date,
+                    target_devices: sn.event.target_devices,
                     title_ar: sn.event.title_ar,
                     body_ar: sn.event.body_ar,
                     deep_link_url: sn.event.deep_link_url,
@@ -697,7 +764,9 @@ impl SchedulerCore {
                 alarm_key: fu.origin_alarm_key,
                 source: fu.origin_source,
                 period_id: fu.period_id,
+                period_key: None,
                 islamic_date: fu.islamic_date,
+                target_devices: "desktop".to_string(),
                 title_ar: format!("متابعة: {}", fu.title_ar),
                 body_ar: "هل أتممت وسجّلت هذه الفترة؟".to_string(),
                 deep_link_url: fu.deep_link_url,
@@ -772,6 +841,7 @@ impl SchedulerCore {
         let Some(item) = self.active_queue.pop_front() else {
             return Err("No active alarm to snooze".to_string());
         };
+        let snooze_ack_effect = self.build_post_ack_effect(&item, "snoozed");
         let next_due =
             now_ms.saturating_add((item.snooze_min.clamp(1, 30) as i64).saturating_mul(60_000));
         let snooze_entry = SnoozeEntry {
@@ -784,6 +854,7 @@ impl SchedulerCore {
                 source: item.source,
                 rule_id: None,
                 period_id: item.period_id,
+                period_key: item.period_key,
                 islamic_date: item.islamic_date,
                 trigger_instant_ms: next_due,
                 original_trigger_instant_ms: next_due,
@@ -797,7 +868,7 @@ impl SchedulerCore {
                 body_ar: item.body_ar,
                 deep_link_url: item.deep_link_url,
                 only_if_unlogged: item.only_if_unlogged,
-                target_devices: "all".to_string(),
+                target_devices: item.target_devices,
                 max_snoozes: item.max_snoozes,
                 follow_up_check_min: item.follow_up_check_min,
             },
@@ -806,6 +877,9 @@ impl SchedulerCore {
         self.dirty.snoozes = true;
 
         let mut effects = vec![SchedulerEffect::StopAudio];
+        if let Some(ack) = snooze_ack_effect {
+            effects.push(ack);
+        }
         self.start_front_or_hide(now_ms, &mut effects);
         Ok(effects)
     }
@@ -847,10 +921,46 @@ impl SchedulerCore {
         }
     }
 
+    fn build_post_ack_effect(&self, item: &ActiveAlarmItem, action: &str) -> Option<SchedulerEffect> {
+        if item.kind != ActiveAlarmKind::Scheduled || item.target_devices != "all" {
+            return None;
+        }
+        let origin = self
+            .active_server_origin
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())?;
+        Some(SchedulerEffect::PostAlarmAck {
+            server_origin: origin.to_string(),
+            alarm_key: format_alarm_ack_key(&item.alarm_key, item.snooze_count),
+            action: action.to_string(),
+        })
+    }
+
     pub fn alarm_dismiss(
         &mut self,
         expected_instance_id: Option<&str>,
         now_ms: i64,
+    ) -> Vec<SchedulerEffect> {
+        self.dismiss_front_inner(expected_instance_id, now_ms, true, true)
+    }
+
+    /// Invoked strictly by the Rust daemon's `Synced Dismiss` poller when another device
+    /// acknowledged this alarm or completed its period. Never re-posts an ack back to the server.
+    pub fn alarm_dismiss_from_remote(
+        &mut self,
+        expected_instance_id: &str,
+        now_ms: i64,
+        period_completed: bool,
+    ) -> Vec<SchedulerEffect> {
+        self.dismiss_front_inner(Some(expected_instance_id), now_ms, false, !period_completed)
+    }
+
+    fn dismiss_front_inner(
+        &mut self,
+        expected_instance_id: Option<&str>,
+        now_ms: i64,
+        emit_ack: bool,
+        allow_followup: bool,
     ) -> Vec<SchedulerEffect> {
         if let (Some(expected), Some(front)) = (expected_instance_id, self.active_queue.front()) {
             if front.instance_id != expected {
@@ -861,9 +971,19 @@ impl SchedulerCore {
             return vec![SchedulerEffect::StopAudio, SchedulerEffect::HideAlarmPopup];
         };
 
-        self.schedule_followup_if_configured(item, now_ms);
+        let ack_effect = if emit_ack {
+            self.build_post_ack_effect(&item, "dismissed")
+        } else {
+            None
+        };
+        if allow_followup {
+            self.schedule_followup_if_configured(item, now_ms);
+        }
 
         let mut effects = vec![SchedulerEffect::StopAudio];
+        if let Some(ack) = ack_effect {
+            effects.push(ack);
+        }
         self.start_front_or_hide(now_ms, &mut effects);
         effects
     }
@@ -892,6 +1012,8 @@ impl SchedulerCore {
             "/?view=now".to_string()
         };
 
+        let ack_effect = self.build_post_ack_effect(&item, "dismissed");
+
         // Preserve accountability follow-up check on "Open & Log Now" too — if the user actually
         // logs the period, `completedPeriodKeys` auto-cancels this follow-up; if they get distracted,
         // it gently checks back after `follow_up_check_min`.
@@ -901,6 +1023,9 @@ impl SchedulerCore {
             SchedulerEffect::StopAudio,
             SchedulerEffect::OpenMainDeepLink(deep_link),
         ];
+        if let Some(ack) = ack_effect {
+            effects.push(ack);
+        }
         self.start_front_or_hide(now_ms, &mut effects);
         effects
     }
@@ -1061,7 +1186,14 @@ impl SchedulerCore {
                 alarm_key: ev.alarm_key.clone(),
                 source: ev.source.clone(),
                 period_id: ev.period_id.clone(),
+                period_key: resolve_period_key(
+                    &ev.source,
+                    ev.period_id.as_deref(),
+                    &ev.islamic_date,
+                    ev.period_key.as_deref(),
+                ),
                 islamic_date: ev.islamic_date.clone(),
+                target_devices: ev.target_devices.clone(),
                 title_ar: ev.title_ar.clone(),
                 body_ar: ev.body_ar.clone(),
                 deep_link_url: ev.deep_link_url.clone(),
@@ -1258,6 +1390,7 @@ mod tests {
             source: "custom_rule".to_string(),
             rule_id: Some("r1".to_string()),
             period_id: Some("p-fajr".to_string()),
+            period_key: Some("2026-12-13:p-fajr".to_string()),
             islamic_date: "2026-12-13".to_string(),
             trigger_instant_ms: trigger_ms,
             original_trigger_instant_ms: trigger_ms,
@@ -1652,5 +1785,50 @@ mod tests {
             core.active_alarm_view("light").unwrap().kind,
             ActiveAlarmKind::QuickAlarm
         );
+    }
+
+    #[test]
+    fn synced_dismiss_emits_snooze_scoped_acks_and_remote_dismiss_never_echoes() {
+        let mut core = SchedulerCore::default();
+        let prefs = DesktopPrefs::default();
+        let t0 = 2_000_000;
+        let ev = sample_event("rule:r1:2026-12-13", t0);
+
+        core.sync_snapshot(
+            make_sync(1, "https://mohasba.medolingo.me", vec![ev], vec![]),
+            t0 - 5_000,
+            &prefs,
+            None,
+            |_| true,
+        )
+        .unwrap();
+        core.tick(t0, &prefs, None, |_| true);
+
+        let target = core.active_sync_ack_target().unwrap();
+        assert_eq!(target.canonical_alarm_key, "rule:r1:2026-12-13");
+        assert_eq!(target.period_key.as_deref(), Some("2026-12-13:p-fajr"));
+
+        // Local snooze emits snoozed ack with base key (snooze_count == 0)
+        let sn_eff = core.alarm_snooze(Some(&target.instance_id), t0 + 1_000).unwrap();
+        assert!(sn_eff.contains(&SchedulerEffect::PostAlarmAck {
+            server_origin: "https://mohasba.medolingo.me".to_string(),
+            alarm_key: "rule:r1:2026-12-13".to_string(),
+            action: "snoozed".to_string(),
+        }));
+
+        // When snooze rings, active_sync_ack_target uses `:s1`
+        let t_snooze = t0 + 1_000 + 5 * 60_000;
+        core.tick(t_snooze, &prefs, None, |_| true);
+        let target_s1 = core.active_sync_ack_target().unwrap();
+        assert_eq!(target_s1.canonical_alarm_key, "rule:r1:2026-12-13:s1");
+
+        // Remote dismiss stops audio & hides popup WITHOUT posting an echo ack, and skips followup on period_completed
+        let rem_eff = core.alarm_dismiss_from_remote(&target_s1.instance_id, t_snooze + 500, true);
+        assert!(rem_eff.contains(&SchedulerEffect::StopAudio));
+        assert!(rem_eff.contains(&SchedulerEffect::HideAlarmPopup));
+        assert!(!rem_eff
+            .iter()
+            .any(|e| matches!(e, SchedulerEffect::PostAlarmAck { .. })));
+        assert!(core.followup_queue.is_empty());
     }
 }

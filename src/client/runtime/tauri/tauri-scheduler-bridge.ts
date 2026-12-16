@@ -49,6 +49,27 @@ export function clearDesktopSchedulerState(): Promise<void> {
   if (!isTauriDesktopRuntime()) return Promise.resolve();
   const run = async () => {
     await clearSchedulerStateDirect();
+    await tauriInvoke<void>('scheduler_set_server_origin', {
+      serverOrigin: null,
+    }).catch(() => {});
+  };
+  syncQueue = syncQueue.then(run, run);
+  return syncQueue;
+}
+
+/**
+ * Syncs or clears the active `serverOrigin` inside the unthrottled Rust alarm daemon
+ * so cross-device `Synced Dismiss` (`GET`/`POST /api/alarms/ack`) always targets the
+ * current server origin with its isolated OS Keyring Bearer token.
+ */
+export function setDesktopSchedulerServerOrigin(
+  serverOrigin: string | null,
+): Promise<void> {
+  if (!isTauriDesktopRuntime()) return Promise.resolve();
+  const run = async () => {
+    await tauriInvoke<void>('scheduler_set_server_origin', {
+      serverOrigin: serverOrigin?.trim() || null,
+    }).catch(() => {});
   };
   syncQueue = syncQueue.then(run, run);
   return syncQueue;

@@ -13,6 +13,7 @@ import { loadRuntimeConfig, type RuntimeConfig } from '../config';
 import { createServerSupabaseClient } from '../db/supabase';
 import { ServiceError } from '../errors';
 import { logAccess, writeAuditLog } from '../observability/logger';
+import { bumpUserWidgetRevision } from '../services/widget-cache';
 import { getRequestId, jsonError } from './response';
 
 export interface RouteContext {
@@ -99,6 +100,26 @@ function attachTimingHeaders(
   }
 }
 
+const NON_WIDGET_ROUTE_PREFIXES = [
+  '/api/alarms/ack',
+  '/api/auth/',
+  '/api/push/',
+  '/api/notifications/',
+  '/api/owner/',
+  '/api/settings/test-ntfy',
+  '/api/settings/ntfy-reveal',
+] as const;
+
+export function doesRouteAffectWidgetSnapshot(
+  route: string,
+  explicit?: boolean,
+): boolean {
+  if (explicit !== undefined) return explicit;
+  return !NON_WIDGET_ROUTE_PREFIXES.some(
+    (prefix) => route === prefix || route.startsWith(prefix),
+  );
+}
+
 export async function handleAppRoute(
   req: Request,
   options: {
@@ -107,6 +128,13 @@ export async function handleAppRoute(
     requireCsrf?: boolean;
     requireJsonContentType?: boolean;
     allowOutdatedClient?: boolean;
+    allowBearerCache?: boolean;
+    /**
+     * For authenticated mutating (`POST`/`PATCH`/`DELETE`) routes:
+     * defaults to `true`, automatically calling `bumpUserWidgetRevision(userId)` on `2xx` responses.
+     * Set explicitly to `false` on routes that do not alter workspace/widget data (e.g., `/api/alarms/ack`, `/api/auth/*`, `/api/push/*`).
+     */
+    affectsWidgetSnapshot?: boolean;
   },
   handler: (ctx: RouteContext) => Promise<Response>,
 ): Promise<Response> {
@@ -193,6 +221,7 @@ export async function handleAppRoute(
     requireAuth: options.requireAuth,
     requireCsrf: options.requireCsrf,
     requireJsonContentType: options.requireJsonContentType,
+    allowBearerCache: options.allowBearerCache === true,
   });
 
   if (!guard.ok) {
@@ -239,6 +268,15 @@ export async function handleAppRoute(
       supabase,
       user: guard.user,
     });
+    if (
+      isMutating &&
+      guard.user &&
+      response.status >= 200 &&
+      response.status < 300 &&
+      doesRouteAffectWidgetSnapshot(options.route, options.affectsWidgetSnapshot)
+    ) {
+      bumpUserWidgetRevision(guard.user.id);
+    }
     const totalMs = performance.now() - startMs;
     const dbMs = computeMergedIntervalMs(dbIntervals);
     const dbCalls = dbIntervals.length;
@@ -260,6 +298,16 @@ export async function handleAppRoute(
       stripSetCookie,
     });
   } catch (err) {
+    const isServerFailure = !(err instanceof ServiceError) || err.status >= 500;
+    if (
+      isServerFailure &&
+      isMutating &&
+      guard.user &&
+      doesRouteAffectWidgetSnapshot(options.route, options.affectsWidgetSnapshot)
+    ) {
+      bumpUserWidgetRevision(guard.user.id);
+    }
+
     if (err instanceof ServiceError) {
       const totalMs = performance.now() - startMs;
       const dbMs = computeMergedIntervalMs(dbIntervals);
@@ -345,6 +393,8 @@ export async function handleAuthedAppRoute(
     requireCsrf?: boolean;
     requireJsonContentType?: boolean;
     allowOutdatedClient?: boolean;
+    allowBearerCache?: boolean;
+    affectsWidgetSnapshot?: boolean;
   },
   handler: (ctx: AuthedRouteContext) => Promise<Response>,
 ): Promise<Response> {
@@ -379,12 +429,17 @@ export async function handleOwnerAppRoute(
     requireCsrf?: boolean;
     requireJsonContentType?: boolean;
     allowOutdatedClient?: boolean;
+    affectsWidgetSnapshot?: boolean;
   },
   handler: (ctx: AuthedRouteContext) => Promise<Response>,
 ): Promise<Response> {
-  return handleAuthedAppRoute(req, options, async (ctx) => {
-    const denied = requireOwner(ctx.user, ctx.requestId);
-    if (denied) return denied;
-    return handler(ctx);
-  });
+  return handleAuthedAppRoute(
+    req,
+    { ...options, affectsWidgetSnapshot: options.affectsWidgetSnapshot ?? false },
+    async (ctx) => {
+      const denied = requireOwner(ctx.user, ctx.requestId);
+      if (denied) return denied;
+      return handler(ctx);
+    },
+  );
 }

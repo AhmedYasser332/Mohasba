@@ -52,6 +52,24 @@ function IconDesktopMonitor() {
   );
 }
 
+function IconAndroidPhone() {
+  return (
+    <svg
+      className="icon icon-sm"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="6" y="2" width="12" height="20" rx="2.5" />
+      <path d="M10.5 18h3" />
+    </svg>
+  );
+}
+
 export type SettingsSectionKey =
   | 'general'
   | 'periods'
@@ -59,6 +77,7 @@ export type SettingsSectionKey =
   | 'rollover'
   | 'alarms'
   | 'desktop'
+  | 'android'
   | 'ntfy'
   | 'shortcuts'
   | 'backup'
@@ -74,6 +93,7 @@ export const VALID_SECTION_KEYS = new Set<string>([
   'rollover',
   'alarms',
   'desktop',
+  'android',
   'ntfy',
   'shortcuts',
   'backup',
@@ -84,6 +104,7 @@ export const VALID_SECTION_KEYS = new Set<string>([
 export interface SettingsAccessCapabilities {
   isOwner: boolean;
   isDesktopSurface: boolean;
+  isAndroidSurface?: boolean;
   isNative: boolean;
   hideDesktopOnlyControls: boolean;
 }
@@ -100,6 +121,7 @@ export function resolveAccessibleSection(
   const key = rawKey as SettingsSectionKey;
   if (key === 'owner' && !caps.isOwner) return 'general';
   if (key === 'desktop' && !caps.isDesktopSurface) return 'general';
+  if (key === 'android' && !caps.isAndroidSurface) return 'general';
   if (key === 'ntfy' && caps.isNative) return 'alarms';
   if (key === 'shortcuts' && caps.hideDesktopOnlyControls) return 'general';
   return key;
@@ -317,6 +339,19 @@ export const NAV_SECTIONS: readonly NavSectionDefinition[] = [
     keywords:
       'سطح المكتب desktop tauri صينية النظام tray تشغيل تلقائي autostart اختصارات عالمية hotkeys صوت محلي تحديثات خمول idle',
     icon: <IconDesktopMonitor />,
+  },
+  {
+    key: 'android',
+    groupId: 'system',
+    navLabel: 'تطبيق أندرويد',
+    paneTitle: 'إعدادات تطبيق أندرويد',
+    subtitle:
+      'موثوقية المنبهات والبطارية، ويدجت الشاشة الرئيسية، أولوية سطح المكتب، وتحديثات التطبيق.',
+    tooltipDesc:
+      'فحص أذونات المنبهات الدقيقة، استثناء البطارية، خصوصية الويدجت وشاشة القفل، وتحديثات APK.',
+    keywords:
+      'أندرويد android ويدجت widget بطارية battery منبهات دقيقة exact alarm اهتزاز haptics تحديث apk sha256 شاشة القفل رياء',
+    icon: <IconAndroidPhone />,
   },
   {
     key: 'shortcuts',

@@ -23,6 +23,7 @@ import {
 } from '../types';
 import {
   DEFAULT_ALARM_MAX_SNOOZES,
+  makePeriodKey,
   type AlarmDeviceClass,
   type AlarmPrayerAnchor,
   type AlarmRule,
@@ -205,6 +206,11 @@ export function buildNativeSchedulerSnapshot(
       source: candidate.source,
       ruleId: candidate.ruleId,
       periodId: candidate.periodId,
+      periodKey: candidate.periodId
+        ? makePeriodKey(candidate.islamicDate, candidate.periodId)
+        : candidate.source === 'nightly_digest'
+          ? makePeriodKey(candidate.islamicDate, '__nightly_digest__')
+          : null,
       islamicDate: candidate.islamicDate,
       triggerInstantMs: resolved.triggerInstantMs,
       originalTriggerInstantMs: resolved.originalTriggerInstantMs,

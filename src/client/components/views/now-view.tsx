@@ -120,6 +120,67 @@ export function NowView({
     };
   }, [setFullDayMode]);
 
+  // One-shot Android widget percentage deep-link: `/?view=now&actionId=<uuid>&openPercent=1`
+  const primaryWindow = activeWindowResolution?.primaryWindow ?? null;
+  const openPercentActionById = useCallback(
+    (actionId: string) => {
+      const targetAction = actions.find((a) => a.id === actionId);
+      if (!targetAction) return false;
+      const liveDate = primaryWindow?.islamicDate ?? todayIslamicDate;
+      if (liveDate && liveDate !== selectedDate) {
+        onSelectDate(liveDate);
+      }
+      const parentPeriod = periods.find((p) => p.id === targetAction.period_id);
+      if (parentPeriod?.side === 'TIME_BOUND') {
+        onSelectPeriodId(parentPeriod.id);
+      } else if (primaryWindow?.periodId) {
+        onSelectPeriodId(primaryWindow.periodId);
+      }
+      onOpenCellEditor({ action: targetAction, logDate: liveDate || selectedDate });
+      return true;
+    },
+    [
+      actions,
+      onOpenCellEditor,
+      onSelectDate,
+      onSelectPeriodId,
+      periods,
+      primaryWindow,
+      selectedDate,
+      todayIslamicDate,
+    ],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || actions.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const actionId = params.get('actionId')?.trim();
+    const openPercent = params.get('openPercent') === '1';
+    if (!actionId || !openPercent) return;
+    if (openPercentActionById(actionId)) {
+      params.delete('actionId');
+      params.delete('openPercent');
+      const qs = params.toString();
+      window.history.replaceState(null, '', qs ? `?${qs}` : '/');
+    }
+  }, [actions.length, openPercentActionById]);
+
+  useEffect(() => {
+    const onOpenActionPercent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ actionId?: string }>).detail;
+      if (detail?.actionId) {
+        openPercentActionById(detail.actionId);
+      }
+    };
+    window.addEventListener('mohasba:open-action-percent', onOpenActionPercent);
+    return () => {
+      window.removeEventListener(
+        'mohasba:open-action-percent',
+        onOpenActionPercent,
+      );
+    };
+  }, [openPercentActionById]);
+
   useEffect(() => {
     if (
       prevSelectedPeriodIdRef.current !== DAILY_WRAPUP_TAB_ID &&

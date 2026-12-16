@@ -1,0 +1,100 @@
+# Implementation Tasks — `v2.4` Native Android App (`Capacitor 8` + `Jetpack Glance` + Offline Alarms)
+
+- **Track ID:** `lane3-v24-android-capacitor-app`
+- **Target Version:** `v2.4.0`
+- **Verification Discipline:** Vertical phases; every phase leaves `tsc --noEmit`, `typecheck:native`, `eslint src`, `test:unit`, and builds green. Run `Adaptive Neon` + `anti-inbitah` checkpoints cleanly per policy without wasting quota.
+
+---
+
+## Phase 1: Pure Domain Horizon Snapshot + Server Endpoints + DB Migration `0017`
+- [x] **1.1 Pure Domain Extensions (`src/domain/scheduler/`):**
+  - Add compact indexed `WidgetHorizonSnapshot` (`version: 2`, ordered `actionsCatalog: WidgetActionMeta[]` + per-window `actions: Array<[actionIdx, flagsBitmask]>` encoding `COMPLETION_REQUIRED | BULK_MOSQUE | BULK_PERIOD` so 30 deeds × 15 days stays `~12–16 KiB` raw, plus `completedPeriodKeys` and 1:1 `DailyLog`-aligned `WidgetCellLog`), `formatAlarmAckKey(baseKey, snoozeIndex)` + `deviceClass`-independent `alarmKey` guarantee + `periodKey`, `buildWidgetHorizonSnapshot()`, and `resolveWidgetStateAtInstant()` in `src/domain/scheduler/widget-snapshot.ts` & `alarm-types.ts` (keep `buildWidgetSnapshot()` intact).
+  - Add `src/domain/scheduler/android-prefs.ts` (`AndroidRuntimePrefs` schema & defaults: `autoSilenceSec: 120`, `gentleVolumeRampEnabled: true`, `desktopPriorityDelaySec: 15`, `alarmVolume: 0.85`, `alarmVibrate: true`, `hapticsEnabled: true`).
+  - Export cleanly via `src/domain/scheduler/index.ts` and `src/domain/index.ts`.
+  - Add unit tests in `tests/domain/v24-widget-horizon.test.ts` (14-day indexed horizon + `<= 64 KiB` size check at 30 deeds × 15 days, prayer-window rollover, bitmask offline period completion, `BULK_MOSQUE`/`BULK_PERIOD` parity with `planMosqueDone`/`planPeriodDone`, `completedPeriodKeys`, `deviceClass`-independent `alarmKey` + snooze-scoped `formatAlarmAckKey`, pending queue overlay, Android prefs defaults).
+- [x] **1.2 Migration `0017_v24_android_widget_and_alarm_acks.sql`:**
+  - Create `public.alarm_acks` (default-deny RLS, composite PK `(user_id, alarm_key)`, `expires_at` index).
+  - Create `SECURITY INVOKER` + `SET search_path = ''` + `service_role`-only RPCs: `upsert_alarm_ack_atomic` and `cleanup_expired_alarm_acks_atomic`.
+- [x] **1.3 Server Zero-DB-Hit Cache & APIs (`src/server/`, `src/app/api/`):**
+  - Add opt-in `60s`-TTL bounded Bearer token cache (`allowBearerCache: false` by default in `guardAppRequest`/`handleAuthedAppRoute` so step-up reauth & sensitive routes stay live-DB; opted in strictly on `/api/widget/snapshot` and `/api/alarms/ack`; immediately invalidated on revoke / logout / `signout-all` / password change / suspension / step-up `reauth_verified_until` update / `issueDeviceToken()` LRU eviction) in `src/server/services/auth/device-token-service.ts`.
+  - Update `src/server/security/cors.ts` to allow `If-None-Match` and expose `ETag` + `X-Mohasba-Widget-Next-Transition-Ms`.
+  - Add `src/server/services/widget-cache.ts` (process `PROCESS_BOOT_ID` nonce + process-wide monotonic `++globalSeq` on every create & bump + bounded 5,000-entry LRU for `userWidgetCache` + `completedPeriodKeys` + `alarmAckCache` + split per-device in-memory rate-limit buckets, atomic `bumpUserWidgetRevision(userId)` clearing `etag`/`completedPeriodKeys`/`nextTransitionMs`, and compare-and-set `entry.revision === rev0` cache population).
+  - Wire centralized automatic `bumpUserWidgetRevision(userId)` in `src/server/http/route-handler.ts` strictly on `2xx` responses with explicit `affectsWidgetSnapshot?: boolean` (default `true` on mutating routes; explicitly `false` on `/api/alarms/ack`, `/api/auth/*`, `/api/devices/*`) + `withUserMutation` helper AND add a Vitest route-inventory test asserting every mutating route explicitly opts in or out.
+  - Add `src/server/services/widget-snapshot-service.ts` + `src/app/api/widget/snapshot/route.ts` (unified `GET /api/widget/snapshot` returning `{ serverRevision, widgetHorizon, schedulerSnapshot }` with RFC 9110 weak ETag comparison -> true `0`-DB-hit `304` when `etag !== null && nowMs < nextTransitionMs`, CAS cache write, per-device in-memory rate-limited, CORS-safe).
+  - Add `src/server/services/alarm-ack-service.ts` + `src/app/api/alarms/ack/route.ts` (`GET`/`POST /api/alarms/ack` with `Cache-Control: private, no-store`, server-computed `ackedByOtherDevice`, optional `periodKey` completion check with CAS `completedPeriodKeys` repopulation on cache miss, separate per-device GET 240/5m & POST 60/5m buckets).
+  - Wire `cleanup_expired_alarm_acks_atomic` into daily cron maintenance (zero diff to `ntfy` dispatch paths!).
+  - Add unit tests in `tests/server/v24-widget-and-alarm-acks.test.ts` (true `0`-DB-hit `304` with verbatim weak ETag, atomic `etag` clearing on bump, interleaved bump during snapshot/ack load asserting CAS skips stale cache write and next poll returns `200`, monotonic `globalSeq` across LRU eviction, Bearer cache invalidation on revoke/reauth/LRU-eviction/suspension, post-restart `bootId` invalidation, period-boundary cache invalidation, `ackedByOtherDevice` + `periodKey` CAS repopulation, split GET/POST rate limiting).
+
+---
+
+## Phase 2: Capacitor 8.5 Android Shell, Hardware Keystore Auth, Custom Tabs OAuth & Edge-to-Edge UI
+- [x] **2.1 Capacitor 8.5 Setup & Asset Pipelines:**
+  - Install aligned `@capacitor/{core,cli,android,app,browser,haptics}` (`8.x`), configure `capacitor.config.ts` (env-gated dev settings, `webDir: 'dist-native'`, `androidScheme: 'https'`, `allowMixedContent: false`), and add `npm` scripts (`cap:sync:android`, `sounds:android`, `icons:android`).
+  - Scaffold `android/` project (`minSdk 24`, `compileSdk 36`, `targetSdk 36`, JDK `21`, AGP `8.13.x`, Gradle `8.14.3` via checked-in `gradle-wrapper.properties` + `gradle/libs.versions.toml`, Kotlin `2.2.20` + `org.jetbrains.kotlin.plugin.compose`, Glance/DataStore/WorkManager/AndroidX-Media/OkHttp deps, `github` & `play` flavors, strict `network_security_config.xml`, full `<cloud-backup>` AND `<device-transfer>` exclusion XML blocking tokens/snapshot/queue/DE-mirror/WebView-IDB/`device_id`, minimal R8 keep rules).
+  - Create `scripts/sync-android-sounds.mjs` (12 CC0 non-musical `.wav` files -> `android/app/src/main/res/raw/mohasba_sound_<id>.wav`) and `scripts/generate-android-icons.mjs` (*Al-Mizan Petrol* Adaptive + Monochrome icons).
+  - Add `android/app/src/main/assets/public/` and build dirs to `.gitignore` while committing native Kotlin/Gradle source files.
+- [x] **2.2 Native Security, Bridge & Auth Plugins (Kotlin):**
+  - `security/KeystoreCipher.kt`, `security/SecureTokenRepository.kt` (Hardware `AndroidKeyStore` AES-256-GCM + Jetpack DataStore per `sha256(origin)`, fail-closed sentinel), `security/MohasbaSecureStoragePlugin.kt`.
+  - `bridge/RuntimeMetaRepository.kt`, `bridge/DeepLinkSanitizer.kt`, `MainActivity.kt` (`enableEdgeToEdge()`, plugin registration, `super.onNewIntent(intent)` before one-shot deep-link buffering & extra clearing).
+- [x] **2.3 TypeScript Capacitor Runtime Adapters (`src/client/runtime/capacitor/`):**
+  - `capacitor-plugins.ts`, `capacitor-token-storage.ts`, `capacitor-oauth-bridge.ts` (Chrome Custom Tabs PKCE `mohasba://oauth/callback`), `capacitor-haptics.ts`, `capacitor-back-button.ts`, `index.ts`.
+  - Wire `bootstrapCapacitorRuntime()` in `src/native-app/main.tsx` and update `src/native-app/index.html` (`viewport-fit=cover`) + Edge-to-Edge `--safe-area-*` CSS in `src/app/globals.css`.
+  - Add unit tests in `tests/client/v24-capacitor-runtime.test.ts` (token storage per-origin + fail-closed fallback, Custom Tabs OAuth bridge, back-button LIFO stack, haptics gating).
+
+---
+
+## Phase 3: Interactive `Jetpack Glance` Widgets (`4×2` & `2×2`) + `WorkManager` Sync + WebView Reconciliation
+- [x] **3.1 Kotlin Shared Snapshot, Queue & Sync Engine:**
+  - `bridge/SnapshotStore.kt` (atomic file persistence for `WidgetHorizonSnapshot` + `NativeSchedulerSnapshot` + `sessionEpoch` + `serverOrigin` + `userId`).
+  - `bridge/PendingMutationQueue.kt` (two-lock split: `queueMutex` strictly for microsecond local disk ops + separate `syncInFlightMutex` for HTTP/handoff so taps never block on slow networks; strictly scoped by `(serverOrigin, userId)`, idempotent `enqueueDone` preserving existing `rowVersion`/`availabilityOverride`/`note`/`noteUpdatedAt`/`activeTargetVersionId` with `percent_value = null` per DB invariant, 1:1 `SyncMutation` contract with persisted `device_id`, `parent_mutation_id`, unchanged retry on `race_conflict`, `attentionNeeded` flagging on `rejected`, and two-phase handoff ack that explicitly resets `backgroundSyncedSinceLastWebViewOpen = false` on confirm).
+  - `sync/MohasbaApiClient.kt` (OkHttp with `.cache(null)`, strict HTTPS, Bearer + `X-Mohasba-Client-Version` + `X-Mohasba-Platform: android`, verbatim `If-None-Match` ETag `304` — zero extra quoting!, `409` epoch mismatch, `426` non-destructive pause, `401` sets `authRequired` + cancels periodic worker until re-login).
+  - `sync/WidgetSyncWorker.kt` (15-min Periodic + `ExistingWorkPolicy.KEEP`/`NetworkType.CONNECTED` OneTime with bounded 5-round drain loop + zero-progress break + post-drain queue re-check + active OkHttp `Call` cancellation on `MainActivity.onStart()` + `MainActivity.onStop()` flush re-enqueue + unified `{ widgetHorizon, schedulerSnapshot }` guarded strictly by `sessionEpoch == startEpoch && !webViewActive` — never comparing `serverRevision` numerically or cross-clock `generatedAtMs`! — + `AlarmManager.setAndAllowWhileIdle()` single next-period-boundary widget redraw).
+  - `bridge/MohasbaWidgetBridgePlugin.kt` (exposes `syncWidgetHorizon`, `acquirePendingQueueForHandoff`, `confirmPendingQueueHandoff`, `consumePendingDeepLink`, `forceRefreshWidgets`, `getWidgetStatus`, `setWidgetPrivacyDefault`).
+- [x] **3.2 Jetpack Glance Home Screen Widgets (Kotlin):**
+  - `widgets/WidgetStateResolver.kt` (pure Kotlin lookup over `WidgetHorizonSnapshot` + pending queue overlay + expired-window skip — zero domain math + JUnit tests!).
+  - `widgets/ChronometerHelper.kt` (`AndroidRemoteViews` native `<Chronometer>` countdown layout XML clamped `>= 0`).
+  - `widgets/QuickLogGlanceWidget.kt` (`4×2` resizable Interactive Quick-Log: RTL Arabic layout, period header + `Chronometer` + `🕌 تم المسجد` + `✓ تم الكل` + `↻`, standard `✓` 48dp, Mosque-tagged badge + `✓`, Percentage `✓` + tap title/`%` buffered deep-link to `NowView`, Anti-Riyaa privacy mode).
+  - `widgets/CompactStatusGlanceWidget.kt` (`2×2` / `4×1` Privacy-First default: Hijri date, neutral/period status, remaining badge, `Chronometer`, 1-tap open `الآن`).
+  - `widgets/WidgetActionCallbacks.kt` & `widgets/WidgetReceivers.kt` (registered in `AndroidManifest.xml` with `res/xml/widget_*_info.xml`).
+- [x] **3.3 TypeScript Widget Reconciler & `NowView` Deep-Link Target:**
+  - `src/client/runtime/capacitor/capacitor-widget-reconciler.ts` (two-phase `(serverOrigin, userId)`-scoped handoff into `OutboxEngine` before drain, chaining `parent_mutation_id` onto existing IDB cell mutations + delta refresh if background-synced).
+  - `src/client/runtime/capacitor/capacitor-scheduler-bridge.ts` (serialized push of `WidgetHorizonSnapshot` + `NativeSchedulerSnapshot`).
+  - Support `/?view=now&actionId=<uuid>&openPercent=1` in `NowView` so tapping a Percentage deed in the widget opens its percentage picker cleanly.
+  - Add Kotlin JUnit tests (`WidgetStateResolverTest.kt`, `PendingMutationQueueTest.kt`) + TS unit tests (`tests/client/v24-widget-reconciler.test.ts`).
+
+---
+
+## Phase 4: Doze-Resistant Offline Alarms, Alarmy Reliability UX, Cross-Device `Synced Dismiss` & Android Settings UI
+- [x] **4.1 Native Android Alarm Engine (Kotlin):**
+  - `alarms/AlarmPrefsRepository.kt` (DataStore for `autoSilenceSec`, `gentleVolumeRampEnabled`, `desktopPriorityDelaySec`, `alarmVolume`, `alarmVibrate`, `mutedUntilMs`, `firedLedger`, plus reboot-persistent `pendingSnoozes` & `pendingFollowUps`).
+  - `alarms/AlarmScheduleManager.kt` (`AlarmManager.setAlarmClock()` strictly for `'alarm'` + `setExactAndAllowWhileIdle()` for `'gentle'` — BOTH guarded behind `canScheduleExactAlarms()` + `try/catch (SecurityException)` falling back to `setAndAllowWhileIdle()`, deterministic `FLAG_IMMUTABLE` request codes, 16-alarm chained window + persisted snoozes/follow-ups + zero-PII Device-Encrypted Direct Boot mirror in `createDeviceProtectedStorageContext()` including `mutedUntilMs`/audio prefs/DE `firedLedger`/DE `pendingSnoozes`, safe cancellation on logout/origin switch).
+  - `alarms/BootRescheduleReceiver.kt` (`directBootAware="true"`, handles `LOCKED_BOOT_COMPLETED` strictly from zero-PII DE mirror + runs idempotent mutex-guarded `ensureDeReconciled()` on `BOOT_COMPLETED` and at the top of every CE-path entry point — omitting non-deliverable manifest `USER_UNLOCKED` — reschedule-only, zero FGS on boot).
+  - `alarms/AlarmActionReceiver.kt` (`exported="false"`, `directBootAware="true"`, handles `PendingIntent.getBroadcast(..., FLAG_IMMUTABLE)` for `ACTION_DISMISS`, `ACTION_SNOOZE`, and `ACTION_GENTLE_COMPLETE` — running `ensureDeReconciled()` when unlocked before enqueuing remaining `bulkPeriod` deeds + acking, or safe DE-only dismiss when locked).
+  - `alarms/AlarmNotificationHelper.kt` (versioned `mohasba_gentle_<soundId>_v1` channels, dedicated `mohasba_alarm_<soundId>_v1` `USAGE_ALARM` raw-`.wav` FGS-fallback channel, explicit `setSound(null, null)` on `GRACE_NOTIF_ID` & `RINGING_NOTIF_ID` channels, strict ban on `DEFAULT_SOUND`/`DEFAULT_ALL` for API 24–25, always-attached `إيقاف`/`غفوة`/`فتح الآن` actions routed via `AlarmActionReceiver`, guarded `fullScreenIntent`, Anti-Riyaa `VISIBILITY_PRIVATE` public neutral fallback, plus Kotlin JUnit test asserting every channel sound is strictly `null` or `.../raw/mohasba_sound_*`).
+  - `alarms/AlarmAckClient.kt` (ringing-window `GET`/`POST /api/alarms/ack?alarmKey=...&periodKey=...` with snooze-scoped keys + `429` fail-safe stop-polling + Desktop-First grace delay check; strictly skipped when locked in Direct Boot).
+  - `alarms/AlarmRingingService.kt` (`directBootAware="true"`, strict `UserManagerCompat.isUserUnlocked()` boundary + `ensureDeReconciled()` on CE paths, cancels any active `ringJob`/`MediaPlayer` on overlapping start, synchronous `ServiceCompat.startForeground` with dual `GRACE_NOTIF_ID` -> `RINGING_NOTIF_ID` promotion for BAL-safe FSI, bounded `PARTIAL_WAKE_LOCK` `delay + autoSilence + 15s`, `MODE_IN_CALL` vibrate downgrade + `minSdk 24`-safe `AudioManagerCompat`/`AudioFocusRequestCompat(AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)`, `USAGE_ALARM`, 15s Gentle Volume Ramp, configurable Auto-Silence default 2m, Follow-Up Check scheduling, `Synced Dismiss` 3s poller).
+  - `alarms/AlarmRingingActivity.kt` (`directBootAware="true"`, native RTL Lock-Screen Activity with API 27+ `setShowWhenLocked`/`setTurnScreenOn` + API 24–26 flag fallback, `enableEdgeToEdge()`, Anti-Riyaa lock-screen redaction when privacy mode active or pre-unlock Direct Boot, large `إيقاف` / `غفوة` / `فتح الآن` buttons).
+  - `alarms/AlarmTriggerReceiver.kt` (`directBootAware="true"`, strict `isUserUnlocked` boundary + `ensureDeReconciled()` on CE paths, `goAsync()` + short handoff WakeLock + explicit `AlarmScheduleManager.rescheduleAll()` on every fire + offline bit-`1` `completionRequired` check when unlocked + `minSdk 24`-safe `IllegalStateException` guard for API 31+ `ForegroundServiceStartNotAllowedException` falling back to `mohasba_alarm_<soundId>_v1` channel) & `alarms/MohasbaAlarmSchedulerPlugin.kt` (includes `getReliabilityStatus()` with API-level guards + OEM vendor detection + Settings intent launchers).
+- [x] **4.2 Desktop Cross-Device `Synced Dismiss` Daemon Integration (`src-tauri/`, `src/client/runtime/tauri/`):**
+  - Add `reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }` in `src-tauri/Cargo.toml`; extend `src-tauri/src/scheduler/types.rs` (`target_devices`, `period_key`), `src-tauri/src/scheduler/daemon.rs`, `src-tauri/src/lib.rs` (`scheduler_set_server_origin` Tauri command), and `src/client/runtime/tauri/tauri-scheduler-bridge.ts` (syncing/clearing active `serverOrigin` into the Rust daemon on boot, origin switch, and logout).
+  - Add `src-tauri/src/scheduler/ack_client.rs` inside the unthrottled Rust daemon (using active `server_origin` + OS Keyring Bearer token, preserving `invariants.md` §1.7 where `alarm-popup` never gets Keyring access) to `POST /api/alarms/ack` on dismiss/snooze (snooze-scoped `alarm_key`) and poll `GET /api/alarms/ack?alarmKey=...&periodKey=...` every `3s` strictly while a Desktop `'alarm'` (`targetDevices === 'all'`) is actively ringing, invoking `SchedulerCore::alarm_dismiss(Some(&active_instance_id), now_ms)` on `ackedByOtherDevice || periodCompleted`.
+- [x] **4.3 Headless `<CapacitorRuntimeBridge />`, Android Settings UI & SHA-256 Updater:**
+  - Add `src/client/components/settings/android/` (`android-section.tsx`, `android-reliability-card.tsx`, `android-alarms-card.tsx`, `android-widgets-card.tsx`, `android-updates-card.tsx`) and wire `'android'` section into `settings-nav-config.tsx` / `settings-search-index.ts` (visible strictly on Capacitor Android; zero changes to `ntfy-section.tsx`!).
+  - Implement `updater/MohasbaAppUpdaterPlugin.kt` + `github/ApkSelfUpdaterImpl.kt` (per-hop redirect HTTPS allowlist, `versionCode`/`minAndroidSdk` guards, SHA-256 verification, `FileProvider`, `REQUEST_INSTALL_PACKAGES`) + `play/ApkSelfUpdaterImpl.kt` (no-op) + `src/client/runtime/capacitor/capacitor-updater.ts`.
+  - Mount `<CapacitorRuntimeBridge />` in `src/client/components/app-shell.tsx`.
+
+---
+
+## Phase 5: Unified CI Pipeline, Keystore Setup, Verification, Visual QA & Release (`v2.4.0`)
+- [x] **5.1 CI & Unified Release Automation:**
+  - Add `android-check` job to `.github/workflows/ci.yml` (`build:native`, `cap sync android`, Gradle unit tests + Android Lint + `assemblePlayDebug` + unsigned R8 `assembleGithubRelease` + `aapt2 dump permissions`).
+  - Upgrade `.github/workflows/desktop-release.yml` for **5-way version + `versionCode` (`minor < 100 && patch < 100`) parity + `ANDROID_KEYSTORE_*` preflight** + `publish-android` job (`testGithubDebugUnitTest testPlayDebugUnitTest lintGithubDebug lintPlayDebug assembleGithubRelease assemblePlayRelease` + `apksigner verify` + `aapt2 dump permissions` per-flavor permission matrix verification on final APKs + `android-latest.json` with SHA-256 + draft-asset clobber on retry) + verified unified auto-publish (`publish-release.needs` includes `publish-android`).
+  - Provide exact release keystore generation + 4 `ANDROID_KEYSTORE_*` GitHub Actions Secrets instructions to the user before pushing the `v2.4.0` tag.
+- [x] **5.2 Full Verification, Visual QA & Adversarial Review:**
+  - Run `npx tsc --noEmit`, `npm run typecheck:native`, `npx eslint src`, `npm run test:unit` (66/66 files, 387/387 tests), `npm run build`, `npm run build:native`, `npx cap sync android`, and `cargo test --lib` (38/38) + `cargo clippy --all-targets -- -D warnings`.
+  - Run Playwright `360px @ 130%` font-scale Visual QA (Light & Dark modes) on Android Settings cards, `NowView` percentage deep-link, and Edge-to-Edge safe-area rendering (inspected via research subagent returning text-only `PASS`).
+  - Verify `git diff -- src/client/components/settings/ntfy-section.tsx src/app/api/cron/tick/route.ts` is empty (`0` lines changed).
+  - Run 3 sequential Adaptive `gemini-4-neon-high` passes (Pass 1 Neutral + Pass 2–3 `/anti-inbitah` until saturation), log verification + ADR (`ADR-006`), archive Lane 3 track, promote SFS baseline to `2.4.0`, sync `docs/baseline/*` + `docs/07-roadmap.md` + `README.md`.
+- [x] **5.3 Dual-Environment Deploy & Release Handoff:**
+  - Apply migration `0017` and deploy server code sequentially to **Staging (`test.medolingo.me`)** then **Production (`mohasba.medolingo.me`)** (zero destructive wipes).
+  - Commit, merge, push `main`, and hand off `v2.4.0` release tagging pending user confirmation of the 4 `ANDROID_KEYSTORE_*` GitHub Secrets.

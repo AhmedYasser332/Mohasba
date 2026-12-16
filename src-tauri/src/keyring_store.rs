@@ -205,6 +205,17 @@ fn keyring_clear_sync(account_key: &str) -> Result<(), String> {
     keyring_clear_with_store(&OsKeyringStore, account_key)
 }
 
+/// Internal helper strictly for the unthrottled Rust alarm daemon (`scheduler/ack_client.rs`).
+/// Never exposed as an IPC command to `alarm-popup` (preserving `invariants.md` §1.7).
+pub(crate) fn read_token_for_origin_sync(server_origin: &str) -> Option<String> {
+    let account_key = normalize_origin_account_key(server_origin).ok()?;
+    keyring_get_sync(&account_key)
+        .ok()
+        .flatten()
+        .map(|payload| payload.token)
+        .filter(|tok| !tok.trim().is_empty())
+}
+
 #[tauri::command]
 pub async fn keyring_probe(window: WebviewWindow) -> Result<KeyringProbeResult, String> {
     ensure_main_window(&window)?;

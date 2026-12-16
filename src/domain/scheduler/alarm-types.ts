@@ -633,6 +633,8 @@ export interface ScheduledAlarmEvent {
   source: ScheduledAlarmSource;
   ruleId: string | null;
   periodId: string | null;
+  /** Canonical `"${islamicDate}:${periodId}"` (or `"${islamicDate}:__nightly_digest__"`), matching `computeCompletedPeriodKeys()`. */
+  periodKey: string | null;
   islamicDate: string;
   triggerInstantMs: number;
   originalTriggerInstantMs: number;
@@ -649,6 +651,31 @@ export interface ScheduledAlarmEvent {
   targetDevices: AlarmTargetDevices;
   maxSnoozes: number | null;
   followUpCheckMin: number | null;
+}
+
+/**
+ * Canonical period completion key shared across `computeCompletedPeriodKeys()`,
+ * Rust Desktop daemon (`completed_period_keys`), server `/api/alarms/ack`, and Kotlin Android.
+ */
+export function makePeriodKey(islamicDate: string, periodId: string): string {
+  return `${islamicDate}:${periodId}`;
+}
+
+/**
+ * Snooze-scoped canonical alarm acknowledgement key shared across Android Kotlin,
+ * Desktop Rust daemon, and `/api/alarms/ack` so an earlier snooze ack never
+ * self-silences a subsequent snoozed re-fire.
+ */
+export function formatAlarmAckKey(
+  baseAlarmKey: string,
+  snoozeIndex: number = 0,
+): string {
+  const normalizedIndex = Number.isFinite(snoozeIndex)
+    ? Math.max(0, Math.floor(snoozeIndex))
+    : 0;
+  return normalizedIndex > 0
+    ? `${baseAlarmKey}|snooze:${normalizedIndex}`
+    : baseAlarmKey;
 }
 
 export interface TrayPeriodWindowSummary {
