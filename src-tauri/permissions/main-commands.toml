@@ -22,6 +22,7 @@ permissions = [
   "allow-window-set-zoom",
   "allow-window-toggle-fullscreen",
   "allow-window-handle-escape",
+  "allow-window-report-view-context",
   "allow-window-enter-compact-now",
   "allow-window-exit-compact-now",
   "allow-get-scheduler-session-epoch",

@@ -10,7 +10,7 @@ export interface NowViewProps {
   onSelectDateAndPeriod: (date: string, periodId: string | null) => void;
   onResetToToday: () => void;
   onNavigateToCatchUp: () => void;
-  onNavigateToSettings?: (section: 'periods' | 'backup') => void;
+  onNavigateToSettings?: (section: 'periods' | 'backup' | 'rollover') => void;
   onOpenCellEditor: (target: CellEditorTarget) => void;
   onActionFeedback: (message: string, options?: { isError?: boolean }) => void;
   isCompactNow?: boolean;

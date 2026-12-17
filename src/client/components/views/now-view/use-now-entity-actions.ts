@@ -25,6 +25,7 @@ interface UseNowEntityActionsArgs {
   activePeriodId: string | null;
   liveOpenEntries: LiveOpenEntry[];
   onSelectPeriodId: (periodId: string | null) => void;
+  onNavigateToSettings?: (section: 'periods' | 'backup' | 'rollover') => void;
   onOpenCellEditor: (target: CellEditorTarget) => void;
   onActionFeedback: (message: string, options?: { isError?: boolean }) => void;
   updateAction: (
@@ -47,6 +48,7 @@ export function useNowEntityActions({
   activePeriodId,
   liveOpenEntries,
   onSelectPeriodId,
+  onNavigateToSettings,
   onOpenCellEditor,
   onActionFeedback,
   updateAction,
@@ -247,6 +249,15 @@ export function useNowEntityActions({
             label: 'تعديل الفترة...',
             onSelect: () => setEditingPeriodId(period.id),
           },
+          ...(period.side === 'TIME_BOUND' && onNavigateToSettings
+            ? [
+                {
+                  id: 'prayer-settings',
+                  label: 'ضبط مواقيت الصلاة...',
+                  onSelect: () => onNavigateToSettings('rollover'),
+                },
+              ]
+            : []),
           {
             id: 'rename-period',
             label: 'إعادة تسمية',
@@ -256,7 +267,7 @@ export function useNowEntityActions({
         ],
       });
     },
-    [isOnline, startRename],
+    [isOnline, onNavigateToSettings, startRename],
   );
 
   const openPeriodContextMenu = useCallback(

@@ -11,13 +11,27 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import {
+  APP_VERSION,
   AR_STRINGS,
   SHORTCUT_ACTION_IDS,
+  compareSemver,
   matchesShortcutEvent,
   resolveEffectiveShortcuts,
   shouldShowWhatsNewModal,
 } from '@/domain';
-import { checkAppForUpdates } from '../runtime/update-checker';
+import { emitAndroidUpdateResult } from '../runtime/client-update-bus';
+import { isNativeRuntime } from '../runtime/platform';
+import { checkDesktopUpdatesNow } from '../runtime/tauri/tauri-updater';
+import { reportDesktopViewContext } from '../runtime/tauri/tauri-window-controls';
+import { isCapacitorAndroidRuntime } from '../runtime/capacitor/capacitor-plugins';
+import {
+  checkAndroidApkUpdate,
+  getAndroidUpdaterCapabilities,
+} from '../runtime/capacitor/capacitor-updater';
+import {
+  applyWebPwaUpdate,
+  checkAppForUpdates,
+} from '../runtime/update-checker';
 import { useMohasba } from '../store/mohasba-provider';
 import {
   installGlobalDebugErrorHandlers,
@@ -98,6 +112,7 @@ export function MohasbaAppShell() {
     epochMismatch,
     bellAnnouncements,
     markBellRead,
+    serverVersion,
     isOnline,
     isSyncing,
     isIosA2hsPromptVisible,
@@ -313,14 +328,113 @@ export function MohasbaAppShell() {
   }, [desktopWin]);
 
   const handleCheckForUpdates = useCallback(() => {
-    void checkAppForUpdates(swUpdateAvailable).then((outcome) => {
+    void checkAppForUpdates({
+      swUpdateAvailable,
+      serverVersion,
+    }).then((outcome) => {
       setSignedOutNotice(false);
       setShellMessageIsError(outcome.isError);
       setShellMessageAutoClear(outcome.autoClear);
       setShellMessage(outcome.message);
       setShellMessageSeq((seq) => seq + 1);
     });
-  }, [swUpdateAvailable]);
+  }, [serverVersion, swUpdateAvailable]);
+
+  // Sync live workspace view & One-Glance state to Rust for toggle-hotkey accuracy (T4).
+  useEffect(() => {
+    if (!isTauriDesktopRuntime()) return;
+    void reportDesktopViewContext(
+      showWorkspaceViews,
+      nav.effectiveUrlState.view,
+      oneGlanceMode,
+    ).catch(() => {});
+  }, [nav.effectiveUrlState.view, oneGlanceMode, showWorkspaceViews]);
+
+  // Reactive real-time update detection when any API response reports a newer serverVersion (T5).
+  // Uses per-version 10-min cooldown + resolvedUpdateVersions Set so long-running sessions catch
+  // finished CI builds automatically without spamming GitHub Releases API or flapping during deploys.
+  const autoCheckCooldownRef = useRef<Map<string, number>>(new Map());
+  const resolvedUpdateVersionsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!isOnline || !serverVersion) return;
+    if (compareSemver(serverVersion, APP_VERSION) <= 0) return;
+    if (resolvedUpdateVersionsRef.current.has(serverVersion)) return;
+
+    const now = Date.now();
+    const lastChecked = autoCheckCooldownRef.current.get(serverVersion) ?? 0;
+    const COOLDOWN_MS = 10 * 60_000;
+    if (now - lastChecked < COOLDOWN_MS) return;
+    autoCheckCooldownRef.current.set(serverVersion, now);
+
+    const detectedVersion = serverVersion;
+
+    if (isTauriDesktopRuntime()) {
+      void checkDesktopUpdatesNow(false)
+        .then((st) => {
+          if (
+            st.state === 'available' ||
+            st.state === 'downloading' ||
+            st.state === 'ready'
+          ) {
+            resolvedUpdateVersionsRef.current.add(detectedVersion);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
+    if (isCapacitorAndroidRuntime()) {
+      void getAndroidUpdaterCapabilities()
+        .then(async (caps) => {
+          if (!caps?.enabled) return;
+          const res = await checkAndroidApkUpdate();
+          emitAndroidUpdateResult(res);
+          if (res?.updateAvailable) {
+            resolvedUpdateVersionsRef.current.add(detectedVersion);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
+    if (
+      !isNativeRuntime() &&
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator
+    ) {
+      void navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => reg?.update())
+        .catch(() => {});
+    }
+  }, [isOnline, serverVersion]);
+
+  const hasWebServerAheadUpdate =
+    !isNativeRuntime() &&
+    Boolean(serverVersion && compareSemver(serverVersion, APP_VERSION) > 0);
+
+  const handleApplyWebUpdate = useCallback(() => {
+    if (swUpdateAvailable) {
+      applySwUpdate();
+      return;
+    }
+    void applyWebPwaUpdate().then((res) => {
+      if (res === 'downloading') {
+        setSignedOutNotice(false);
+        setShellMessageIsError(false);
+        setShellMessageAutoClear(true);
+        setShellMessage('جارٍ تحميل ملفات التحديث الجديد في الخلفية...');
+        setShellMessageSeq((seq) => seq + 1);
+      } else if (res === 'up_to_date') {
+        setSignedOutNotice(false);
+        setShellMessageIsError(false);
+        setShellMessageAutoClear(true);
+        setShellMessage('جارٍ تجهيز نسخة المتصفح — أعد المحاولة بعد لحظات.');
+        setShellMessageSeq((seq) => seq + 1);
+      }
+    });
+  }, [applySwUpdate, swUpdateAvailable]);
 
   useEffect(() => {
     if (!shellMessage || !shellMessageAutoClear) return;
@@ -688,8 +802,8 @@ export function MohasbaAppShell() {
           className={`workspace ${isOverviewActive ? 'overview-wide' : ''}`}
         >
           <WorkspaceBanners
-            swUpdateAvailable={swUpdateAvailable}
-            onApplySwUpdate={applySwUpdate}
+            swUpdateAvailable={swUpdateAvailable || hasWebServerAheadUpdate}
+            onApplySwUpdate={handleApplyWebUpdate}
             showIosNotice={isIosA2hsPromptVisible && !iosNoticeDismissed}
             onDismissIosNotice={() => setIosNoticeDismissed(true)}
             schemaSyncNotice={schemaSyncNotice}
@@ -810,6 +924,7 @@ export function MohasbaAppShell() {
         <OnboardingTutorial
           activeView={nav.effectiveUrlState.view}
           onNavigateView={desktopWin.handleShellTourNavigate}
+          isCompactNow={desktopWin.isCompactNow}
         />
       )}
 

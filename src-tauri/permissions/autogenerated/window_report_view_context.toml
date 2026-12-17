@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-window-report-view-context"
+description = "Enables the window_report_view_context command without any pre-configured scope."
+commands.allow = ["window_report_view_context"]
+
+[[permission]]
+identifier = "deny-window-report-view-context"
+description = "Denies the window_report_view_context command without any pre-configured scope."
+commands.deny = ["window_report_view_context"]

@@ -1,8 +1,8 @@
 use crate::prefs::{
-    ensure_main_window, save_current_prefs_serialized, AppDesktopState, WindowMode,
+    ensure_main_window, save_current_prefs_serialized, AppDesktopState, DesktopAction, WindowMode,
     MAIN_WINDOW_LABEL, MAX_ZOOM_PERCENT, MIN_ZOOM_PERCENT,
 };
-use crate::tray::show_and_focus_main;
+use crate::tray::{queue_and_emit_desktop_action, show_and_focus_main};
 use crate::window_state::{
     compute_effective_zoom, flush_visible_geometry_sync, restore_compact_window_geometry,
     restore_main_window_geometry, COMPACT_MAX_HEIGHT_LOGICAL, COMPACT_MAX_WIDTH_LOGICAL,
@@ -200,7 +200,10 @@ pub fn enter_compact_now_locked(
         .pending_maximize
         .store(false, Ordering::SeqCst);
 
-    // 3. Exit fullscreen cleanly if active.
+    // 3. Exit fullscreen cleanly if active and clear any OneGlance forced-fullscreen flag.
+    desktop_state
+        .one_glance_forced_fullscreen
+        .store(false, Ordering::SeqCst);
     if window.is_fullscreen().unwrap_or(false) {
         let _ = window.set_fullscreen(false);
     }
@@ -330,17 +333,49 @@ pub fn exit_compact_now_locked(
     Ok(snapshot)
 }
 
+/// Reverts `OpenOneGlance`'s forced fullscreen strictly while the window is visible and
+/// inside an active `TransitionGuard` (NEVER while hidden, avoiding Win32 `ShowWindow(SW_MAXIMIZE)`
+/// flash). Returns `true` if forced fullscreen was reverted so callers skip `flush_visible_geometry_sync`.
+pub fn revert_forced_fullscreen_locked(
+    _guard: &TransitionGuard<'_>,
+    app: &AppHandle,
+    window: &WebviewWindow,
+    state: &AppDesktopState,
+) -> bool {
+    if !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    if !state
+        .one_glance_forced_fullscreen
+        .swap(false, Ordering::SeqCst)
+    {
+        return false;
+    }
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+        let mut snapshot = build_window_state(app, window);
+        snapshot.is_fullscreen = false;
+        emit_window_state(app, &snapshot);
+        return true;
+    }
+    false
+}
+
 /// Ensures `main` opens in `Full` mode WITHOUT mutating `prefs.now_compact_mode`.
 /// Safe to invoke from any thread (tray, global hotkey, single-instance, alarm deep-link).
 pub fn open_full_main(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let desktop_state = app_handle.state::<AppDesktopState>();
+        let Some(guard) = TransitionGuard::try_acquire(&desktop_state) else {
+            return;
+        };
         if desktop_state.current_window_mode() == WindowMode::CompactNow {
-            if let Some(guard) = TransitionGuard::try_acquire(&desktop_state) {
-                let _ = exit_compact_now_locked(&guard, &app_handle, false);
-            }
+            let _ = exit_compact_now_locked(&guard, &app_handle, false);
         } else {
+            if let Some(win) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                let _ = revert_forced_fullscreen_locked(&guard, &app_handle, &win, &desktop_state);
+            }
             show_and_focus_main(&app_handle);
         }
     });
@@ -351,22 +386,211 @@ pub fn open_now_stateful(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let desktop_state = app_handle.state::<AppDesktopState>();
+        let Some(guard) = TransitionGuard::try_acquire(&desktop_state) else {
+            return;
+        };
         let prefer_compact = desktop_state
             .prefs
             .lock()
             .map(|p| p.now_compact_mode)
             .unwrap_or(true);
         if prefer_compact {
-            if let Some(guard) = TransitionGuard::try_acquire(&desktop_state) {
-                let _ = enter_compact_now_locked(&guard, &app_handle, false);
-            }
+            let _ = enter_compact_now_locked(&guard, &app_handle, false);
         } else if desktop_state.current_window_mode() == WindowMode::CompactNow {
-            if let Some(guard) = TransitionGuard::try_acquire(&desktop_state) {
-                let _ = exit_compact_now_locked(&guard, &app_handle, false);
-            }
+            let _ = exit_compact_now_locked(&guard, &app_handle, false);
         } else {
+            if let Some(win) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                let _ = revert_forced_fullscreen_locked(&guard, &app_handle, &win, &desktop_state);
+            }
             show_and_focus_main(&app_handle);
         }
+    });
+}
+
+/// Global hotkey handler for `HotkeyAction::OpenNow` (`[QF-015]`):
+/// toggles hidden to Tray when already visible, focused, authenticated, and on the target Now mode;
+/// otherwise opens Now (respecting `now_compact_mode`) and dispatches `open_now`.
+pub fn open_or_toggle_now_hotkey(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let desktop_state = app_handle.state::<AppDesktopState>();
+        let Some(guard) = TransitionGuard::try_acquire(&desktop_state) else {
+            return;
+        };
+        let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
+            return;
+        };
+
+        let prefer_compact = desktop_state
+            .prefs
+            .lock()
+            .map(|p| p.now_compact_mode)
+            .unwrap_or(true);
+        let ctx = desktop_state
+            .active_view_context
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        let current_mode = desktop_state.current_window_mode();
+        let is_visible = window.is_visible().unwrap_or(false);
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        let is_focused = window.is_focused().unwrap_or(false);
+
+        let already_on_now = ctx.authenticated
+            && ((prefer_compact && current_mode == WindowMode::CompactNow)
+                || (!prefer_compact && current_mode == WindowMode::Full && ctx.view == "now"));
+
+        if is_visible && !is_minimized && is_focused && already_on_now {
+            let reverted =
+                revert_forced_fullscreen_locked(&guard, &app_handle, &window, &desktop_state);
+            if !reverted && !window.is_fullscreen().unwrap_or(false) {
+                flush_visible_geometry_sync(&app_handle);
+            }
+            let _ = window.hide();
+            return;
+        }
+
+        if prefer_compact {
+            let _ = enter_compact_now_locked(&guard, &app_handle, false);
+        } else if current_mode == WindowMode::CompactNow {
+            let _ = exit_compact_now_locked(&guard, &app_handle, false);
+        } else {
+            let _ = revert_forced_fullscreen_locked(&guard, &app_handle, &window, &desktop_state);
+            show_and_focus_main(&app_handle);
+        }
+        queue_and_emit_desktop_action(
+            &app_handle,
+            DesktopAction {
+                kind: "open_now".to_string(),
+                deep_link_url: None,
+            },
+        );
+    });
+}
+
+/// Global hotkey handler for `HotkeyAction::OpenOneGlance` (`[QF-015]`, `[QF-016]`):
+/// - If already visible, focused, authenticated, in Fullscreen `week` One-Glance: hides to Tray
+///   (reverting forced fullscreen while visible first so normal bounds & `ToggleWindow` stay clean).
+/// - Otherwise: always opens `Full` in OS fullscreen and dispatches `open_one_glance`.
+pub fn open_or_toggle_one_glance_hotkey(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let desktop_state = app_handle.state::<AppDesktopState>();
+        let Some(guard) = TransitionGuard::try_acquire(&desktop_state) else {
+            return;
+        };
+        let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
+            return;
+        };
+
+        let ctx = desktop_state
+            .active_view_context
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        let current_mode = desktop_state.current_window_mode();
+        let is_visible = window.is_visible().unwrap_or(false);
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        let is_focused = window.is_focused().unwrap_or(false);
+        let is_fs = window.is_fullscreen().unwrap_or(false);
+
+        let already_on_one_glance = ctx.authenticated
+            && current_mode == WindowMode::Full
+            && is_fs
+            && ctx.view == "week"
+            && ctx.one_glance_active;
+
+        if is_visible && !is_minimized && is_focused && already_on_one_glance {
+            let _ = revert_forced_fullscreen_locked(&guard, &app_handle, &window, &desktop_state);
+            let _ = window.hide();
+            return;
+        }
+
+        if current_mode == WindowMode::CompactNow {
+            let _ = exit_compact_now_locked(&guard, &app_handle, false);
+        } else {
+            if is_visible && !is_minimized && !is_fs {
+                flush_visible_geometry_sync(&app_handle);
+            }
+            show_and_focus_main(&app_handle);
+        }
+
+        let was_fs = window.is_fullscreen().unwrap_or(false);
+        if !was_fs {
+            desktop_state
+                .one_glance_forced_fullscreen
+                .store(true, Ordering::SeqCst);
+            let _ = window.set_fullscreen(true);
+        }
+        let mut snapshot = build_window_state(&app_handle, &window);
+        snapshot.is_fullscreen = true;
+        emit_window_state(&app_handle, &snapshot);
+
+        queue_and_emit_desktop_action(
+            &app_handle,
+            DesktopAction {
+                kind: "open_one_glance".to_string(),
+                deep_link_url: None,
+            },
+        );
+    });
+}
+
+/// Global hotkey handler for `HotkeyAction::OpenQadaa` (`[QF-015]`, `[QF-017]`):
+/// - If already visible, focused, authenticated, and on `qadaa`: hides to Tray.
+/// - Otherwise: opens `Full` (preserving normal/manual-fullscreen state, never forcing fullscreen)
+///   and dispatches `open_qadaa`.
+pub fn open_or_toggle_qadaa_hotkey(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let desktop_state = app_handle.state::<AppDesktopState>();
+        let Some(guard) = TransitionGuard::try_acquire(&desktop_state) else {
+            return;
+        };
+        let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
+            return;
+        };
+
+        let ctx = desktop_state
+            .active_view_context
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        let current_mode = desktop_state.current_window_mode();
+        let is_visible = window.is_visible().unwrap_or(false);
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        let is_focused = window.is_focused().unwrap_or(false);
+
+        if is_visible
+            && !is_minimized
+            && is_focused
+            && ctx.authenticated
+            && current_mode == WindowMode::Full
+            && ctx.view == "qadaa"
+        {
+            let reverted =
+                revert_forced_fullscreen_locked(&guard, &app_handle, &window, &desktop_state);
+            if !reverted && !window.is_fullscreen().unwrap_or(false) {
+                flush_visible_geometry_sync(&app_handle);
+            }
+            let _ = window.hide();
+            return;
+        }
+
+        if current_mode == WindowMode::CompactNow {
+            let _ = exit_compact_now_locked(&guard, &app_handle, false);
+        } else {
+            let _ = revert_forced_fullscreen_locked(&guard, &app_handle, &window, &desktop_state);
+            show_and_focus_main(&app_handle);
+        }
+
+        queue_and_emit_desktop_action(
+            &app_handle,
+            DesktopAction {
+                kind: "open_qadaa".to_string(),
+                deep_link_url: None,
+            },
+        );
     });
 }
 
@@ -558,6 +782,10 @@ pub fn window_toggle_fullscreen(
     }
 
     let target_fs = !currently_fs;
+    // Explicit user F11 fullscreen choice clears any forced-fullscreen ownership flag.
+    state
+        .one_glance_forced_fullscreen
+        .store(false, Ordering::SeqCst);
     window
         .set_fullscreen(target_fs)
         .map_err(|e| format!("Failed toggling fullscreen: {e}"))?;
@@ -581,6 +809,9 @@ pub fn window_handle_escape(
         let Some(_guard) = TransitionGuard::try_acquire(&state) else {
             return Ok("noop".to_string());
         };
+        state
+            .one_glance_forced_fullscreen
+            .store(false, Ordering::SeqCst);
         window
             .set_fullscreen(false)
             .map_err(|e| format!("Failed exiting fullscreen: {e}"))?;
@@ -614,6 +845,57 @@ pub fn window_handle_escape(
     }
 
     Ok("noop".to_string())
+}
+
+#[tauri::command]
+pub fn window_report_view_context(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppDesktopState>,
+    authenticated: bool,
+    view: String,
+    one_glance_active: bool,
+) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    let was_one_glance = {
+        let mut ctx = state
+            .active_view_context
+            .lock()
+            .map_err(|_| "ActiveViewContext mutex poisoned".to_string())?;
+        let prev = ctx.one_glance_active;
+        ctx.authenticated = authenticated;
+        ctx.view = view;
+        ctx.one_glance_active = one_glance_active;
+        prev
+    };
+
+    if was_one_glance
+        && !one_glance_active
+        && state.one_glance_forced_fullscreen.load(Ordering::SeqCst)
+    {
+        if let Some(guard) = TransitionGuard::try_acquire(&state) {
+            let _ = revert_forced_fullscreen_locked(&guard, &app, &window, &state);
+        } else {
+            let app_retry = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let st = app_retry.state::<AppDesktopState>();
+                let still_exited = st
+                    .active_view_context
+                    .lock()
+                    .map(|c| !c.one_glance_active)
+                    .unwrap_or(false);
+                if still_exited && st.one_glance_forced_fullscreen.load(Ordering::SeqCst) {
+                    if let Some(guard) = TransitionGuard::try_acquire(&st) {
+                        if let Some(win) = app_retry.get_webview_window(MAIN_WINDOW_LABEL) {
+                            let _ = revert_forced_fullscreen_locked(&guard, &app_retry, &win, &st);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    Ok(())
 }
 
 #[tauri::command]

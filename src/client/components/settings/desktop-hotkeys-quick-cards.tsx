@@ -18,23 +18,47 @@ const HOTKEY_SLOT_META: ReadonlyArray<{
   {
     key: 'toggleWindow',
     label: 'إظهار / إخفاء نافذة التطبيق',
-    hint: 'يفتح النافذة أو يخفيها لصينية النظام من أي مكان',
+    hint: 'يفتح النافذة بآخر حالة محفوظة أو يخفيها لصينية النظام من أي مكان',
   },
   {
     key: 'openNow',
-    label: 'فتح شاشة «الآن» مباشرة',
-    hint: 'يفتح الفترة الحالية فوراً لتسجيل الأعمال بلوحة المفاتيح',
+    label: 'فتح / إخفاء شاشة «الآن» مباشرة',
+    hint: 'يفتح الفترة الحالية فوراً، والضغط مجدداً يخفي النافذة للصينية',
   },
   {
     key: 'openOneGlance',
-    label: 'فتح «نظرة واحدة» الأسبوعية',
-    hint: 'يعرض الجدول الأسبوعي الكامل بنظرة واحدة',
+    label: 'فتح / إخفاء «نظرة واحدة» بملء الشاشة',
+    hint: 'يفتح الجدول الأسبوعي بملء الشاشة دائماً، والضغط مجدداً يخفيه دون التأثير على حالة النافذة العادية',
+  },
+  {
+    key: 'openQadaa',
+    label: 'فتح / إخفاء شاشة «القضاء» مباشرة',
+    hint: 'يفتح القضاء والاستدراك (يعمل بنفس المفتاح الفيزيائي مع الكيبورد العربي «و» أو الإنجليزي «,»)',
   },
 ];
 
 const QUICK_ALARM_PRESETS = [10, 15, 20, 30, 45, 60] as const;
 
-function buildGlobalShortcutFromEvent(e: React.KeyboardEvent): string | null {
+const PHYSICAL_PUNCTUATION_MAP: Record<string, string> = {
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Minus: '-',
+  Equal: '=',
+  Backquote: '`',
+  Backslash: '\\',
+};
+
+export function buildGlobalShortcutFromEvent(
+  e: Pick<
+    React.KeyboardEvent,
+    'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'code'
+  >,
+): string | null {
   const modifiers: string[] = [];
   if (e.ctrlKey) modifiers.push('Ctrl');
   if (e.altKey) modifiers.push('Alt');
@@ -52,6 +76,8 @@ function buildGlobalShortcutFromEvent(e: React.KeyboardEvent): string | null {
     keyToken = code;
   } else if (code === 'Space') {
     keyToken = 'Space';
+  } else if (code in PHYSICAL_PUNCTUATION_MAP) {
+    keyToken = PHYSICAL_PUNCTUATION_MAP[code] ?? null;
   }
   if (!keyToken) return null;
   return [...modifiers, keyToken].join('+');
@@ -164,7 +190,9 @@ export function DesktopHotkeysQuickCards({
                     {isRecording ? (
                       'اضغط الاختصار الجديد...'
                     ) : (
-                      <bdi dir="ltr">{currentVal ?? 'مُعطّل'}</bdi>
+                      <bdi dir="ltr" style={{ unicodeBidi: 'isolate' }}>
+                        {currentVal ?? 'مُعطّل'}
+                      </bdi>
                     )}
                   </button>
                   {currentVal && (

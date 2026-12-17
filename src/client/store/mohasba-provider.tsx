@@ -28,7 +28,12 @@ import {
   type TargetVersion,
 } from '@/domain';
 import type { LocalDailyLog, OutboxItem } from '../db/idb';
-import { applyWaitingServiceWorker } from '../pwa/register-sw';
+import {
+  emitServerVersionDetected,
+  getLatestDetectedServerVersion,
+  subscribeServerVersionDetected,
+} from '../runtime/client-update-bus';
+import { applyWebPwaUpdate } from '../runtime/update-checker';
 import {
   OutboxEngine,
   computeSyncBadgeState,
@@ -90,7 +95,10 @@ export function MohasbaProvider({
   );
   const [bootNonce, setBootNonce] = useState(0);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
-  const [appVersion, setAppVersion] = useState<string>(APP_VERSION);
+  const appVersion = APP_VERSION;
+  const [serverVersion, setServerVersion] = useState<string | null>(() =>
+    getLatestDetectedServerVersion(),
+  );
   const [webPushConfigured, setWebPushConfigured] = useState(false);
   const [epochMismatch, setEpochMismatch] = useState<{
     serverWorkspaceEpoch: number;
@@ -283,7 +291,6 @@ export function MohasbaProvider({
   const resetClientSessionState = useCallback(() => {
     if (!mountedRef.current) return;
     setCurrentUser(null);
-    setAppVersion(APP_VERSION);
     setWebPushConfigured(false);
     setEpochMismatch(null);
     resetBellState();
@@ -315,7 +322,7 @@ export function MohasbaProvider({
     activeUndoToast,
     setAuthStatus,
     setCurrentUser,
-    setAppVersion,
+    onServerVersionDetected: emitServerVersionDetected,
     setWebPushConfigured,
     setEpochMismatch,
     setIsSyncing,
@@ -458,8 +465,16 @@ export function MohasbaProvider({
     [appVersion, updateSettings],
   );
 
+  useEffect(() => {
+    return subscribeServerVersionDetected((nextVersion) => {
+      if (mountedRef.current) {
+        setServerVersion(nextVersion);
+      }
+    });
+  }, []);
+
   const applySwUpdate = useCallback(() => {
-    applyWaitingServiceWorker(swRegistration);
+    void applyWebPwaUpdate(swRegistration);
   }, [swRegistration]);
 
   const syncBadge = useMemo(
@@ -654,6 +669,7 @@ export function MohasbaProvider({
       retryBoot,
       currentUser,
       appVersion,
+      serverVersion,
       webPushConfigured,
       epochMismatch,
       resolveEpochMismatch: lifecycle.resolveEpochMismatch,
@@ -794,6 +810,7 @@ export function MohasbaProvider({
       schemaCrud,
       schemaPendingCount,
       schemaSyncNotice,
+      serverVersion,
       settings,
       storageErrorMessage,
       swUpdateAvailable,

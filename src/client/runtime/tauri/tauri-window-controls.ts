@@ -62,6 +62,19 @@ export async function handleDesktopEscape(): Promise<DesktopEscapeOutcome> {
   return tauriInvoke<DesktopEscapeOutcome>('window_handle_escape');
 }
 
+export async function reportDesktopViewContext(
+  authenticated: boolean,
+  view: string,
+  oneGlanceActive: boolean,
+): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  await tauriInvoke<void>('window_report_view_context', {
+    authenticated,
+    view,
+    oneGlanceActive,
+  });
+}
+
 export async function enterCompactNow(
   persistPref: boolean,
 ): Promise<DesktopWindowState> {

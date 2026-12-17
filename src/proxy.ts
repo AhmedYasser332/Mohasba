@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { APP_VERSION } from '@/domain/changelog';
 import {
   applyNativeCorsHeaders,
   resolveAllowedNativeOrigin,
@@ -23,6 +24,7 @@ export function proxy(req: NextRequest): NextResponse {
 
   const res = NextResponse.next();
   applyNativeCorsHeaders(res.headers, allowedOrigin, false);
+  res.headers.set('X-Mohasba-App-Version', APP_VERSION);
   return res;
 }
 

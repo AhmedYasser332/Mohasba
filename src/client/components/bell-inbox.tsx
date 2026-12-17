@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom';
 import {
   APP_VERSION,
   CHANGELOG_RELEASES,
+  compareSemver,
   hasUnreadChangelog,
   isSafeInternalHref,
   type AnnouncementItem,
@@ -127,6 +128,7 @@ export function BellInbox({
 }: BellInboxProps) {
   const {
     appVersion,
+    serverVersion,
     isOnline,
     settings,
     bellNotifications,
@@ -153,6 +155,10 @@ export function BellInbox({
   const [markingAll, setMarkingAll] = useState(false);
 
   const currentVersion = appVersion || APP_VERSION;
+  const serverAheadVersion =
+    serverVersion && compareSemver(serverVersion, currentVersion) > 0
+      ? serverVersion
+      : null;
   const lastSeenVersion = settings?.last_seen_changelog_version ?? null;
   const changelogUnread = hasUnreadChangelog(lastSeenVersion);
   const hasAnyUnread = bellUnreadCount > 0 || changelogUnread;
@@ -641,9 +647,19 @@ export function BellInbox({
                 >
                   <div className="bell-version-bar">
                     <span className="panel-meta">الإصدار الحالي</span>
-                    <bdi dir="ltr" className="bell-version-pill nums">
-                      v{currentVersion}
-                    </bdi>
+                    <div className="flex items-center gap-2">
+                      <bdi dir="ltr" className="bell-version-pill nums">
+                        v{currentVersion}
+                      </bdi>
+                      {serverAheadVersion && (
+                        <span
+                          className="panel-meta nums"
+                          data-testid="bell-server-ahead-version"
+                        >
+                          (الخادم <bdi dir="ltr">v{serverAheadVersion}</bdi>)
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="changelog-list">

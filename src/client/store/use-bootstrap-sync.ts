@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect } from 'react';
-import { APP_VERSION, type AuthUser, type NtfySource } from '@/domain';
+import type { AuthUser, NtfySource } from '@/domain';
 import type { OutboxItem } from '../db/idb';
 import {
   clearDebugEvents,
@@ -40,7 +40,7 @@ interface UseBootstrapSyncParams {
   activeUndoToast: ActiveUndoToast | null;
   setAuthStatus: React.Dispatch<React.SetStateAction<AuthStatus>>;
   setCurrentUser: React.Dispatch<React.SetStateAction<AuthUser | null>>;
-  setAppVersion: React.Dispatch<React.SetStateAction<string>>;
+  onServerVersionDetected: (version: string | null | undefined) => void;
   setWebPushConfigured: React.Dispatch<React.SetStateAction<boolean>>;
   setEpochMismatch: React.Dispatch<
     React.SetStateAction<{ serverWorkspaceEpoch: number } | null>
@@ -69,7 +69,7 @@ export function useBootstrapSync({
   activeUndoToast,
   setAuthStatus,
   setCurrentUser,
-  setAppVersion,
+  onServerVersionDetected,
   setWebPushConfigured,
   setEpochMismatch,
   setIsSyncing,
@@ -623,7 +623,7 @@ export function useBootstrapSync({
             if (mergeRes.reason === 'workspace_epoch_mismatch') {
               if (mountedRef.current) {
                 setCurrentUser(effectivePayload.user);
-                setAppVersion(effectivePayload.app_version ?? APP_VERSION);
+                onServerVersionDetected(effectivePayload.app_version);
                 setWebPushConfigured(
                   Boolean(effectivePayload.web_push_configured),
                 );
@@ -657,7 +657,7 @@ export function useBootstrapSync({
           }
           if (mountedRef.current) {
             setCurrentUser(effectivePayload.user);
-            setAppVersion(effectivePayload.app_version ?? APP_VERSION);
+            onServerVersionDetected(effectivePayload.app_version);
             setWebPushConfigured(Boolean(effectivePayload.web_push_configured));
             setEpochMismatch(null);
             setNtfyConfigured(Boolean(effectivePayload.ntfy_configured));
@@ -745,7 +745,7 @@ export function useBootstrapSync({
       sessionEpochRef,
       resetClientSessionState,
       setActiveUndoToast,
-      setAppVersion,
+      onServerVersionDetected,
       setAuthStatus,
       setCurrentUser,
       setEpochMismatch,

@@ -6,6 +6,7 @@ export interface DesktopHotkeysConfig {
   toggleWindow: string | null;
   openNow: string | null;
   openOneGlance: string | null;
+  openQadaa: string | null;
 }
 
 export interface DesktopPrefs {
@@ -30,7 +31,7 @@ export interface DesktopPrefs {
 }
 
 export interface HotkeySlotStatus {
-  slot: 'toggleWindow' | 'openNow' | 'openOneGlance' | string;
+  slot: 'toggleWindow' | 'openNow' | 'openOneGlance' | 'openQadaa' | string;
   shortcut: string | null;
   registered: boolean;
   error: string | null;
@@ -43,7 +44,12 @@ export interface HotkeysStatusResponse {
 }
 
 export interface DesktopAction {
-  kind: 'open_now' | 'open_one_glance' | 'open_deep_link' | string;
+  kind:
+    | 'open_now'
+    | 'open_one_glance'
+    | 'open_qadaa'
+    | 'open_deep_link'
+    | string;
   deepLinkUrl: string | null;
 }
 
@@ -70,6 +76,7 @@ export const DEFAULT_DESKTOP_PREFS: DesktopPrefs = {
     toggleWindow: 'Ctrl+Alt+M',
     openNow: 'Ctrl+Alt+N',
     openOneGlance: 'Ctrl+Alt+G',
+    openQadaa: 'Ctrl+Alt+,',
   },
   autoDownloadUpdates: true,
   autoInstallOnQuit: true,

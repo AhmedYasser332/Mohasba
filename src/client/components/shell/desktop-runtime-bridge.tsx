@@ -53,6 +53,11 @@ function executeDesktopAction(
     callbacks.onNavigate('week');
     return;
   }
+  if (action.kind === 'open_qadaa') {
+    callbacks.onSetOneGlanceMode(false);
+    callbacks.onNavigate('qadaa');
+    return;
+  }
   if (action.kind === 'open_deep_link' && action.deepLinkUrl) {
     callbacks.onNavigateInternalHref(action.deepLinkUrl);
     const targetsNowView =

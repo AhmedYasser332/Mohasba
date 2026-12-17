@@ -20,7 +20,7 @@ import { isEditableElement, type AppView } from './shell-nav-config';
 const ZOOM_STEP_PERCENT = 10;
 const MIN_ZOOM_PERCENT = 70;
 const MODAL_OR_POPOVER_SELECTOR =
-  'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], #sync-popover-panel, .bell-popover, .modal-backdrop, .dialog-backdrop';
+  'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [data-testid="tutorial-card"], #sync-popover-panel, .bell-popover, .modal-backdrop, .dialog-backdrop';
 
 function broadcastWindowState(next: DesktopWindowState): void {
   if (typeof window === 'undefined') return;

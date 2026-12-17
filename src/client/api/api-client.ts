@@ -2,7 +2,10 @@ import {
   DEFAULT_CLIENT_FETCH_TIMEOUT_MS,
   fetchWithTimeout,
 } from '../utils/fetch-with-timeout';
-import { notifyClientUpdateRequired } from '../runtime/client-update-bus';
+import {
+  emitServerVersionDetected,
+  notifyClientUpdateRequired,
+} from '../runtime/client-update-bus';
 import {
   getAppClientVersion,
   getClientPlatformTag,
@@ -164,6 +167,10 @@ export async function apiFetch(
   }
 
   const res = await fetchWithTimeout(url, effectiveInit, timeoutMs);
+  const headerApp = res.headers.get('x-mohasba-app-version');
+  if (headerApp) {
+    emitServerVersionDetected(headerApp);
+  }
   if (res.status === 426) {
     await handlePotential426Response(res);
   }

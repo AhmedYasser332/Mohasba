@@ -246,9 +246,29 @@ export function ShortcutsHelpDialog({
                 </span>
               </div>
               <div className="shortcut-help-row">
-                <span>فتح «نظرة واحدة» في الجدول الأسبوعي</span>
-                <span className="kbd-group" dir="ltr">
+                <div className="flex flex-col gap-0.5">
+                  <span>فتح / إخفاء «نظرة واحدة» بملء الشاشة</span>
+                  <span className="panel-meta">يفتح الجدول الأسبوعي بملء الشاشة دائماً</span>
+                </div>
+                <span
+                  className="kbd-group"
+                  dir="ltr"
+                  style={{ unicodeBidi: 'isolate' }}
+                >
                   {renderBindingCaps(desktopHotkeys.openOneGlance)}
+                </span>
+              </div>
+              <div className="shortcut-help-row">
+                <div className="flex flex-col gap-0.5">
+                  <span>فتح / إخفاء شاشة «القضاء» والاستدراك</span>
+                  <span className="panel-meta">يعمل بالكيبورد العربي والإنجليزي معاً</span>
+                </div>
+                <span
+                  className="kbd-group"
+                  dir="ltr"
+                  style={{ unicodeBidi: 'isolate' }}
+                >
+                  {renderBindingCaps(desktopHotkeys.openQadaa)}
                 </span>
               </div>
               <div className="shortcut-help-row">

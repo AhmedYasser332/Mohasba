@@ -284,6 +284,9 @@ function buildCalculationParameters(
   switch (calcMethod) {
     case 'Egyptian':
       params = CalculationMethod.Egyptian();
+      // Align Cairo/Egypt Dhuhr with Egyptian General Authority of Survey official timetable
+      // (avoid adhan's +1m safety padding that causes a +1m drift vs official tables).
+      params.methodAdjustments.dhuhr = 0;
       break;
     case 'UmmAlQura':
       params = CalculationMethod.UmmAlQura();

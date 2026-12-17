@@ -233,6 +233,7 @@ export function NowView({
     activePeriodId: activePeriod?.id ?? null,
     liveOpenEntries,
     onSelectPeriodId,
+    onNavigateToSettings,
     onOpenCellEditor,
     onActionFeedback,
     updateAction,

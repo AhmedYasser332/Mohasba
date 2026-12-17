@@ -134,7 +134,23 @@ pub fn run() {
                         if !quitting {
                             api.prevent_close();
                             if close_to_tray {
-                                flush_visible_geometry_sync(window.app_handle());
+                                let app_handle = window.app_handle();
+                                if let Some(guard) =
+                                    crate::window_controls::TransitionGuard::try_acquire(&state)
+                                {
+                                    let reverted = app_handle
+                                        .get_webview_window(MAIN_WINDOW_LABEL)
+                                        .is_some_and(|win| {
+                                            crate::window_controls::revert_forced_fullscreen_locked(
+                                                &guard, app_handle, &win, &state,
+                                            )
+                                        });
+                                    if !reverted && !window.is_fullscreen().unwrap_or(false) {
+                                        flush_visible_geometry_sync(app_handle);
+                                    }
+                                } else if !window.is_fullscreen().unwrap_or(false) {
+                                    flush_visible_geometry_sync(app_handle);
+                                }
                                 let _ = window.hide();
                             } else {
                                 crate::tray::perform_clean_quit(window.app_handle());
@@ -193,6 +209,7 @@ pub fn run() {
             window_controls::window_set_zoom,
             window_controls::window_toggle_fullscreen,
             window_controls::window_handle_escape,
+            window_controls::window_report_view_context,
             window_controls::window_enter_compact_now,
             window_controls::window_exit_compact_now,
             scheduler::scheduler_set_server_origin,

@@ -170,6 +170,11 @@ describe('prayer-engine', () => {
       expect(withOffsets.isha - jan15.isha).toBe(-4 * 60_000);
     });
 
+    it('matches Egyptian General Authority of Survey Cairo Dhuhr (11:51 on 2026-12-16) without +1m drift', () => {
+      const dec16 = computePrayerTimesForDay('2026-12-16', CAIRO_SETTINGS);
+      expect(hhmmInTz(dec16.dhuhr, 'Africa/Cairo')).toBe('11:51');
+    });
+
     it('computes identical UTC prayer instants regardless of host timezone', () => {
       // Simulate settings in Asia/Riyadh while host may be UTC or EET or America
       const riyadh: PrayerSettingsInput = {

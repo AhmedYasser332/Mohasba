@@ -60,12 +60,15 @@ pub enum DesktopPresenceMode {
     Off,
 }
 
+pub const DEFAULT_OPEN_QADAA_HOTKEY: &str = "Ctrl+Alt+,";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DesktopHotkeysConfig {
     pub toggle_window: Option<String>,
     pub open_now: Option<String>,
     pub open_one_glance: Option<String>,
+    pub open_qadaa: Option<String>,
 }
 
 impl Default for DesktopHotkeysConfig {
@@ -74,6 +77,7 @@ impl Default for DesktopHotkeysConfig {
             toggle_window: Some("Ctrl+Alt+M".to_string()),
             open_now: Some("Ctrl+Alt+N".to_string()),
             open_one_glance: Some("Ctrl+Alt+G".to_string()),
+            open_qadaa: Some(DEFAULT_OPEN_QADAA_HOTKEY.to_string()),
         }
     }
 }
@@ -158,6 +162,13 @@ pub struct DesktopAction {
     pub deep_link_url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ActiveViewContext {
+    pub authenticated: bool,
+    pub view: String,
+    pub one_glance_active: bool,
+}
+
 pub struct AppDesktopState {
     pub prefs: Mutex<DesktopPrefs>,
     pub pending_action: Mutex<Option<DesktopAction>>,
@@ -169,6 +180,8 @@ pub struct AppDesktopState {
     pub tray_neutral_state: Mutex<Option<NeutralTrayState>>,
     pub transition_lock: Mutex<()>,
     pub window_mode: Mutex<WindowMode>,
+    pub active_view_context: Mutex<ActiveViewContext>,
+    pub one_glance_forced_fullscreen: AtomicBool,
     pub transition_suppress_until_ms: AtomicI64,
     pub compact_shown_at_ms: AtomicI64,
     pub zoom_save_seq: AtomicU64,
@@ -192,6 +205,8 @@ impl Default for AppDesktopState {
             tray_neutral_state: Mutex::new(None),
             transition_lock: Mutex::new(()),
             window_mode: Mutex::new(WindowMode::Full),
+            active_view_context: Mutex::new(ActiveViewContext::default()),
+            one_glance_forced_fullscreen: AtomicBool::new(false),
             transition_suppress_until_ms: AtomicI64::new(0),
             compact_shown_at_ms: AtomicI64::new(0),
             zoom_save_seq: AtomicU64::new(0),
@@ -222,9 +237,37 @@ pub fn prefs_file_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join(DESKTOP_PREFS_FILENAME))
 }
 
+/// Parses raw `desktop-prefs.json` content, preserving all custom hotkey bindings while
+/// clearing a newly defaulted `openQadaa` slot strictly when `"openQadaa"` was absent in
+/// a legacy (`<= v2.4.1`) file AND its default shortcut collides with an existing slot.
+pub fn load_prefs_from_json_str(raw: &str) -> DesktopPrefs {
+    let mut prefs = serde_json::from_str::<DesktopPrefs>(raw)
+        .unwrap_or_default()
+        .sanitized();
+
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+        let legacy_missing_open_qadaa = val
+            .get("hotkeys")
+            .and_then(|h| h.as_object())
+            .is_some_and(|obj| !obj.contains_key("openQadaa"));
+        if legacy_missing_open_qadaa {
+            if let Some(ref candidate) = prefs.hotkeys.open_qadaa {
+                if crate::hotkeys::open_qadaa_collides_with_legacy_slots(&prefs.hotkeys, candidate)
+                {
+                    prefs.hotkeys.open_qadaa = None;
+                }
+            }
+        }
+    }
+    prefs
+}
+
 pub fn load_prefs_from_disk(app: &AppHandle) -> DesktopPrefs {
     match prefs_file_path(app) {
-        Ok(path) => read_json_or_default::<DesktopPrefs>(&path).sanitized(),
+        Ok(path) => match std::fs::read_to_string(&path) {
+            Ok(raw) => load_prefs_from_json_str(&raw),
+            Err(_) => read_json_or_default::<DesktopPrefs>(&path).sanitized(),
+        },
         Err(_) => DesktopPrefs::default(),
     }
 }

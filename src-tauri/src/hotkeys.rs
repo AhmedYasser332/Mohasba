@@ -1,8 +1,10 @@
 use crate::prefs::{
-    ensure_main_window, save_prefs_to_disk, AppDesktopState, DesktopAction, DesktopHotkeysConfig,
+    ensure_main_window, save_prefs_to_disk, AppDesktopState, DesktopHotkeysConfig,
 };
-use crate::tray::{queue_and_emit_desktop_action, toggle_main_window};
-use crate::window_controls::{open_full_main, open_now_stateful};
+use crate::tray::toggle_main_window;
+use crate::window_controls::{
+    open_or_toggle_now_hotkey, open_or_toggle_one_glance_hotkey, open_or_toggle_qadaa_hotkey,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -19,13 +21,15 @@ pub enum HotkeyAction {
     ToggleWindow,
     OpenNow,
     OpenOneGlance,
+    OpenQadaa,
 }
 
 impl HotkeyAction {
-    const ALL: [HotkeyAction; 3] = [
+    const ALL: [HotkeyAction; 4] = [
         HotkeyAction::ToggleWindow,
         HotkeyAction::OpenNow,
         HotkeyAction::OpenOneGlance,
+        HotkeyAction::OpenQadaa,
     ];
 
     pub fn slot_name(self) -> &'static str {
@@ -33,6 +37,7 @@ impl HotkeyAction {
             HotkeyAction::ToggleWindow => "toggleWindow",
             HotkeyAction::OpenNow => "openNow",
             HotkeyAction::OpenOneGlance => "openOneGlance",
+            HotkeyAction::OpenQadaa => "openQadaa",
         }
     }
 }
@@ -76,26 +81,9 @@ fn is_wayland_session() -> bool {
 fn dispatch_hotkey_action(app: &AppHandle, action: HotkeyAction) {
     match action {
         HotkeyAction::ToggleWindow => toggle_main_window(app),
-        HotkeyAction::OpenNow => {
-            open_now_stateful(app);
-            queue_and_emit_desktop_action(
-                app,
-                DesktopAction {
-                    kind: "open_now".to_string(),
-                    deep_link_url: None,
-                },
-            );
-        }
-        HotkeyAction::OpenOneGlance => {
-            open_full_main(app);
-            queue_and_emit_desktop_action(
-                app,
-                DesktopAction {
-                    kind: "open_one_glance".to_string(),
-                    deep_link_url: None,
-                },
-            );
-        }
+        HotkeyAction::OpenNow => open_or_toggle_now_hotkey(app),
+        HotkeyAction::OpenOneGlance => open_or_toggle_one_glance_hotkey(app),
+        HotkeyAction::OpenQadaa => open_or_toggle_qadaa_hotkey(app),
     }
 }
 
@@ -104,6 +92,7 @@ fn get_binding_from_config(cfg: &DesktopHotkeysConfig, action: HotkeyAction) -> 
         HotkeyAction::ToggleWindow => cfg.toggle_window.clone(),
         HotkeyAction::OpenNow => cfg.open_now.clone(),
         HotkeyAction::OpenOneGlance => cfg.open_one_glance.clone(),
+        HotkeyAction::OpenQadaa => cfg.open_qadaa.clone(),
     }
 }
 
@@ -123,6 +112,70 @@ fn normalize_hotkeys_config(cfg: &DesktopHotkeysConfig) -> DesktopHotkeysConfig 
         toggle_window: normalize_binding(cfg.toggle_window.clone()),
         open_now: normalize_binding(cfg.open_now.clone()),
         open_one_glance: normalize_binding(cfg.open_one_glance.clone()),
+        open_qadaa: normalize_binding(cfg.open_qadaa.clone()),
+    }
+}
+
+/// Checks whether a candidate `openQadaa` binding collides with any of the 3 legacy slots
+/// using parsed `Shortcut` equivalence (catching aliases like `Ctrl+Alt+,` vs `Ctrl+Alt+Comma`).
+pub fn open_qadaa_collides_with_legacy_slots(
+    cfg: &DesktopHotkeysConfig,
+    candidate: &str,
+) -> bool {
+    let legacy_slots = [
+        HotkeyAction::ToggleWindow,
+        HotkeyAction::OpenNow,
+        HotkeyAction::OpenOneGlance,
+    ];
+    #[cfg(desktop)]
+    {
+        if let Ok(parsed_candidate) = Shortcut::from_str(candidate.trim()) {
+            return legacy_slots.iter().any(|slot| {
+                get_binding_from_config(cfg, *slot)
+                    .and_then(|s| Shortcut::from_str(s.trim()).ok())
+                    .is_some_and(|existing| existing == parsed_candidate)
+            });
+        }
+    }
+    let lowered = candidate.trim().to_ascii_lowercase();
+    legacy_slots.iter().any(|slot| {
+        get_binding_from_config(cfg, *slot)
+            .is_some_and(|s| s.trim().to_ascii_lowercase() == lowered)
+    })
+}
+
+/// Validates syntax and detects parsed-shortcut duplicates across all slots before touching OS bindings.
+pub fn validate_hotkeys_config(clean_config: &DesktopHotkeysConfig) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let mut parsed_list: Vec<Shortcut> = Vec::new();
+        for action in HotkeyAction::ALL {
+            if let Some(raw) = get_binding_from_config(clean_config, action) {
+                let parsed = Shortcut::from_str(&raw)
+                    .map_err(|err| format!("صيغة الاختصار غير صالحة ({raw}): {err}"))?;
+                if parsed_list.contains(&parsed) {
+                    return Err("لا يمكن تعيين نفس الاختصار العالمي لأكثر من إجراء.".to_string());
+                }
+                parsed_list.push(parsed);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(desktop))]
+    {
+        let active_list: Vec<String> = HotkeyAction::ALL
+            .iter()
+            .filter_map(|a| get_binding_from_config(clean_config, *a))
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        for i in 0..active_list.len() {
+            for j in (i + 1)..active_list.len() {
+                if active_list[i] == active_list[j] {
+                    return Err("لا يمكن تعيين نفس الاختصار العالمي لأكثر من إجراء.".to_string());
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -265,19 +318,8 @@ pub fn hotkeys_rebind(
     ensure_main_window(&window)?;
     let clean_config = normalize_hotkeys_config(&config);
 
-    // Reject duplicate non-empty shortcuts across slots before touching OS bindings
-    let active_list: Vec<String> = HotkeyAction::ALL
-        .iter()
-        .filter_map(|a| get_binding_from_config(&clean_config, *a))
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
-    for i in 0..active_list.len() {
-        for j in (i + 1)..active_list.len() {
-            if active_list[i] == active_list[j] {
-                return Err("لا يمكن تعيين نفس الاختصار العالمي لأكثر من إجراء.".to_string());
-            }
-        }
-    }
+    // Validate syntax and reject duplicate parsed shortcuts across slots before touching OS bindings
+    validate_hotkeys_config(&clean_config)?;
 
     #[cfg(desktop)]
     {
@@ -355,5 +397,62 @@ mod tests {
         assert!(json.get("waylandWarning").and_then(|v| v.as_bool()).is_some());
         assert_eq!(json["slots"][0]["slot"], "toggleWindow");
         assert_eq!(json["slots"][0]["registered"], true);
+        assert_eq!(json["slots"].as_array().map(|a| a.len()), Some(4));
+        assert_eq!(json["slots"][3]["slot"], "openQadaa");
+        assert_eq!(json["config"]["openQadaa"], "Ctrl+Alt+,");
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn shortcut_parser_accepts_all_ts_mapped_punctuation_keys_and_rejects_aliases() {
+        let keys = [
+            ",", ".", "/", ";", "'", "[", "]", "-", "=", "`", "\\",
+        ];
+        for key in keys {
+            let expr = format!("Ctrl+Alt+{key}");
+            assert!(
+                Shortcut::from_str(&expr).is_ok(),
+                "Expected global-hotkey Shortcut::from_str to accept {expr}"
+            );
+        }
+
+        // Duplicate alias rejection (`Ctrl+Alt+,` vs `Ctrl+Alt+Comma`)
+        let dup_cfg = DesktopHotkeysConfig {
+            toggle_window: Some("Ctrl+Alt+Comma".to_string()),
+            open_now: Some("Ctrl+Alt+N".to_string()),
+            open_one_glance: Some("Ctrl+Alt+G".to_string()),
+            open_qadaa: Some("Ctrl+Alt+,".to_string()),
+        };
+        assert!(validate_hotkeys_config(&dup_cfg).is_err());
+
+        // Invalid syntax rejection
+        let bad_cfg = DesktopHotkeysConfig {
+            open_qadaa: Some("Ctrl+Alt+NotARealKey".to_string()),
+            ..DesktopHotkeysConfig::default()
+        };
+        assert!(validate_hotkeys_config(&bad_cfg).is_err());
+    }
+
+    #[test]
+    fn legacy_prefs_upgrade_preserves_custom_bindings_and_clears_only_colliding_default_qadaa() {
+        // Legacy file without openQadaa where user kept non-colliding custom keys
+        let legacy_ok = r#"{"hotkeys":{"toggleWindow":"Ctrl+Shift+1","openNow":"Ctrl+Shift+2","openOneGlance":"Ctrl+Shift+3"}}"#;
+        let loaded_ok = crate::prefs::load_prefs_from_json_str(legacy_ok);
+        assert_eq!(loaded_ok.hotkeys.toggle_window.as_deref(), Some("Ctrl+Shift+1"));
+        assert_eq!(loaded_ok.hotkeys.open_qadaa.as_deref(), Some("Ctrl+Alt+,"));
+
+        // Legacy file without openQadaa where user already bound toggleWindow to Ctrl+Alt+Comma
+        let legacy_collide = r#"{"hotkeys":{"toggleWindow":"Ctrl+Alt+Comma","openNow":"Ctrl+Shift+2","openOneGlance":"Ctrl+Shift+3"}}"#;
+        let loaded_collide = crate::prefs::load_prefs_from_json_str(legacy_collide);
+        assert_eq!(
+            loaded_collide.hotkeys.toggle_window.as_deref(),
+            Some("Ctrl+Alt+Comma")
+        );
+        assert_eq!(loaded_collide.hotkeys.open_qadaa, None);
+
+        // Explicit openQadaa in JSON is NOT silently cleared by deserialize/load
+        let explicit_dup = r#"{"hotkeys":{"toggleWindow":"Ctrl+Alt+,","openNow":"Ctrl+Alt+N","openOneGlance":"Ctrl+Alt+G","openQadaa":"Ctrl+Alt+,"}}"#;
+        let loaded_explicit = crate::prefs::load_prefs_from_json_str(explicit_dup);
+        assert_eq!(loaded_explicit.hotkeys.open_qadaa.as_deref(), Some("Ctrl+Alt+,"));
     }
 }

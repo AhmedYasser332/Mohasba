@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
+import { APP_VERSION, compareSemver } from '@/domain';
+import { useMohasba } from '../../store/mohasba-provider';
 import type { DesktopPrefs } from '../../runtime/tauri/tauri-desktop-prefs';
 import {
   checkDesktopUpdatesNow,
@@ -27,15 +29,24 @@ export function DesktopUpdatesCard({
   onPersistPrefs,
   onStatusMessage,
 }: DesktopUpdatesCardProps) {
+  const { serverVersion } = useMohasba();
   const [checking, setChecking] = useState(false);
 
   const handleManualCheck = async () => {
     if (!isTauri || checking) return;
     setChecking(true);
     try {
-      const st = await checkDesktopUpdatesNow();
+      const st = await checkDesktopUpdatesNow(true);
       if (st.state === 'up_to_date') {
-        onStatusMessage?.('أنت تستخدم أحدث إصدار من تطبيق سطح المكتب.');
+        if (serverVersion && compareSemver(serverVersion, APP_VERSION) > 0) {
+          onStatusMessage?.(
+            `الإصدار المثبّت حالياً v${APP_VERSION} — تم تحديث الخادم إلى v${serverVersion} وجارٍ تجهيز حزمة سطح المكتب، أعد الفحص بعد دقائق.`,
+          );
+        } else {
+          onStatusMessage?.(
+            `أنت تستخدم أحدث إصدار من تطبيق سطح المكتب (v${APP_VERSION}).`,
+          );
+        }
       } else if (st.state === 'unsupported_package') {
         onStatusMessage?.(
           'التحديث التلقائي غير مُفعّل في هذه الحزمة — راجع صفحة الإصدارات على GitHub.',

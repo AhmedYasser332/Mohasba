@@ -19,6 +19,7 @@ const MAIN_COMMANDS: &[&str] = &[
     "window_set_zoom",
     "window_toggle_fullscreen",
     "window_handle_escape",
+    "window_report_view_context",
     "window_enter_compact_now",
     "window_exit_compact_now",
     "get_scheduler_session_epoch",

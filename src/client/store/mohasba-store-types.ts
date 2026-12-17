@@ -151,7 +151,10 @@ export interface MohasbaContextValue {
   storageErrorMessage: string | null;
   retryBoot: () => void;
   currentUser: AuthUser | null;
+  /** Authoritative local client version compiled into this Web/Desktop/Android bundle. */
   appVersion: string;
+  /** Latest server version reported reactively by `/api/bootstrap` or `X-Mohasba-App-Version`. */
+  serverVersion: string | null;
   webPushConfigured: boolean;
   epochMismatch: { serverWorkspaceEpoch: number } | null;
   resolveEpochMismatch: (

@@ -1,6 +1,13 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { APP_VERSION, compareSemver } from '@/domain';
+import { useMohasba } from '../../../store/mohasba-provider';
+import {
+  emitAndroidUpdateResult,
+  getLastAndroidUpdateResult,
+  subscribeAndroidUpdateResult,
+} from '../../../runtime/client-update-bus';
 import {
   checkAndroidApkUpdate,
   downloadAndVerifyAndroidApk,
@@ -21,14 +28,23 @@ export function AndroidUpdatesCard({
   capabilities,
   onStatusMessage,
 }: AndroidUpdatesCardProps) {
+  const { serverVersion } = useMohasba();
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [checkResult, setCheckResult] =
-    useState<NativeAndroidUpdateCheckResult | null>(null);
+    useState<NativeAndroidUpdateCheckResult | null>(() =>
+      getLastAndroidUpdateResult(),
+    );
   const [verifiedSha, setVerifiedSha] = useState<string | null>(null);
   const [needsUnknownSources, setNeedsUnknownSources] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeAndroidUpdateResult((next) => {
+      setCheckResult(next);
+    });
+  }, []);
 
   const isSelfUpdaterEnabled = Boolean(capabilities?.enabled);
 
@@ -40,8 +56,17 @@ export function AndroidUpdatesCard({
     try {
       const res = await checkAndroidApkUpdate();
       setCheckResult(res);
+      emitAndroidUpdateResult(res);
       if (res && !res.updateAvailable && !res.incompatibleSdk) {
-        onStatusMessage?.('تطبيق أندرويد محدّث بالفعل على آخر إصدار.');
+        if (serverVersion && compareSemver(serverVersion, APP_VERSION) > 0) {
+          onStatusMessage?.(
+            `الإصدار المثبّت حالياً v${APP_VERSION} — تم تحديث الخادم إلى v${serverVersion} وجارٍ تجهيز حزمة أندرويد، أعد الفحص بعد دقائق.`,
+          );
+        } else {
+          onStatusMessage?.(
+            `تطبيق أندرويد محدّث بالفعل على آخر إصدار (v${APP_VERSION}).`,
+          );
+        }
       }
     } catch (err) {
       const msg =

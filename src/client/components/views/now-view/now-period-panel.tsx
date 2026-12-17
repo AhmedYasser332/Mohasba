@@ -25,6 +25,7 @@ import { IconCheckAll, IconMoreDots, IconMosque } from '../../icons';
 import { PeriodCountdown } from '../../period-countdown';
 import { Tooltip } from '../../tooltip';
 import type { RenamingTarget } from './now-view-types';
+import { describePeriodWindowOffsetsAr } from './period-offset-hint';
 
 interface NowGroupBulkDoneButtonProps {
   period: Period;
@@ -309,6 +310,11 @@ export function NowPeriodPanel({
         })
     : 0;
 
+  const periodOffsetHint =
+    period.side === 'TIME_BOUND' && periodWindow
+      ? describePeriodWindowOffsetsAr(period, settings, selectedDate)
+      : null;
+
   const isRenamingPeriod =
     renamingTarget?.kind === 'period' && renamingTarget.id === period.id;
   const isMosqueBusy = bulkBusyKey === `mosque:${period.id}`;
@@ -359,7 +365,10 @@ export function NowPeriodPanel({
       }
       aria-label={`أعمال ${period.title}`}
     >
-      <div className="window-header">
+      <div
+        className="window-header"
+        data-tour={!isFullDayItem ? 'now-period-header' : undefined}
+      >
         <div className="window-header-start">
           {isRenamingPeriod ? (
             <span className="inline-rename-wrap">
@@ -451,6 +460,20 @@ export function NowPeriodPanel({
                 />
               ) : (
                 <span className="window-countdown">{timeStatusText}</span>
+              )}
+              {periodOffsetHint && (
+                <Tooltip
+                  content={periodOffsetHint.tooltipTitle}
+                  description={periodOffsetHint.tooltipDescription}
+                >
+                  <span
+                    className="panel-meta nums"
+                    data-testid="period-offset-hint"
+                    style={{ fontSize: '0.72rem', opacity: 0.85, cursor: 'help' }}
+                  >
+                    ({periodOffsetHint.shortLabel})
+                  </span>
+                </Tooltip>
               )}
             </div>
           ) : (
@@ -590,7 +613,10 @@ export function NowPeriodPanel({
           <span>أتممت جميع أعمال هذه الفترة — لا يوجد متبقٍ</span>
         </div>
       ) : (
-        <div className="action-list">
+        <div
+          className="action-list"
+          data-tour={!isFullDayItem ? 'now-logging' : undefined}
+        >
           {visiblePeriodActions.map((act, idx) => (
             <React.Fragment key={act.id}>
               {renderActionRow(act, { isFirstInPanel: idx === 0 })}

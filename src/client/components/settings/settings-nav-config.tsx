@@ -409,12 +409,14 @@ export const NAV_SECTIONS: readonly NavSectionDefinition[] = [
 export function SettingsVersionFooter({
   variant,
   displayVersion,
+  serverAheadVersion,
   isOnline,
   onOpenChangelog,
   onCheckForUpdates,
 }: {
   variant: 'desktop' | 'mobile';
   displayVersion: string;
+  serverAheadVersion?: string | null;
   isOnline: boolean;
   onOpenChangelog?: () => void;
   onCheckForUpdates?: () => void;
@@ -432,6 +434,14 @@ export function SettingsVersionFooter({
         <span className="settings-version-title">
           جدول المحاسبة · <bdi dir="ltr">v{displayVersion}</bdi>
         </span>
+        {serverAheadVersion && (
+          <span
+            className="panel-meta nums"
+            data-testid={`settings-server-ahead-${variant}`}
+          >
+            يتوفر على الخادم <bdi dir="ltr">v{serverAheadVersion}</bdi>
+          </span>
+        )}
       </div>
       <div className="settings-version-actions">
         <button

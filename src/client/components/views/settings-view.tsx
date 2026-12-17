@@ -13,6 +13,7 @@ import React, {
 import {
   APP_VERSION,
   AR_STRINGS,
+  compareSemver,
   DEFAULT_KEYBOARD_SHORTCUTS,
   normalizeShortcutChord,
   resolveEffectiveShortcuts,
@@ -140,6 +141,7 @@ export function SettingsView({
   const {
     currentUser,
     appVersion,
+    serverVersion,
     isOnline,
     settings,
     periods,
@@ -526,6 +528,10 @@ export function SettingsView({
   };
 
   const displayVersion = appVersion || APP_VERSION;
+  const serverAheadVersion =
+    serverVersion && compareSemver(serverVersion, displayVersion) > 0
+      ? serverVersion
+      : null;
   const showMobileHome = isCompactViewport && mobileView === 'home';
 
   return (
@@ -558,6 +564,7 @@ export function SettingsView({
               <SettingsVersionFooter
                 variant="mobile"
                 displayVersion={displayVersion}
+                serverAheadVersion={serverAheadVersion}
                 isOnline={isOnline}
                 onOpenChangelog={onOpenChangelog}
                 onCheckForUpdates={onCheckForUpdates}
@@ -602,6 +609,7 @@ export function SettingsView({
                   <SettingsVersionFooter
                     variant="desktop"
                     displayVersion={displayVersion}
+                    serverAheadVersion={serverAheadVersion}
                     isOnline={isOnline}
                     onOpenChangelog={onOpenChangelog}
                     onCheckForUpdates={onCheckForUpdates}

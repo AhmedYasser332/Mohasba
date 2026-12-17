@@ -104,6 +104,7 @@ pub fn show_and_focus_main(app: &AppHandle) {
             .state::<AppDesktopState>()
             .pending_maximize
             .swap(false, Ordering::SeqCst)
+            && !window.is_fullscreen().unwrap_or(false)
         {
             let _ = window.maximize();
         }
@@ -133,8 +134,18 @@ pub fn toggle_main_window(app: &AppHandle) {
         }
 
         if is_visible && !is_minimized && is_focused {
-            flush_visible_geometry_sync(&app_handle);
-            let _ = window.hide();
+            if let Some(guard) = TransitionGuard::try_acquire(&desktop_state) {
+                let reverted = crate::window_controls::revert_forced_fullscreen_locked(
+                    &guard,
+                    &app_handle,
+                    &window,
+                    &desktop_state,
+                );
+                if !reverted && !window.is_fullscreen().unwrap_or(false) {
+                    flush_visible_geometry_sync(&app_handle);
+                }
+                let _ = window.hide();
+            }
         } else {
             show_and_focus_main(&app_handle);
         }
@@ -179,6 +190,13 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         app,
         "tray_open_one_glance",
         "فتح «نظرة واحدة»",
+        true,
+        None::<&str>,
+    )?;
+    let open_qadaa = MenuItem::with_id(
+        app,
+        "tray_open_qadaa",
+        "فتح «القضاء»",
         true,
         None::<&str>,
     )?;
@@ -229,6 +247,7 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &open_main,
             &open_now,
             &open_glance,
+            &open_qadaa,
             &quick_sub,
             &mute_item,
             &sep2,
@@ -376,6 +395,16 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                         app,
                         DesktopAction {
                             kind: "open_one_glance".to_string(),
+                            deep_link_url: None,
+                        },
+                    );
+                }
+                "tray_open_qadaa" => {
+                    open_full_main(app);
+                    queue_and_emit_desktop_action(
+                        app,
+                        DesktopAction {
+                            kind: "open_qadaa".to_string(),
                             deep_link_url: None,
                         },
                     );
