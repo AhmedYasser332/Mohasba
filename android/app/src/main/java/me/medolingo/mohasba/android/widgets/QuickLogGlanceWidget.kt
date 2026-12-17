@@ -87,6 +87,8 @@ private val WidgetInkInverse = ColorProvider(day = Color(0xFFFFFFFF), night = Co
 private val WidgetAccentInk = ColorProvider(day = Color(0xFF0F5257), night = Color(0xFF5BB5AB))
 private val WidgetWarnInk = ColorProvider(day = Color(0xFF9A5B13), night = Color(0xFFE5B567))
 
+private fun rtl(text: String): String = "\u2067$text\u2069"
+
 @Composable
 private fun QuickLogContent(
     context: Context,
@@ -136,11 +138,13 @@ private fun QuickLogContent(
         ) {
             Column(modifier = GlanceModifier.defaultWeight().clickable(openNowAction)) {
                 Text(
-                    text = if (privacyMode) {
-                        if (active != null) "فترة حالية" else "خارج وقت الفترة"
-                    } else {
-                        active?.title ?: (next?.let { "القادم: ${it.title}" } ?: "لا توجد فترة حالية")
-                    },
+                    text = rtl(
+                        if (privacyMode) {
+                            if (active != null) "فترة حالية" else "خارج وقت الفترة"
+                        } else {
+                            active?.title ?: (next?.let { "القادم: ${it.title}" } ?: "لا توجد فترة حالية")
+                        },
+                    ),
                     style = TextStyle(
                         color = WidgetInkPrimary,
                         fontSize = 14.sp,
@@ -151,7 +155,7 @@ private fun QuickLogContent(
                 val hijri = active?.hijriLabel ?: next?.hijriLabel
                 if (horizon.showHijriDate && !hijri.isNullOrBlank()) {
                     Text(
-                        text = hijri,
+                        text = rtl(hijri),
                         style = TextStyle(color = WidgetInkSecondary, fontSize = 11.sp),
                         maxLines = 1,
                     )
@@ -208,7 +212,7 @@ private fun QuickLogContent(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "تم المسجد (${resolved.remainingBulkMosqueActionIds.size})",
+                                text = rtl("تم المسجد (${resolved.remainingBulkMosqueActionIds.size})"),
                                 style = TextStyle(
                                     color = WidgetAccentInk,
                                     fontSize = 11.sp,
@@ -230,7 +234,7 @@ private fun QuickLogContent(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "✓ تم الكل (${resolved.remainingBulkPeriodActionIds.size})",
+                                text = rtl("✓ تم الكل (${resolved.remainingBulkPeriodActionIds.size})"),
                                 style = TextStyle(
                                     color = WidgetInkInverse,
                                     fontSize = 11.sp,
@@ -340,7 +344,7 @@ private fun QuickLogContent(
                                 .padding(horizontal = 4.dp),
                         ) {
                             Text(
-                                text = item.action.title,
+                                text = rtl(item.action.title),
                                 style = TextStyle(
                                     color = WidgetInkPrimary,
                                     fontSize = 13.sp,
@@ -357,7 +361,7 @@ private fun QuickLogContent(
                             }
                             if (sub.isNotEmpty()) {
                                 Text(
-                                    text = sub,
+                                    text = rtl(sub),
                                     style = TextStyle(color = WidgetInkSecondary, fontSize = 10.sp),
                                     maxLines = 1,
                                 )

@@ -1,0 +1,24 @@
+# Proposal — `v2.4.1` Android Shell Polish, Safe-Area Insets & Widget Previews
+
+## Proposal / Impact
+Following the first real-device Android installation of `v2.4.0` (Xiaomi MIUI/HyperOS with 3-button system navigation), three native Android UX polish defects were observed and confirmed with screenshots:
+1. **Top White ActionBar + Default Capacitor Splash Bar:** Calling `enableEdgeToEdge()` in `MainActivity.kt:25` before `super.onCreate(savedInstanceState)` forces `PhoneWindow.installDecor()` while `MainActivity` still carries `@style/AppTheme.NoActionBarLaunch` (`styles.xml:19-21`, parent `Theme.SplashScreen`, lacking `windowActionBar=false`/`windowNoTitle=true` and setting `android:background="@drawable/splash"` to Capacitor's default white/blue splash image). Consequently, Android locks a permanent white ActionBar with Capacitor's blue wave and truncated title `"جده..."` at the top of the window.
+2. **Bottom 3-Button Navigation Bar Overlap:** With `viewport-fit=cover` in `src/native-app/index.html:7` and `initialViewportFitValueHint: 'cover'` in `capacitor.config.ts:25`, Capacitor 8's `SystemBars.java:193-222` switches WebView `>= 140` into passthrough mode (`decorView.setPadding(0,0,0,0)`), causing scrollable pages (notably the Login screen legal footer `"سياسة الخصوصية | شروط الاستخدام | الدعم"`) to draw directly behind Android's 3-button system navigation bar.
+3. **Missing Widget Previews & Truncated Identical Labels in Launcher Picker:** `widget_quick_log_info.xml` and `widget_compact_status_info.xml` omit both `android:previewImage` and `android:previewLayout`, and both labels start with `"جدول المحاسبة — ..."` which truncates identically to `"جدول المحاس..."` on MIUI/HyperOS.
+4. **R8 Minification Cross-Wiring / Missing Glance Keep Rules (`proguard-rules.pro`):** In `minifyEnabled true` release builds, `android/app/proguard-rules.pro` keeps `ActionCallback` but omits explicit `-keep` rules for `GlanceAppWidget` and `GlanceAppWidgetReceiver` subclasses, allowing R8 to obfuscate/mis-map widget provider identities across the two Glance widgets (`QuickLogGlanceWidget` vs `CompactStatusGlanceWidget`).
+5. **Arabic BiDi Reversal on English-Locale Android Phones:** Real-device screenshots on an English-OS phone showed Hijri dates (`رجب 1448 هـ 8`) and targets (`أذكار 3`, `دقيقة 20`) visually reversed inside Glance widgets because Android uses LTR direction when OS locale is English.
+
+## Scope & Decisions (User-Confirmed)
+- **Unified Release Model (Option 2):** Ship as unified `v2.4.1` (`versionCode 20401`) across all 5 version manifests.
+- **Zero Backend / DB Changes:** Pure Android shell/theme/resources + native Vite shell HTML/Capacitor config + 5-way version bump. Zero diff to `ntfy-section.tsx` or `/api/cron/tick`.
+- **No New Runtime Dependencies:** Uses existing AndroidX AppCompat/Glance, Capacitor 8 `SystemBars`, and local Playwright (devDependency) in a reproducible asset script for crisp Arabic widget preview PNGs.
+
+## Risks, Edge Cases & Mitigations
+- **Risk 1: Dark/Light Status & Navigation Bar Flash on Cold Start or App Theme Toggle**
+  - *Mitigation:* Define `@color/mohasba_window_bg` (`#F3F5F6` in `values/colors.xml`, `#191919` in `values-night/colors.xml`) on both `AppTheme.NoActionBarLaunch` and `AppTheme.NoActionBar`, AND sync Capacitor `SystemBars.setStyle()` from the app's active `data-theme` so status/nav icons always remain high-contrast.
+- **Risk 2: Double-Padding or IME Keyboard Resize Regression**
+  - *Mitigation:* Removing `viewport-fit=cover` from `src/native-app/index.html` and `initialViewportFitValueHint` from `capacitor.config.ts` delegates `systemBars` + `displayCutout` + `ime` padding directly to Capacitor 8 `SystemBars.java:226-246` (`v.setPadding(left, top, right, keyboardVisible ? imeInsets.bottom : systemBarsInsets.bottom)`), which sets `--safe-area-inset-*` to `0px` on Android (zero double padding) while leaving iOS PWA `env(safe-area-inset-*)` untouched (`src/app/layout.tsx` untouched).
+- **Risk 3: Launcher Preview Compatibility Across OEMs (MIUI/HyperOS, OneUI, Pixel)**
+  - *Mitigation:* Provide BOTH high-resolution PNG `android:previewImage` (`@drawable/widget_preview_quick_log` & `@drawable/widget_preview_compact_status` rendered with bundled Readex Pro Arabic font) AND API 31+ `android:previewLayout` (`@layout/widget_preview_quick_log` & `@layout/widget_preview_compact_status` using RemoteViews-safe views only) so every Android 7–16 OEM launcher displays an authentic preview.
+- **Risk 4: Existing Unit Tests Pinning `2.4.0`**
+  - *Mitigation:* Update `src/domain/changelog.ts` (`v2.4.1` patch release entry), `tests/domain/changelog.test.ts`, and verify 5-way version parity (`package.json`, `changelog.ts`, `tauri.conf.json`, `Cargo.toml`/`Cargo.lock`, `android/app/build.gradle`).

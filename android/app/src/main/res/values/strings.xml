@@ -4,8 +4,8 @@
     <string name="title_activity_main">جدول المحاسبة</string>
     <string name="package_name">me.medolingo.mohasba.android</string>
     <string name="custom_url_scheme">mohasba</string>
-    <string name="widget_quick_log_label">جدول المحاسبة — تسجيل سريع</string>
+    <string name="widget_quick_log_label">تسجيل سريع</string>
     <string name="widget_quick_log_desc">عرض الفترة الحالية وتسجيل الأعمال بضغطة واحدة</string>
-    <string name="widget_compact_status_label">جدول المحاسبة — حالة مختصرة</string>
+    <string name="widget_compact_status_label">حالة مختصرة</string>
     <string name="widget_compact_status_desc">عداد الفترة الحالية والتاريخ الهجري مع وضع الخصوصية</string>
 </resources>

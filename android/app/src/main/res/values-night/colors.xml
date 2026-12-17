@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="mohasba_window_bg">#191919</color>
     <color name="widget_chronometer_ink">#5BB5AB</color>
+    <color name="widget_preview_bg">#202020</color>
+    <color name="widget_preview_subtle">#262626</color>
+    <color name="widget_preview_accent">#155E63</color>
+    <color name="widget_preview_accent_soft">#1B3437</color>
+    <color name="widget_preview_ink_primary">#E3E3E3</color>
+    <color name="widget_preview_ink_secondary">#9E9E9E</color>
+    <color name="widget_preview_accent_ink">#5BB5AB</color>
+    <color name="widget_preview_warn_ink">#E5B567</color>
 </resources>

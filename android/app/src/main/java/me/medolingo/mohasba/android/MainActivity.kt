@@ -4,7 +4,6 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.enableEdgeToEdge
 import com.getcapacitor.BridgeActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +21,7 @@ import me.medolingo.mohasba.android.updater.MohasbaAppUpdaterPlugin
 
 class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        setTheme(R.style.AppTheme_NoActionBar)
         registerPlugin(MohasbaSecureStoragePlugin::class.java)
         registerPlugin(MohasbaWidgetBridgePlugin::class.java)
         registerPlugin(MohasbaAlarmSchedulerPlugin::class.java)

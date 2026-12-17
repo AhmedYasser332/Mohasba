@@ -1,7 +1,7 @@
-# System Map — Mohasba Tracker v2 (`جدول المحاسبة`, Baseline `v2.4.0`)
+# System Map — Mohasba Tracker v2 (`جدول المحاسبة`, Baseline `v2.4.1`)
 
 - **Project:** Mohasba Tracker v2 (`جدول المحاسبة`) — Open-Source, Self-Hostable, Offline-First Arabic RTL PWA, Native Desktop App (`Tauri v2` Windows/Linux/macOS), and Native Android App (`Capacitor 8` + `Jetpack Glance` Widgets + Doze-Resistant Offline Alarms) for personal & invite-only friend-group daily Islamic worship and habit accountability.
-- **Baseline Version:** `v2.4.0` (Lane 3 Native Android App, Interactive Glance Widgets, Offline Direct-Boot Alarms & Cross-Device `Synced Dismiss` completed `2026-12-16`, built atop `v2.3.3` baseline)
+- **Baseline Version:** `v2.4.1` (Lane 3 Android Shell Theme/Insets, R8 Glance Widget Isolation, BiDi & Widget Previews completed `2026-12-17`, built atop `v2.4.0` baseline)
 - **Authoritative Pre-Baseline Specs:** [docs/00-discovery-qa.md](../00-discovery-qa.md), [docs/01-requirements.md](../01-requirements.md), [docs/02-ux-design-system.md](../02-ux-design-system.md), [docs/02b-anti-ai-slop-guide.md](../02b-anti-ai-slop-guide.md), [docs/03-architecture.md](../03-architecture.md), [docs/04-data-and-security.md](../04-data-and-security.md), [docs/04b-sql-vs-app-best-practices.md](../04b-sql-vs-app-best-practices.md), [docs/07-roadmap.md](../07-roadmap.md), and [docs/project-state.legacy.md](../project-state.legacy.md).
 
 ---

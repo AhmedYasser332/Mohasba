@@ -74,6 +74,8 @@ private val CompactInkPrimary = ColorProvider(day = Color(0xFF11161A), night = C
 private val CompactInkSecondary = ColorProvider(day = Color(0xFF526068), night = Color(0xFF9E9E9E))
 private val CompactAccentInk = ColorProvider(day = Color(0xFF0F5257), night = Color(0xFF5BB5AB))
 
+private fun rtlCompact(text: String): String = "\u2067$text\u2069"
+
 @Composable
 private fun CompactStatusContent(
     context: Context,
@@ -116,7 +118,7 @@ private fun CompactStatusContent(
 
         if (horizon.showHijriDate && !hijri.isNullOrBlank()) {
             Text(
-                text = hijri,
+                text = rtlCompact(hijri),
                 style = TextStyle(color = CompactInkSecondary, fontSize = 10.sp),
                 maxLines = 1,
             )
@@ -124,11 +126,13 @@ private fun CompactStatusContent(
         }
 
         Text(
-            text = if (privacy) {
-                if (active != null) "الحالة الحالية" else "القادم"
-            } else {
-                active?.title ?: next?.title ?: "المحاسبة"
-            },
+            text = rtlCompact(
+                if (privacy) {
+                    if (active != null) "الحالة الحالية" else "القادم"
+                } else {
+                    active?.title ?: next?.title ?: "المحاسبة"
+                },
+            ),
             style = TextStyle(
                 color = CompactInkPrimary,
                 fontSize = 13.sp,
@@ -149,11 +153,13 @@ private fun CompactStatusContent(
         ) {
             val remCount = resolved.remainingItems.size
             Text(
-                text = when {
-                    active == null -> "افتح الآن"
-                    remCount == 0 -> "✓ مكتمل"
-                    else -> "متبقي $remCount"
-                },
+                text = rtlCompact(
+                    when {
+                        active == null -> "افتح الآن"
+                        remCount == 0 -> "✓ مكتمل"
+                        else -> "متبقي $remCount"
+                    },
+                ),
                 style = TextStyle(
                     color = CompactAccentInk,
                     fontSize = 12.sp,

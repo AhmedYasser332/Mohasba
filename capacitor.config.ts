@@ -22,7 +22,7 @@ const config: CapacitorConfig = {
   },
   plugins: {
     SystemBars: {
-      initialViewportFitValueHint: 'cover',
+      insetsHandling: 'native',
     },
   },
 };

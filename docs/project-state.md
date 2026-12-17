@@ -2,10 +2,10 @@
 
 > **Managed by Start-From-Scratch Plugin.** Authoritative approvals, hashes, and policies are stored outside the workspace to prevent drift.
 
-- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.4.0)
+- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.4.1)
 - **Classification:** Rigor `standard` | Governance `balanced` | Risk Overlays: none
 - **Active Track:** `none`
-- **Last Action:** Promoted MVP to active Post-MVP baseline (2.4.0).
+- **Last Action:** Promoted MVP to active Post-MVP baseline (2.4.1).
 
 ## Active Tracks
 - None (ready to launch a new Post-MVP lane).
@@ -17,3 +17,4 @@
 - `lane3-v232-desktop-ergonomics-quick-now` (archived) — v2.3.2 Desktop Ergonomics, Quick-Now Overlay & Brand Icon -> `docs/changes/archive/2026-12-14-v232-desktop-ergonomics-quick-now`
 - `lane3-v233-compact-now-and-toast-ux` (archived) — v2.3.3 CompactNow Quick-Entry Ergonomics & Non-Blocking Feedback Toasts -> `docs/changes/archive/2026-12-15-v233-compact-now-and-toast-ux`
 - `lane3-v24-android-capacitor-app` (archived) — v2.4 Native Android App (Capacitor 8 + Jetpack Glance Widgets + Offline Alarms) -> `docs/changes/archive/2026-12-16-v24-android-capacitor-app`
+- `lane3-v241-android-shell-and-widget-previews` (archived) — v2.4.1 Android Shell Polish, Safe-Area Insets & Widget Previews -> `docs/changes/archive/2026-12-17-v241-android-shell-and-widget-previews`

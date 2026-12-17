@@ -339,5 +339,34 @@ export function CapacitorRuntimeBridge({
     logs,
   ]);
 
+  // 5. Keep Android status/navigation bar icon contrast aligned with active app theme (light/dark)
+  useEffect(() => {
+    if (!isCapacitorNativeRuntime() || typeof document === 'undefined') return;
+    const syncBars = () => {
+      const isDark = document.documentElement.dataset.theme === 'dark';
+      const systemBars = (
+        window as unknown as {
+          Capacitor?: {
+            Plugins?: {
+              SystemBars?: {
+                setStyle?: (opts: { style: 'DARK' | 'LIGHT' }) => Promise<void>;
+              };
+            };
+          };
+        }
+      ).Capacitor?.Plugins?.SystemBars;
+      void systemBars?.setStyle?.({ style: isDark ? 'DARK' : 'LIGHT' })?.catch(() => {});
+    };
+    syncBars();
+    const observer = new MutationObserver(syncBars);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
   return null;
 }
