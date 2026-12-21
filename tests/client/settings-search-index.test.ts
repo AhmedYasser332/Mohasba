@@ -48,16 +48,16 @@ describe('settings-search-index (v2.3.1)', () => {
   });
 
   it('respects capability flags (desktopOnly, desktopRuntimeOnly, webOnly, ownerOnly)', () => {
-    // Mobile web hides desktopOnly & desktopRuntimeOnly, keeps webOnly (ntfy)
+    // Mobile web hides desktopOnly & desktopRuntimeOnly, keeps webOnly (notifications)
     const mobileCrosshair = searchSettingsIndex('تظليل', defaultMobileWebCaps);
     expect(mobileCrosshair.some((r) => r.id === 'pref-crosshair')).toBe(false);
 
-    const mobileNtfy = searchSettingsIndex('متعددة الفترات', defaultMobileWebCaps);
-    const ntfyLastOnly = mobileNtfy.find(
-      (r) => r.id === 'ntfy-multi-bound-last-only',
+    const mobileNotifications = searchSettingsIndex('متعددة الفترات', defaultMobileWebCaps);
+    const lastOnly = mobileNotifications.find(
+      (r) => r.id === 'notifications-multi-bound-last-only',
     );
-    expect(ntfyLastOnly).toBeDefined();
-    expect(ntfyLastOnly?.targetSelector).toBe(
+    expect(lastOnly).toBeDefined();
+    expect(lastOnly?.targetSelector).toBe(
       '[data-testid="pref-ntfy-multi-bound-last-only"]',
     );
 
@@ -65,8 +65,8 @@ describe('settings-search-index (v2.3.1)', () => {
     const desktopCrosshair = searchSettingsIndex('تظليل', defaultDesktopCaps);
     expect(desktopCrosshair.some((r) => r.id === 'pref-crosshair')).toBe(true);
 
-    const desktopNtfy = searchSettingsIndex('قناة ntfy', defaultDesktopCaps);
-    expect(desktopNtfy.some((r) => r.sectionKey === 'ntfy')).toBe(false);
+    const desktopWebPush = searchSettingsIndex('web push', defaultDesktopCaps);
+    expect(desktopWebPush.some((r) => r.sectionKey === 'notifications')).toBe(false);
 
     // Owner-only filtered cleanly
     expect(
@@ -89,7 +89,7 @@ describe('settings-search-index (v2.3.1)', () => {
 });
 
 describe('resolveAccessibleSection', () => {
-  it('guards owner, desktop, ntfy, and shortcuts consistently', () => {
+  it('guards owner, desktop, notifications (and legacy ntfy alias), and shortcuts consistently', () => {
     const mobileWeb = {
       isOwner: false,
       isDesktopSurface: false,
@@ -99,7 +99,8 @@ describe('resolveAccessibleSection', () => {
     expect(resolveAccessibleSection('owner', mobileWeb)).toBe('general');
     expect(resolveAccessibleSection('desktop', mobileWeb)).toBe('general');
     expect(resolveAccessibleSection('shortcuts', mobileWeb)).toBe('general');
-    expect(resolveAccessibleSection('ntfy', mobileWeb)).toBe('ntfy');
+    expect(resolveAccessibleSection('notifications', mobileWeb)).toBe('notifications');
+    expect(resolveAccessibleSection('ntfy', mobileWeb)).toBe('notifications');
 
     // Half-screen Tauri desktop retains shortcuts & desktop!
     const halfScreenDesktop = {
@@ -112,6 +113,7 @@ describe('resolveAccessibleSection', () => {
     expect(resolveAccessibleSection('shortcuts', halfScreenDesktop)).toBe(
       'shortcuts',
     );
+    expect(resolveAccessibleSection('notifications', halfScreenDesktop)).toBe('alarms');
     expect(resolveAccessibleSection('ntfy', halfScreenDesktop)).toBe('alarms');
   });
 });

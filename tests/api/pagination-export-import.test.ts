@@ -157,9 +157,7 @@ describe('Slice 2: >1,000-row Keyset Pagination, Bootstrap, Export & Chunked Imp
     expect(bootFullRes.status).toBe(200);
     const bootFull = (await bootFullRes.json()) as {
       daily_logs: DailyLog[];
-      ntfy_configured: boolean;
     };
-    expect(bootFull.ntfy_configured).toBe(true);
     expect(bootFull.daily_logs).toHaveLength(1251);
     expect(
       bootFull.daily_logs.some(

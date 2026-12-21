@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { RolloverMode } from '@/domain/types';
 
 export type AlarmAckAction = 'dismissed' | 'snoozed' | 'completed';
 
@@ -9,6 +10,7 @@ export interface UserWidgetCacheEntry {
   completedPeriodKeys: Set<string> | null;
   completedRevision: number;
   completedExpiresAtMs: number | null;
+  rolloverMode: RolloverMode | null;
 }
 
 export interface AlarmAckCacheEntry {
@@ -28,17 +30,40 @@ const MAX_USER_WIDGET_ENTRIES = 5_000;
 const MAX_ALARM_ACK_ENTRIES = 5_000;
 const MAX_RATE_LIMIT_BUCKETS = 10_000;
 
-let processBootId = randomBytes(4).toString('hex');
-let globalRevisionSeq = 0;
-let alarmAckWriteSeq = 0;
+interface WidgetCacheGlobalState {
+  processBootId: string;
+  globalRevisionSeq: number;
+  announcementRev: number;
+  alarmAckWriteSeq: number;
+  userWidgetCache: Map<string, UserWidgetCacheEntry>;
+  alarmAckCache: Map<string, AlarmAckCacheEntry>;
+  rateLimitBuckets: Map<string, RateLimitBucket>;
+}
 
-const userWidgetCache = new Map<string, UserWidgetCacheEntry>();
-const alarmAckCache = new Map<string, AlarmAckCacheEntry>();
-const rateLimitBuckets = new Map<string, RateLimitBucket>();
+const WIDGET_CACHE_GLOBAL_SYMBOL = Symbol.for('mohasba.widgetCache.v1');
+
+function getState(): WidgetCacheGlobalState {
+  const g = globalThis as Record<symbol, WidgetCacheGlobalState | undefined>;
+  let state = g[WIDGET_CACHE_GLOBAL_SYMBOL];
+  if (!state) {
+    state = {
+      processBootId: randomBytes(4).toString('hex'),
+      globalRevisionSeq: 0,
+      announcementRev: 0,
+      alarmAckWriteSeq: 0,
+      userWidgetCache: new Map<string, UserWidgetCacheEntry>(),
+      alarmAckCache: new Map<string, AlarmAckCacheEntry>(),
+      rateLimitBuckets: new Map<string, RateLimitBucket>(),
+    };
+    g[WIDGET_CACHE_GLOBAL_SYMBOL] = state;
+  }
+  return state;
+}
 
 function nextGlobalRevision(): number {
-  globalRevisionSeq += 1;
-  return globalRevisionSeq;
+  const state = getState();
+  state.globalRevisionSeq += 1;
+  return state.globalRevisionSeq;
 }
 
 function setBoundedLru<K, V>(
@@ -59,12 +84,23 @@ function setBoundedLru<K, V>(
 }
 
 export function getWidgetCacheBootId(): string {
-  return processBootId;
+  return getState().processBootId;
+}
+
+export function getAnnouncementRevision(): number {
+  return getState().announcementRev;
+}
+
+export function bumpAnnouncementRevision(): number {
+  const state = getState();
+  state.announcementRev += 1;
+  return state.announcementRev;
 }
 
 export function getOrCreateUserWidgetEntry(
   userId: string,
 ): UserWidgetCacheEntry {
+  const { userWidgetCache } = getState();
   const existing = userWidgetCache.get(userId);
   if (existing) {
     userWidgetCache.delete(userId);
@@ -78,17 +114,27 @@ export function getOrCreateUserWidgetEntry(
     completedPeriodKeys: null,
     completedRevision: 0,
     completedExpiresAtMs: null,
+    rolloverMode: null,
   };
   setBoundedLru(userWidgetCache, userId, fresh, MAX_USER_WIDGET_ENTRIES);
   return fresh;
 }
 
+export function setUserRolloverModeCache(
+  userId: string,
+  rolloverMode: RolloverMode,
+): void {
+  const entry = getOrCreateUserWidgetEntry(userId);
+  entry.rolloverMode = rolloverMode;
+}
+
 /**
  * Atomically advances the user's process-wide monotonic revision counter and
- * clears cached ETag + completedPeriodKeys so no subsequent poll can receive
- * a stale 304 or stale period completion state.
+ * clears cached ETag + completedPeriodKeys + rolloverMode so no subsequent poll
+ * can receive a stale 304, stale period completion state, or stale rollover gate.
  */
 export function bumpUserWidgetRevision(userId: string): number {
+  const { userWidgetCache } = getState();
   const nextRev = nextGlobalRevision();
   const entry = userWidgetCache.get(userId);
   if (entry) {
@@ -98,6 +144,7 @@ export function bumpUserWidgetRevision(userId: string): number {
     entry.completedPeriodKeys = null;
     entry.completedRevision = 0;
     entry.completedExpiresAtMs = null;
+    entry.rolloverMode = null;
     userWidgetCache.delete(userId);
     userWidgetCache.set(userId, entry);
   } else {
@@ -111,6 +158,7 @@ export function bumpUserWidgetRevision(userId: string): number {
         completedPeriodKeys: null,
         completedRevision: 0,
         completedExpiresAtMs: null,
+        rolloverMode: null,
       },
       MAX_USER_WIDGET_ENTRIES,
     );
@@ -143,7 +191,9 @@ export function commitUserWidgetSnapshotCache(params: {
   nextTransitionMs: number;
   completedPeriodKeys: Set<string>;
   completedExpiresAtMs: number;
+  rolloverMode?: RolloverMode;
 }): boolean {
+  const { userWidgetCache } = getState();
   const entry = userWidgetCache.get(params.userId);
   if (!entry || entry.revision !== params.expectedRevision) {
     return false;
@@ -153,6 +203,9 @@ export function commitUserWidgetSnapshotCache(params: {
   entry.completedPeriodKeys = params.completedPeriodKeys;
   entry.completedRevision = params.expectedRevision;
   entry.completedExpiresAtMs = params.completedExpiresAtMs;
+  if (params.rolloverMode) {
+    entry.rolloverMode = params.rolloverMode;
+  }
   userWidgetCache.delete(params.userId);
   userWidgetCache.set(params.userId, entry);
   return true;
@@ -168,6 +221,7 @@ export function commitUserCompletedPeriodKeysCache(params: {
   completedPeriodKeys: Set<string>;
   completedExpiresAtMs: number;
 }): boolean {
+  const { userWidgetCache } = getState();
   const entry = userWidgetCache.get(params.userId);
   if (!entry || entry.revision !== params.expectedRevision) {
     return false;
@@ -219,6 +273,7 @@ export function getAlarmAckCache(
   alarmKey: string,
   nowMs: number = Date.now(),
 ): AlarmAckCacheEntry | null {
+  const { alarmAckCache } = getState();
   const key = makeAlarmAckCacheKey(userId, alarmKey);
   const entry = alarmAckCache.get(key);
   if (!entry) return null;
@@ -232,7 +287,7 @@ export function getAlarmAckCache(
 }
 
 export function getAlarmAckWriteSeq(): number {
-  return alarmAckWriteSeq;
+  return getState().alarmAckWriteSeq;
 }
 
 export function setAlarmAckCache(
@@ -240,9 +295,10 @@ export function setAlarmAckCache(
   alarmKey: string,
   entry: AlarmAckCacheEntry,
 ): void {
-  alarmAckWriteSeq += 1;
+  const state = getState();
+  state.alarmAckWriteSeq += 1;
   const key = makeAlarmAckCacheKey(userId, alarmKey);
-  setBoundedLru(alarmAckCache, key, entry, MAX_ALARM_ACK_ENTRIES);
+  setBoundedLru(state.alarmAckCache, key, entry, MAX_ALARM_ACK_ENTRIES);
 }
 
 /**
@@ -256,17 +312,18 @@ export function commitAlarmAckReadCache(
   entry: AlarmAckCacheEntry,
   expectedWriteSeq: number,
 ): boolean {
-  if (alarmAckWriteSeq !== expectedWriteSeq) {
+  const state = getState();
+  if (state.alarmAckWriteSeq !== expectedWriteSeq) {
     return false;
   }
   const key = makeAlarmAckCacheKey(userId, alarmKey);
-  setBoundedLru(alarmAckCache, key, entry, MAX_ALARM_ACK_ENTRIES);
+  setBoundedLru(state.alarmAckCache, key, entry, MAX_ALARM_ACK_ENTRIES);
   return true;
 }
 
 /**
  * Bounded in-memory fixed-window per-device rate limiter for zero-DB-hit
- * polling endpoints (`/api/widget/snapshot` and split GET/POST `/api/alarms/ack`).
+ * polling endpoints (`/api/widget/snapshot`, `/api/realtime/stream`, and `/api/alarms/ack`).
  */
 export function checkInMemoryRateLimit(params: {
   bucketKey: string;
@@ -274,6 +331,7 @@ export function checkInMemoryRateLimit(params: {
   windowMs: number;
   nowMs?: number;
 }): { allowed: boolean; retryAfterSec: number; remaining: number } {
+  const { rateLimitBuckets } = getState();
   const nowMs = params.nowMs ?? Date.now();
   const existing = rateLimitBuckets.get(params.bucketKey);
 
@@ -317,10 +375,12 @@ export function checkInMemoryRateLimit(params: {
  * Test-only reset helper for deterministic Vitest isolation.
  */
 export function resetWidgetCacheForTests(options?: { bootId?: string }): void {
-  userWidgetCache.clear();
-  alarmAckCache.clear();
-  rateLimitBuckets.clear();
-  globalRevisionSeq = 0;
-  alarmAckWriteSeq = 0;
-  processBootId = options?.bootId ?? randomBytes(4).toString('hex');
+  const state = getState();
+  state.userWidgetCache.clear();
+  state.alarmAckCache.clear();
+  state.rateLimitBuckets.clear();
+  state.globalRevisionSeq = 0;
+  state.announcementRev = 0;
+  state.alarmAckWriteSeq = 0;
+  state.processBootId = options?.bootId ?? randomBytes(4).toString('hex');
 }

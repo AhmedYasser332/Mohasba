@@ -1,4 +1,4 @@
-# Architectural Invariants & Protected Paths (Baseline `v2.4.2`)
+# Architectural Invariants & Protected Paths (Baseline `v2.5.0`)
 
 Any change violating these invariants or touching the protected paths below requires **Lane 3 (Architectural Evolution)** review (Mini-RFC `design.md`, targeted Stage 4/5/6 re-entry, Auto-OCD when forked, Adaptive Saturation `gemini-4-neon-high` + `Opus 5.5` review, and an immutable ADR).
 
@@ -13,15 +13,15 @@ Any change violating these invariants or touching the protected paths below requ
 2. **Server-Only Database & Default-Deny RLS:**
    - The browser and native clients NEVER talk directly to Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys.
    - All 22 PostgreSQL tables keep default-deny RLS (`anon` & `authenticated` get `401/403` / `42501`).
-   - All 28 atomic PostgreSQL RPCs MUST use `SECURITY INVOKER` + `SET search_path = ''` + `REVOKE ALL FROM PUBLIC, anon, authenticated` + `GRANT EXECUTE TO service_role`, with strictly **1 overload per RPC name** (zero `PGRST203` ambiguity).
-   - Every user-owned row is tenant-isolated via `user_id` and composite `(user_id, ...)` foreign keys; Owner Panel endpoints MUST structurally exclude friends' deeds, logs, notes, and `ntfy` plaintext.
+   - All 29 atomic PostgreSQL RPCs MUST use `SECURITY INVOKER` + `SET search_path = ''` + `REVOKE ALL FROM PUBLIC, anon, authenticated` + `GRANT EXECUTE TO service_role`, with strictly **1 overload per RPC name** (zero `PGRST203` ambiguity).
+   - Every user-owned row is tenant-isolated via `user_id` and composite `(user_id, ...)` foreign keys; Owner Panel endpoints MUST structurally exclude friends' deeds, logs, and notes.
 3. **Dual-Mode Auth, CORS, Token Storage, CSRF & SSRF Integrity:**
    - **Web Cookie Mode:** `mohasba_session` HMAC-SHA256 `v2` (`HttpOnly; Secure; SameSite=Lax`) validated against live `users.session_version` and `users.is_active`; MUST enforce same-origin CSRF (`verifyCsrf`) and standalone `415` JSON Content-Type validation.
    - **Native Bearer Mode (`v2.2+`):** Per-device tokens (`device_tokens`, SHA-256 hashed, cap `20` with LRU eviction) authenticated fail-closed whenever *any* `Authorization` header is present inside `guardAppRequest` (preserving `Bearer <CRON_SECRET>` on cron/health); isolated CORS in `src/proxy.ts` with exact Native origin allowlist and **zero `Access-Control-Allow-Credentials`**; Bearer responses MUST strip `Set-Cookie`.
    - **Client Token & Version Hygiene:** Native Bearer tokens MUST NEVER be persisted in `localStorage` or `IndexedDB` (`token-storage.ts` defaults to in-memory + `vite_native_dev` `sessionStorage`, overridden by OS Keyring / Android Keystore in `v2.3`/`v2.4`). `X-Mohasba-Client-Version` is sent strictly in Native mode so Web PWA tabs are never locked by `426 CLIENT_UPDATE_REQUIRED`; `426` pauses `OutboxEngine` non-destructively (`in_flight -> pending`, `0` attempt increment).
    - Password changes, recovery resets, `signout-all`, and owner suspensions MUST atomically rotate `session_version` / revoke `device_tokens` and prune older `push_subscriptions`.
    - Sensitive operations for Google-only accounts require fresh 10-minute Google re-auth (cookie on Web, single-use DB `reauth_verified_until` on Native); password-bearing accounts require `current_password`.
-   - Outbound notification fetches (`Web Push`, `ntfy`) MUST pass through the non-blocking `c-ares` DNS-pinned SSRF guard (`src/server/security/ssrf.ts`).
+   - Outbound notification fetches (`Web Push`) MUST pass through the non-blocking `c-ares` DNS-pinned SSRF guard (`src/server/security/ssrf.ts`); `ntfy` is permanently retired as of `v2.5.0` (legacy `ntfy_*` keys in old backups/PATCH payloads are silently stripped).
    - Startup `src/instrumentation.ts` MUST fail fast in production if `SESSION_SECRET` (`>= 32` chars) is missing.
 4. **Offline-First Sync & `workspace_epoch` Safety:**
    - Client outbox mutations use frozen-on-send `mutation_id`, causal `parent_mutation_id`, integer `row_version`, Web Locks cross-tab drain serialization, UTF-8 payload caps (`<= 180 KiB` sync, `<= 340 KiB` import), and server-side deterministic `(action_id, log_date)` lock ordering.
@@ -48,6 +48,11 @@ Any change violating these invariants or touching the protected paths below requ
    - **Widget & Sync Boundaries:** Kotlin `WidgetStateResolver` MUST remain a pure lookup over `WidgetHorizonSnapshot` (zero duplicated prayer/domain math); `PendingMutationQueue` keeps `queueMutex` separate from `syncInFlightMutex` and enforces `(serverOrigin, userId)` isolation + atomic two-phase handoff with `parent_mutation_id` chaining.
    - **Zero-Music & Direct Boot Alarm Safety:** Every Android notification channel MUST set sound strictly to `null` or `.../raw/mohasba_sound_*` (API 24–25 `DEFAULT_SOUND`/`DEFAULT_ALL` strictly banned); all 5 alarm components stay `directBootAware="true"` using a zero-PII DE mirror while locked and running `ensureDeReconciled()` on unlock.
    - **Dual-Flavor Permission & Updater Separation:** `play` flavor APK MUST NEVER declare `REQUEST_INSTALL_PACKAGES`, `USE_EXACT_ALARM`, or `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (CI-verified via `aapt2 dump permissions`); `github` flavor APK self-updater MUST enforce per-hop HTTPS + GitHub host allowlist (`followRedirects(false)`, max 5 hops) + constant-time SHA-256 verification before `FileProvider` install.
+9. **Real-Time SSE, Optional Zero-PII FCM, Maghrib Rollover & FOSS Build Invariants (`v2.5.0+`):**
+   - **Zero-PII Real-Time Signaling:** SSE frames (`/api/realtime/stream`) and optional FCM data payloads (`fcm-sender.ts`) MUST NEVER transmit deed titles, logs, notes, or private user content — only opaque revision numbers (`rev`, `announcementRev`, `alarmKey`) and public announcement copy for opted-in users.
+   - **Bounded Streams & Revocation Teardown:** `event-bus.ts` and `widget-cache.ts` MUST stay `globalThis`-anchored with hard stream caps (`8/user`, `1000` global), `25s` heartbeats, `30m` rotation, and instant teardown on logout/revocation/suspension/deletion; `realtime-client.ts` MUST enforce a sliding `65s` heartbeat watchdog, monotonic `connectionGen`, and sustained-health backoff reset.
+   - **Optional FOSS-Clean FCM & Direct-Boot Safety:** Android builds MUST compile cleanly both WITH (`fcmEnabled` + `androidComponents.onVariants` relative `addStaticManifestFile`) and WITHOUT (`fcmDisabled`) `google-services.json`; `MohasbaFirebaseMessagingService` MUST guard CE storage behind `isUserUnlocked`, respect mirrored `pendingLogout`, enforce Zero-Music `IMPORTANCE_LOW` (`setSound(null, null)`) on announcements, scope `alarm_ack` by `alarmKey` + persist `markFiredCe`, and keep FCM quota consumption strictly after confirming non-empty non-source targets.
+   - **Maghrib Night-First Rollover Integrity:** `MAGHRIB` rollover (`Maghrib(D-1) → Maghrib(D)`) MUST keep all `MAGHRIB(>=0)`/`ISHA` and evening `FIXED_TIME` periods anchored on `D-1`, pre-Maghrib negative offsets on `D`, skip 1-day DST fall-back `FIXED_TIME` gaps cleanly, reject `<2.5.0` native clients on `MAGHRIB` accounts with `426 CLIENT_UPDATE_REQUIRED` (zero extra DB hit on cached `304`), and keep `open`-mode Google auto-signup strictly `google_sub`-first (never auto-linking password accounts by email).
 
 ---
 

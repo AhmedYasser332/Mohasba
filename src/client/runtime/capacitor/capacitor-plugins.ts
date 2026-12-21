@@ -197,6 +197,24 @@ export interface MohasbaAppUpdaterPluginContract {
   openUnknownSourcesSettings(): Promise<{ ok: boolean }>;
 }
 
+export interface NativeAndroidPushStatus {
+  fcmCompiled: boolean;
+  fcmToken: string | null;
+  announcementsEnabled: boolean;
+}
+
+export interface MohasbaPushPluginContract {
+  getPushStatus(): Promise<NativeAndroidPushStatus>;
+  setAnnouncementsEnabled(options: {
+    enabled: boolean;
+  }): Promise<{ ok: boolean; announcementsEnabled: boolean }>;
+  setPendingLogout(options: { pending: boolean }): Promise<{ ok: boolean }>;
+  savePendingOAuthPkce(options: { payloadJson: string }): Promise<{ ok: boolean }>;
+  getPendingOAuthPkce(): Promise<{ payloadJson: string | null }>;
+  clearPendingOAuthPkce(): Promise<{ ok: boolean }>;
+  consumePendingOAuthCallbackUrl(): Promise<{ url: string | null }>;
+}
+
 const nativeSecureStoragePlugin =
   registerPlugin<MohasbaSecureStoragePluginContract>('MohasbaSecureStorage');
 const nativeWidgetBridgePlugin =
@@ -205,11 +223,14 @@ const nativeAlarmSchedulerPlugin =
   registerPlugin<MohasbaAlarmSchedulerPluginContract>('MohasbaAlarmScheduler');
 const nativeAppUpdaterPlugin =
   registerPlugin<MohasbaAppUpdaterPluginContract>('MohasbaAppUpdater');
+const nativePushPlugin =
+  registerPlugin<MohasbaPushPluginContract>('MohasbaPush');
 
 let secureStorageOverride: MohasbaSecureStoragePluginContract | null = null;
 let widgetBridgeOverride: MohasbaWidgetBridgePluginContract | null = null;
 let alarmSchedulerOverride: MohasbaAlarmSchedulerPluginContract | null = null;
 let appUpdaterOverride: MohasbaAppUpdaterPluginContract | null = null;
+let pushPluginOverride: MohasbaPushPluginContract | null = null;
 
 export function isCapacitorNativeRuntime(): boolean {
   return detectClientRuntime() === 'capacitor';
@@ -234,6 +255,9 @@ export function isCapacitorPluginAvailable(pluginName: string): boolean {
     return true;
   }
   if (appUpdaterOverride && pluginName === 'MohasbaAppUpdater') {
+    return true;
+  }
+  if (pushPluginOverride && pluginName === 'MohasbaPush') {
     return true;
   }
   try {
@@ -281,4 +305,14 @@ export function setMohasbaAppUpdaterPluginForTests(
   plugin: MohasbaAppUpdaterPluginContract | null,
 ): void {
   appUpdaterOverride = plugin;
+}
+
+export function getMohasbaPushPlugin(): MohasbaPushPluginContract {
+  return pushPluginOverride ?? nativePushPlugin;
+}
+
+export function setMohasbaPushPluginForTests(
+  plugin: MohasbaPushPluginContract | null,
+): void {
+  pushPluginOverride = plugin;
 }

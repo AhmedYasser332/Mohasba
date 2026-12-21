@@ -190,6 +190,18 @@ export function WeekView({
     restoreFocusHandlerRef.current = () => restoreFocusToGrid();
   }, [restoreFocusToGrid]);
 
+  // Restore exact coordinate focus to grid cell whenever CellEditorDialog closes (Enter -> Note -> Enter)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onEditorClosed = () => {
+      restoreFocusHandlerRef.current();
+    };
+    window.addEventListener('mohasba:cell-editor-closed', onEditorClosed);
+    return () => {
+      window.removeEventListener('mohasba:cell-editor-closed', onEditorClosed);
+    };
+  }, []);
+
   // 30-step Session Undo/Redo Stack
   const history = useWeekGridHistory({
     logsByKey,

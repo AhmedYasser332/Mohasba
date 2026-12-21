@@ -32,7 +32,7 @@ import {
   deletePeriod,
 } from '@/server/services/crud-service';
 import { processImportChunk } from '@/server/services/export-import-service';
-import { runCronTick } from '@/server/services/ntfy-dispatcher';
+import { runCronTick } from '@/server/services/cron/cron-runner';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const ACTION_ID = '22222222-2222-4222-8222-222222222222';

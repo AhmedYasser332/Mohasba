@@ -23,7 +23,7 @@ export const DEV_ONLY_NATIVE_CORS_ORIGINS: readonly string[] = [
 
 export const NATIVE_CORS_ALLOW_METHODS = 'GET, POST, PATCH, DELETE, OPTIONS';
 export const NATIVE_CORS_ALLOW_HEADERS =
-  'Authorization, Content-Type, X-Requested-With, X-Mohasba-Client-Version, X-Mohasba-Platform, If-None-Match';
+  'Authorization, Content-Type, X-Requested-With, X-Mohasba-Client-Version, X-Mohasba-Platform, X-Mohasba-Client-Id, If-None-Match';
 export const NATIVE_CORS_EXPOSE_HEADERS =
   'X-Mohasba-Min-Client-Version, X-Mohasba-App-Version, X-Request-Id, Retry-After, ETag, X-Mohasba-Widget-Next-Transition-Ms';
 

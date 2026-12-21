@@ -117,7 +117,7 @@ export function WorkspaceResetDialog({
                 </span>
               </div>
               <span className="panel-meta">
-                إعدادات المدينة، وقت التجديد، رابط ntfy، والاختصارات تبقى محفوظة كما هي.
+                إعدادات المدينة، وقت التجديد، التنبيهات، والاختصارات تبقى محفوظة كما هي.
               </span>
             </div>
 

@@ -6,8 +6,10 @@ import {
   countExcludedPercentageInPeriod,
   isActionActiveOnDate,
   isPeriodActiveOnDate,
+  makeCellKey,
   planMosqueDone,
   planPeriodDone,
+  resolveCellAvailability,
   type Action,
   type AppSettings,
   type Period,
@@ -197,10 +199,18 @@ export function NowPeriodPanel({
       : 'قادم'
     : '';
 
+  const isActionEnabledForDay = (a: Action): boolean => {
+    const log = logsByKey.get(makeCellKey(a.id, selectedDate)) ?? null;
+    const avail = resolveCellAvailability(a, log, selectedDate);
+    return avail.isActive && avail.isEnabled;
+  };
+
   const periodActions = actions
     .filter(
       (a) =>
-        a.period_id === period.id && isActionActiveOnDate(a, selectedDate),
+        a.period_id === period.id &&
+        isActionActiveOnDate(a, selectedDate) &&
+        isActionEnabledForDay(a),
     )
     .sort((a, b) => a.sort_order - b.sort_order);
 
@@ -214,6 +224,7 @@ export function NowPeriodPanel({
             }
             if (a.period_id === period.id) return false;
             if (!isActionActiveOnDate(a, selectedDate)) return false;
+            if (!isActionEnabledForDay(a)) return false;
             const parentPeriod = periodsById.get(a.period_id);
             if (
               !parentPeriod ||

@@ -18,6 +18,7 @@ import {
   buildClearGoogleReauthCookieHeader,
   buildClearGoogleStateCookieHeader,
 } from '@/server/services/google-oauth';
+import { disconnectUserRealtimeClients } from '@/server/services/realtime/event-bus';
 import { deletePushSubscriptionByEndpoint } from '@/server/services/web-push-service';
 
 export const dynamic = 'force-dynamic';
@@ -96,6 +97,7 @@ export async function POST(req: Request): Promise<Response> {
       }
 
       if (verifiedUserId) {
+        disconnectUserRealtimeClients(verifiedUserId);
         if (pushEndpoint) {
           try {
             await deletePushSubscriptionByEndpoint({

@@ -39,6 +39,7 @@ interface ActionEditDialogProps {
   totalNavCount: number;
   isOnline: boolean;
   createBusy: boolean;
+  saveAllBusy?: boolean;
   unsavedCount: number;
   otherUnsavedCount: number;
   onClose: () => void;
@@ -64,6 +65,7 @@ export function ActionEditDialog({
   totalNavCount,
   isOnline,
   createBusy,
+  saveAllBusy = false,
   unsavedCount,
   otherUnsavedCount,
   onClose,
@@ -384,6 +386,7 @@ export function ActionEditDialog({
                     type="button"
                     className="btn"
                     data-testid="actions-discard-all-btn"
+                    disabled={saveAllBusy}
                     onClick={onDiscardAllDrafts}
                   >
                     تجاهل التعديلات
@@ -392,10 +395,18 @@ export function ActionEditDialog({
                     type="button"
                     className="btn btn-live nums"
                     data-testid="actions-save-all-btn"
-                    disabled={!isOnline}
+                    aria-busy={saveAllBusy}
+                    disabled={!isOnline || saveAllBusy}
                     onClick={onSaveAllDrafts}
                   >
-                    حفظ الكل ({unsavedCount})
+                    {saveAllBusy && (
+                      <span className="btn-spinner" aria-hidden="true" />
+                    )}
+                    <span>
+                      {saveAllBusy
+                        ? 'جاري الحفظ...'
+                        : `حفظ الكل (${unsavedCount})`}
+                    </span>
                   </button>
                 </div>
               </div>

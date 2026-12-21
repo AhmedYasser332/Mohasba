@@ -304,17 +304,13 @@ export function DesktopMatrixCell({
           isCopyStart ? 'is-copy-start' : ''
         } ${isCopyEnd ? 'is-copy-end' : ''}`}
       >
-        {hasNote ? (
-          <Tooltip
-            content={`${action.title} — ${formatArabicDateFull(logDate)}`}
-            description={formatCellTooltipDescription(display)}
-            disabled={isGridDragging || nonInteractive}
-          >
-            {cellButton}
-          </Tooltip>
-        ) : (
-          cellButton
-        )}
+        <Tooltip
+          content={`${action.title} — ${formatArabicDateFull(logDate)}`}
+          description={formatCellTooltipDescription(display)}
+          disabled={!hasNote || isGridDragging || nonInteractive}
+        >
+          {cellButton}
+        </Tooltip>
 
         {!nonInteractive && (
           <span

@@ -228,3 +228,19 @@ jobs:
           done
           echo "$PLAY_PERMS" | grep -q "android.permission.SCHEDULE_EXACT_ALARM"
           echo "PR CI per-flavor APK permission matrix check PASSED."
+
+  nix-eval-check:
+    name: Linux Nix Flake & Expression Evaluation Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v21
+
+      - name: Verify flake.nix & nix/package.nix evaluate cleanly
+        run: |
+          nix flake check --no-write-lock-file --no-build --allow-import-from-derivation=false
+          nix eval --no-write-lock-file --raw .#packages.x86_64-linux.default.drvPath
+          nix eval --no-write-lock-file --raw .#packages.x86_64-linux.default.version

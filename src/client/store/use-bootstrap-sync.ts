@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect } from 'react';
-import type { AuthUser, NtfySource } from '@/domain';
+import type { AuthUser } from '@/domain';
 import type { OutboxItem } from '../db/idb';
 import {
   clearDebugEvents,
@@ -15,6 +15,11 @@ import {
   type OutboxEngine,
 } from '../sync/outbox-engine';
 import { apiFetch } from '../api/api-client';
+import {
+  resetAndroidPushSyncMemo,
+  syncAndroidFcmTokenToServer,
+  syncAndroidPendingLogoutMirror,
+} from '../runtime/capacitor/capacitor-push';
 import { isNativeRuntime } from '../runtime/platform';
 import { clearStoredDeviceToken } from '../runtime/token-storage';
 import {
@@ -46,10 +51,6 @@ interface UseBootstrapSyncParams {
     React.SetStateAction<{ serverWorkspaceEpoch: number } | null>
   >;
   setIsSyncing: React.Dispatch<React.SetStateAction<boolean>>;
-  setNtfyConfigured: React.Dispatch<React.SetStateAction<boolean>>;
-  setNtfySource: React.Dispatch<React.SetStateAction<NtfySource>>;
-  setNtfyTopicHint: React.Dispatch<React.SetStateAction<string | null>>;
-  setNtfyHasToken: React.Dispatch<React.SetStateAction<boolean>>;
   setActiveUndoToast: React.Dispatch<
     React.SetStateAction<ActiveUndoToast | null>
   >;
@@ -73,10 +74,6 @@ export function useBootstrapSync({
   setWebPushConfigured,
   setEpochMismatch,
   setIsSyncing,
-  setNtfyConfigured,
-  setNtfySource,
-  setNtfyTopicHint,
-  setNtfyHasToken,
   setActiveUndoToast,
   setNowMs,
   syncStateFromIdb,
@@ -275,6 +272,7 @@ export function useBootstrapSync({
         full?: boolean;
         flushAfter?: boolean;
         forceReplaceEpoch?: boolean;
+        bypassPendingLogout?: boolean;
         _isWakeRetry?: boolean;
       } = {},
     ): Promise<boolean> => {
@@ -359,6 +357,7 @@ export function useBootstrapSync({
               return false;
             }
             if (currentLocal.outbox.length === 0) {
+              resetAndroidPushSyncMemo();
               if (isNativeRuntime()) {
                 await clearStoredDeviceToken().catch(() => {});
               }
@@ -470,6 +469,18 @@ export function useBootstrapSync({
             controller.signal.aborted
           ) {
             return false;
+          }
+
+          // Strictly AFTER verified 200 OK from /api/bootstrap, clear any stale pending_logout flag
+          if (options.bypassPendingLogout || state.pendingLogout) {
+            await engine.setPendingLogout(false);
+            void syncAndroidPendingLogoutMirror(false);
+            if (
+              epoch !== sessionEpochRef.current ||
+              controller.signal.aborted
+            ) {
+              return false;
+            }
           }
 
           const hasLegacyUnattributedCache =
@@ -660,13 +671,6 @@ export function useBootstrapSync({
             onServerVersionDetected(effectivePayload.app_version);
             setWebPushConfigured(Boolean(effectivePayload.web_push_configured));
             setEpochMismatch(null);
-            setNtfyConfigured(Boolean(effectivePayload.ntfy_configured));
-            setNtfySource(
-              effectivePayload.ntfy_source ??
-                (effectivePayload.ntfy_configured ? 'db' : 'none'),
-            );
-            setNtfyTopicHint(effectivePayload.ntfy_topic_hint ?? null);
-            setNtfyHasToken(Boolean(effectivePayload.ntfy_has_token));
             setAuthStatus('unlocked');
             setNowMs(Date.now());
           }
@@ -676,6 +680,10 @@ export function useBootstrapSync({
             userId: effectivePayload.user.id,
             webPushConfigured: Boolean(effectivePayload.web_push_configured),
             webPushEnabled: effectivePayload.settings.web_push_enabled ?? true,
+          });
+          void syncAndroidPendingLogoutMirror(false);
+          void syncAndroidFcmTokenToServer({
+            userId: effectivePayload.user.id,
           });
           void refreshBellRef.current();
           if (options.flushAfter) {
@@ -750,10 +758,6 @@ export function useBootstrapSync({
       setCurrentUser,
       setEpochMismatch,
       setNowMs,
-      setNtfyConfigured,
-      setNtfyHasToken,
-      setNtfySource,
-      setNtfyTopicHint,
       setWebPushConfigured,
       syncStateFromIdb,
     ],

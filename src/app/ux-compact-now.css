@@ -90,6 +90,16 @@
   scroll-margin-block-start: 68px;
 }
 
+.app-shell.desktop-compact-now .window-time-meta {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.app-shell.desktop-compact-now .window-countdown {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .app-shell.desktop-compact-now .floating-toast-stack {
   position: static;
   flex: 0 0 auto;

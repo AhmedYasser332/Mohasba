@@ -50,7 +50,20 @@ const DIRECTION_LABELS: Record<TargetDirection, string> = {
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const inputType = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    if (
+      inputType === 'checkbox' ||
+      inputType === 'radio' ||
+      inputType === 'button' ||
+      inputType === 'submit' ||
+      inputType === 'reset'
+    ) {
+      return false;
+    }
+    return true;
+  }
   return target.isContentEditable;
 }
 

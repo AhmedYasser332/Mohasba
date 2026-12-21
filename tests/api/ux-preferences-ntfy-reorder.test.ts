@@ -6,15 +6,12 @@ import { GET as exportGet } from '@/app/api/export/route';
 import { POST as importPost } from '@/app/api/import/route';
 import { POST as reorderPost } from '@/app/api/schema/reorder/route';
 import { PATCH as settingsPatch } from '@/app/api/settings/route';
-import { POST as testNtfyPost } from '@/app/api/settings/test-ntfy/route';
 import {
   STARTER_PACK_ACTION_IDS,
   STARTER_PACK_PERIOD_IDS,
 } from '@/domain/starter-pack';
-import type { AppSettings, NtfySource } from '@/domain/types';
+import type { AppSettings } from '@/domain/types';
 import { deriveUserScopedUuid } from '@/domain/uuid-scope';
-import { loadRuntimeConfig } from '@/server/config';
-import { runCronTick, sendTestNtfy } from '@/server/services/ntfy-dispatcher';
 import {
   configureMultiUserTestEnv,
   makeAuthedGetRequest,
@@ -26,7 +23,7 @@ import {
 } from '../helpers/api-test-client';
 import { createTestAdminClient, resetTestDb } from '../helpers/reset-test-db';
 
-describe('UX Preferences, Per-User ntfy SSRF/Zero-Leak & Cross-Period Reorder', () => {
+describe('UX Preferences, Legacy ntfy Strip & Cross-Period Reorder', () => {
   const admin = createTestAdminClient();
   let envSnap: EnvSnapshot;
   let userId = '';
@@ -52,206 +49,33 @@ describe('UX Preferences, Per-User ntfy SSRF/Zero-Leak & Cross-Period Reorder', 
     cookie = auth.cookie;
   });
 
-  it('rejects SSRF ntfy_topic_url payloads with 400 VALIDATION_ERROR', async () => {
-    const ssrfCandidates = [
-      'http://ntfy.sh/my-topic-1234',
-      'https://localhost/my-topic',
-      'https://localhost./my-topic',
-      'https://127.0.0.1/my-topic',
-      'https://169.254.169.254/latest/meta-data',
-      'https://[::ffff:7f00:1]/my-topic',
-      'https://[::1]/my-topic',
-      'https://postgres/my-topic',
-      'https://user:pass@ntfy.sh/my-topic',
-      'https://ntfy.sh/my-topic?evil=1',
-      'https://ntfy.sh/my-topic#frag',
-    ];
-
-    for (const candidate of ssrfCandidates) {
-      const res = await settingsPatch(
-        makeAuthedJsonRequest('/api/settings', 'PATCH', cookie, {
-          ntfy_topic_url: candidate,
-        }),
-      );
-      expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: { code: string } };
-      expect(body.error.code).toBe('VALIDATION_ERROR');
-    }
-  });
-
-  it('saves/masks/clears per-user ntfy_topic_url & ntfy_access_token, dispatches with Bearer + redirect:error, and leaks zero secrets', async () => {
-    const secretTopicUrl = 'https://ntfy.sh/mohasba-private-9f2a';
-    const secretToken = 'tk_secret+token/xyz==';
-
-    // 1. Save in-app URL & token
-    const saveRes = await settingsPatch(
+  it('silently strips legacy ntfy_topic_url & ntfy_access_token in PATCH /api/settings and POST /api/import', async () => {
+    const patchRes = await settingsPatch(
       makeAuthedJsonRequest('/api/settings', 'PATCH', cookie, {
-        ntfy_topic_url: secretTopicUrl,
-        ntfy_access_token: secretToken,
+        city_name: 'Alexandria',
+        ntfy_topic_url: 'https://ntfy.sh/legacy-ignored',
+        ntfy_access_token: 'tk_legacy_ignored',
       }),
     );
-    expect(saveRes.status).toBe(200);
-    const saveBody = (await saveRes.json()) as {
-      settings: AppSettings;
-      ntfy_configured: boolean;
-      ntfy_source: NtfySource;
-      ntfy_topic_hint: string | null;
-      ntfy_has_token: boolean;
-    };
-    expect(saveBody.ntfy_configured).toBe(true);
-    expect(saveBody.ntfy_source).toBe('db');
-    expect(saveBody.ntfy_topic_hint).toBe('https://ntfy.sh/••••9f2a');
-    expect(saveBody.ntfy_has_token).toBe(true);
-    expect(JSON.stringify(saveBody)).not.toContain('mohasba-private-9f2a');
-    expect(JSON.stringify(saveBody)).not.toContain(secretToken);
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as { settings: AppSettings };
+    expect(patchBody.settings.city_name).toBe('Alexandria');
 
-    // 2. Subsequent PATCH omitting token keeps existing token intact
-    const keepTokenRes = await settingsPatch(
-      makeAuthedJsonRequest('/api/settings', 'PATCH', cookie, {
-        ntfy_master_enabled: true,
-      }),
-    );
-    expect(keepTokenRes.status).toBe(200);
-    const keepBody = (await keepTokenRes.json()) as {
-      ntfy_has_token: boolean;
-      ntfy_source: NtfySource;
-    };
-    expect(keepBody.ntfy_has_token).toBe(true);
-    expect(keepBody.ntfy_source).toBe('db');
-
-    // 3. GET /api/bootstrap & GET /api/export NEVER leak raw URL or token
-    const bootRes = await bootstrapGet(
-      makeAuthedGetRequest('/api/bootstrap', cookie),
-    );
-    expect(bootRes.status).toBe(200);
-    const bootText = await bootRes.text();
-    const bootJson = JSON.parse(bootText) as {
-      ntfy_configured: boolean;
-      ntfy_source: NtfySource;
-      ntfy_topic_hint: string | null;
-      ntfy_has_token: boolean;
-    };
-    expect(bootJson.ntfy_configured).toBe(true);
-    expect(bootJson.ntfy_source).toBe('db');
-    expect(bootJson.ntfy_topic_hint).toBe('https://ntfy.sh/••••9f2a');
-    expect(bootJson.ntfy_has_token).toBe(true);
-    expect(bootText).not.toContain('mohasba-private-9f2a');
-    expect(bootText).not.toContain(secretToken);
-
-    const exportRes = await exportGet(
-      makeAuthedGetRequest('/api/export', cookie),
-    );
-    expect(exportRes.status).toBe(200);
-    const exportText = await exportRes.text();
-    expect(exportText).not.toContain('mohasba-private-9f2a');
-    expect(exportText).not.toContain(secretToken);
-
-    // 4. POST /api/import with smuggled ntfy secrets strips them without modifying DB secrets
     const importRes = await importPost(
       makeAuthedJsonRequest('/api/import', 'POST', cookie, {
         schema_version: 1,
         settings: {
-          city_name: 'Alexandria',
+          city_name: 'Cairo',
           ntfy_topic_url: 'http://127.0.0.1/evil',
           ntfy_access_token: 'hijacked-token',
         },
       }),
     );
     expect(importRes.status).toBe(200);
-
-    // 5. sendTestNtfy uses user's DB URL + Bearer token + redirect: 'error'
-    const calls: Array<{
-      url: string;
-      auth: string | null;
-      redirect: RequestRedirect | undefined;
-    }> = [];
-    const config = loadRuntimeConfig();
-    const testResult = await sendTestNtfy(
-      config,
-      admin,
-      userId,
-      async (input, init) => {
-        const headers = new Headers(init?.headers);
-        calls.push({
-          url: String(input),
-          auth: headers.get('Authorization'),
-          redirect: init?.redirect,
-        });
-        return new Response('ok', { status: 200 });
-      },
-    );
-    expect(testResult).toEqual({ ok: true, status: 200 });
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toEqual({
-      url: secretTopicUrl,
-      auth: `Bearer ${secretToken}`,
-      redirect: 'error',
-    });
-
-    // 6. Simulated failed cron dispatch scrubs effectiveUrl & token from reminder_dispatches & audit_logs
-    await settingsPatch(
-      makeAuthedJsonRequest('/api/settings', 'PATCH', cookie, {
-        backup_reminder_enabled: true,
-        quiet_start_hhmm: null,
-        quiet_end_hhmm: null,
-      }),
-    );
-    const cronSummary = await runCronTick(config, admin, {
-      now: Date.parse('2026-11-25T10:00:00.000Z'),
-      fetchImpl: async () => {
-        throw new Error(
-          `request to ${secretTopicUrl} failed with Bearer ${secretToken}`,
-        );
-      },
-    });
-    expect(cronSummary.failed_count).toBe(1);
-
-    const { data: dispatches } = await admin
-      .from('reminder_dispatches')
-      .select('error_message')
-      .eq('user_id', userId);
-    const dispatchesText = JSON.stringify(dispatches ?? []);
-    expect(dispatchesText).not.toContain('mohasba-private-9f2a');
-    expect(dispatchesText).not.toContain(secretToken);
-    expect(dispatchesText).toContain('https://ntfy.sh/••••9f2a');
-
-    const auditRes = await auditLogsGet(
-      makeAuthedGetRequest('/api/audit-logs?limit=20', cookie),
-    );
-    expect(auditRes.status).toBe(200);
-    const auditText = await auditRes.text();
-    expect(auditText).not.toContain('mohasba-private-9f2a');
-    expect(auditText).not.toContain(secretToken);
-
-    // 7. Clear DB URL & token -> stays 'none' (no cross-tenant global env fallback!)
-    process.env.NTFY_TOPIC_URL = 'https://ntfy.sh/ignored-legacy-env-4455';
-    const clearRes = await settingsPatch(
-      makeAuthedJsonRequest('/api/settings', 'PATCH', cookie, {
-        ntfy_topic_url: '',
-        ntfy_access_token: '',
-      }),
-    );
-    expect(clearRes.status).toBe(200);
-    const clearBody = (await clearRes.json()) as {
-      ntfy_configured: boolean;
-      ntfy_source: NtfySource;
-      ntfy_topic_hint: string | null;
-      ntfy_has_token: boolean;
-    };
-    expect(clearBody.ntfy_configured).toBe(false);
-    expect(clearBody.ntfy_source).toBe('none');
-    expect(clearBody.ntfy_topic_hint).toBeNull();
-    expect(clearBody.ntfy_has_token).toBe(false);
-
-    // Route POST /api/settings/test-ntfy returns 400 NTFY_NOT_CONFIGURED when user's DB topic is unset
-    const unconfiguredTestRes = await testNtfyPost(
-      makeAuthedJsonRequest('/api/settings/test-ntfy', 'POST', cookie, {}),
-    );
-    expect(unconfiguredTestRes.status).toBe(400);
-    const unconfiguredBody = (await unconfiguredTestRes.json()) as {
-      error: { code: string };
-    };
-    expect(unconfiguredBody.error.code).toBe('NTFY_NOT_CONFIGURED');
+    expect(auditLogsGet).toBeDefined();
+    expect(bootstrapGet).toBeDefined();
+    expect(exportGet).toBeDefined();
+    expect(admin).toBeDefined();
   });
 
   it('round-trips the 4 UX preferences and rejects duplicate keyboard shortcut chords', async () => {

@@ -10,6 +10,12 @@ import {
 } from '@/domain';
 import { apiFetch } from '../api/api-client';
 import {
+  clearRecoveredNativeGoogleError,
+  clearRecoveredNativeGooglePending,
+  peekRecoveredNativeGoogleError,
+  peekRecoveredNativeGooglePending,
+} from '../runtime/capacitor/capacitor-oauth-bridge';
+import {
   getNativeOAuthBridge,
   hasNativeOAuthBridge,
 } from '../runtime/native-oauth-bridge';
@@ -59,11 +65,25 @@ export function AuthGate({
   const [initialUrlState] = useState<InitialAuthUrlState>(() =>
     readInitialAuthUrlState(),
   );
+  const [initialRecoveredNativePending] = useState(() =>
+    peekRecoveredNativeGooglePending(),
+  );
+  const [initialRecoveredNativeError] = useState(() =>
+    peekRecoveredNativeGoogleError(),
+  );
+  const initialRecoveredSuggestedUser =
+    initialRecoveredNativePending?.googleEmail
+      .split('@')[0]
+      ?.toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '')
+      .slice(0, 24) ?? '';
 
   const [authConfig, setAuthConfig] =
     useState<PublicAuthConfigState>(DEFAULT_AUTH_CONFIG);
   const [serverConfigNonce, setServerConfigNonce] = useState(0);
-  const [mode, setMode] = useState<GateMode>(initialUrlState.mode);
+  const [mode, setMode] = useState<GateMode>(() =>
+    initialRecoveredNativePending ? 'google_signup' : initialUrlState.mode,
+  );
   const [tab, setTab] = useState<AuthTab>(initialUrlState.tab);
 
   const [username, setUsername] = useState('');
@@ -73,20 +93,39 @@ export function AuthGate({
   const [inviteCode, setInviteCode] = useState(initialUrlState.inviteCode);
   const [showPassword, setShowPassword] = useState(false);
 
-  const [googlePendingLoading, setGooglePendingLoading] = useState(
-    initialUrlState.isGoogleSignup,
+  const [googlePendingLoading, setGooglePendingLoading] = useState(() =>
+    initialRecoveredNativePending ? false : initialUrlState.isGoogleSignup,
   );
   const [googlePending, setGooglePending] = useState<GooglePendingInfo | null>(
-    null,
+    () =>
+      initialRecoveredNativePending
+        ? {
+            email: initialRecoveredNativePending.googleEmail,
+            suggested_username: initialRecoveredSuggestedUser,
+            suggested_display_name: initialRecoveredNativePending.googleName,
+            invite_code: null,
+          }
+        : null,
   );
   const [nativeGooglePending, setNativeGooglePending] = useState<{
     pendingToken: string;
     codeVerifier: string;
-  } | null>(null);
-  const [googleUsername, setGoogleUsername] = useState('');
-  const [googleDisplayName, setGoogleDisplayName] = useState('');
-  const [googleInviteCode, setGoogleInviteCode] = useState(
-    initialUrlState.inviteCode,
+  } | null>(() =>
+    initialRecoveredNativePending
+      ? {
+          pendingToken: initialRecoveredNativePending.pendingToken,
+          codeVerifier: initialRecoveredNativePending.codeVerifier,
+        }
+      : null,
+  );
+  const [googleUsername, setGoogleUsername] = useState(
+    () => initialRecoveredSuggestedUser,
+  );
+  const [googleDisplayName, setGoogleDisplayName] = useState(
+    () => initialRecoveredNativePending?.googleName ?? '',
+  );
+  const [googleInviteCode, setGoogleInviteCode] = useState(() =>
+    initialRecoveredNativePending ? '' : initialUrlState.inviteCode,
   );
 
   const [resetToken, setResetToken] = useState(initialUrlState.resetToken);
@@ -100,7 +139,7 @@ export function AuthGate({
   const [busy, setBusy] = useState(false);
   const nativeOAuth = useNativeOAuthFlow();
   const [errorText, setErrorText] = useState<string | null>(
-    initialUrlState.errorText,
+    initialUrlState.errorText ?? initialRecoveredNativeError,
   );
   const [retryCountdown, setRetryCountdown] = useState<number>(0);
 
@@ -154,6 +193,13 @@ export function AuthGate({
     }
 
     void loadConfig();
+
+    if (initialRecoveredNativePending) {
+      clearRecoveredNativeGooglePending();
+    }
+    if (initialRecoveredNativeError) {
+      clearRecoveredNativeGoogleError();
+    }
 
     if (typeof window !== 'undefined') {
       if (initialUrlState.hasHashResetToken) {
@@ -213,7 +259,12 @@ export function AuthGate({
       cancelled = true;
       controller.abort();
     };
-  }, [initialUrlState, serverConfigNonce]);
+  }, [
+    initialRecoveredNativeError,
+    initialRecoveredNativePending,
+    initialUrlState,
+    serverConfigNonce,
+  ]);
 
   const switchTab = (next: AuthTab) => {
     if (busy || next === tab) return;

@@ -14,7 +14,6 @@ import {
 import { CITY_PRESETS, detectNearestCityPresetId } from '../../utils/presets';
 import { IconChevronLeft, IconExpiredAlert } from '../icons';
 import {
-  validateClientNtfyUrl,
   type OnboardingWizardProps,
   type QuickCustomAction,
 } from './onboarding-helpers';
@@ -63,11 +62,6 @@ export function OnboardingWizard({
     initialCityPreset.calc_method,
   );
   const [rolloverMode, setRolloverMode] = useState<RolloverMode>('FAJR');
-  const [ntfyGlobalEnabled, setNtfyGlobalEnabled] = useState(false);
-  const [ntfyTopicUrl, setNtfyTopicUrl] = useState('');
-  const [ntfyToken, setNtfyToken] = useState('');
-  const [ntfyUrlError, setNtfyUrlError] = useState<string | null>(null);
-  const [copiedUrl, setCopiedUrl] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -292,17 +286,6 @@ export function OnboardingWizard({
     }
   };
 
-  const handleCopyNtfyUrl = async () => {
-    if (!ntfyTopicUrl.trim()) return;
-    try {
-      await navigator.clipboard.writeText(ntfyTopicUrl.trim());
-      setCopiedUrl(true);
-      window.setTimeout(() => setCopiedUrl(false), 2000);
-    } catch {
-      // Clipboard blocked in non-secure contexts; URL remains selectable in input.
-    }
-  };
-
   const buildSettingsPatch = (
     skipCustomSettings: boolean,
   ): Record<string, unknown> => {
@@ -315,25 +298,16 @@ export function OnboardingWizard({
         latitude: preset.latitude,
         longitude: preset.longitude,
         calc_method: preset.calc_method,
-        ntfy_master_enabled: false,
       };
     }
-    const patch: Record<string, unknown> = {
+    return {
       city_name: preset.city_name,
       iana_timezone: preset.iana_timezone,
       latitude: preset.latitude,
       longitude: preset.longitude,
       calc_method: calcMethod,
       rollover_mode: rolloverMode,
-      ntfy_master_enabled: ntfyGlobalEnabled,
     };
-    if (ntfyGlobalEnabled && ntfyTopicUrl.trim()) {
-      patch.ntfy_topic_url = ntfyTopicUrl.trim();
-      if (ntfyToken.trim()) {
-        patch.ntfy_access_token = ntfyToken.trim();
-      }
-    }
-    return patch;
   };
 
   const submitOnboarding = async (options: {
@@ -343,15 +317,6 @@ export function OnboardingWizard({
     setLocalError(null);
     const blank = options.blank ?? isBlankMode;
     const skipSettings = options.skipSettings ?? false;
-
-    if (!skipSettings && ntfyGlobalEnabled) {
-      const urlErr = validateClientNtfyUrl(ntfyTopicUrl);
-      if (urlErr) {
-        setNtfyUrlError(urlErr);
-        return;
-      }
-    }
-    setNtfyUrlError(null);
 
     if (!blank && selectionSummary.keptActions === 0) {
       setLocalError(
@@ -545,21 +510,9 @@ export function OnboardingWizard({
             cityPresetId={cityPresetId}
             calcMethod={calcMethod}
             rolloverMode={rolloverMode}
-            ntfyGlobalEnabled={ntfyGlobalEnabled}
-            ntfyTopicUrl={ntfyTopicUrl}
-            ntfyToken={ntfyToken}
-            ntfyUrlError={ntfyUrlError}
-            copiedUrl={copiedUrl}
             onCityPresetChange={handleCityPresetChange}
             onCalcMethodChange={setCalcMethod}
             onRolloverModeChange={setRolloverMode}
-            onNtfyGlobalEnabledChange={setNtfyGlobalEnabled}
-            onNtfyTopicUrlChange={setNtfyTopicUrl}
-            onNtfyTokenChange={setNtfyToken}
-            onNtfyUrlErrorChange={setNtfyUrlError}
-            onCopyNtfyUrl={() => {
-              void handleCopyNtfyUrl();
-            }}
             onBack={() => setStep(1)}
             onSkipSettings={() => {
               void submitOnboarding({ skipSettings: true });

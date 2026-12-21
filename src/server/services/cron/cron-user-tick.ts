@@ -3,6 +3,7 @@ import type { AppBadgeMode } from '@/domain/badge';
 import { AR_STRINGS } from '@/domain/i18n/ar';
 import {
   addDaysIso,
+  computePrayerTimesForDay,
   diffDaysIso,
   formatLocalIsoDate,
   isTimeInQuietHours,
@@ -34,10 +35,6 @@ import {
   normalizeDailyLogRow,
 } from '../../db/pagination';
 import { writeAuditLog } from '../../observability/logger';
-import {
-  formatNtfyTopicHint,
-  validateNtfyTopicUrl,
-} from '../../security/ntfy-url';
 import type { DnsLookupFn, SendNotificationFn } from '../web-push-service';
 import {
   computePushBadgeCountForUser,
@@ -61,14 +58,11 @@ export async function processUserCronTick(params: {
   settings: AppSettings;
   webPushEnabled: boolean;
   appBadgeMode: AppBadgeMode;
-  ntfyTopicUrlDb: string | null;
-  ntfyAccessTokenDb: string | null;
   pushSubscriptions: CronPushSubscription[];
   appBaseUrl: string | null;
   supabase: SupabaseClient;
   nowMs: number;
   nowIso: string;
-  fetchImpl: typeof fetch;
   dnsLookupImpl?: DnsLookupFn;
   sendNotificationImpl?: SendNotificationFn;
   requestId: string | null;
@@ -83,14 +77,11 @@ export async function processUserCronTick(params: {
     settings,
     webPushEnabled,
     appBadgeMode,
-    ntfyTopicUrlDb,
-    ntfyAccessTokenDb,
     pushSubscriptions,
     appBaseUrl,
     supabase,
     nowMs,
     nowIso,
-    fetchImpl,
     dnsLookupImpl,
     sendNotificationImpl,
     requestId,
@@ -129,53 +120,32 @@ export async function processUserCronTick(params: {
     }
   }
 
-  // 2. Validate ntfy URL if configured
-  const ntfyUrlCheck = ntfyTopicUrlDb
-    ? validateNtfyTopicUrl(ntfyTopicUrlDb)
-    : null;
-  if (ntfyUrlCheck && !ntfyUrlCheck.ok && ntfyTopicUrlDb) {
-    await writeAuditLog(supabase, {
-      user_id: userId,
-      level: 'ERROR',
-      category: 'CRON',
-      event_name: 'ntfy_url_rejected',
-      request_id: requestId,
-      summary:
-        'Skipped cron ntfy dispatch because stored ntfy_topic_url failed validation.',
-      context: {
-        reason: ntfyUrlCheck.reason,
-        topic_hint: formatNtfyTopicHint(ntfyTopicUrlDb),
-      },
-    });
-  }
-
-  // 3. Explicit per-channel flags
-  const hasValidNtfy = Boolean(ntfyUrlCheck && ntfyUrlCheck.ok);
+  // 2. Explicit Web Push channel flags
   const hasValidPush =
     isWebPushConfigured(config) &&
     webPushEnabled &&
     activePushSubs.length > 0;
 
-  const sendPeriodViaNtfy = hasValidNtfy && settings.ntfy_master_enabled;
   const sendPeriodViaPush = hasValidPush;
-  const sendBackupViaNtfy = hasValidNtfy && settings.backup_reminder_enabled;
   const sendBackupViaPush = hasValidPush && settings.backup_reminder_enabled;
 
-  if (
-    !sendPeriodViaNtfy &&
-    !sendPeriodViaPush &&
-    !sendBackupViaNtfy &&
-    !sendBackupViaPush
-  ) {
+  if (!sendPeriodViaPush && !sendBackupViaPush) {
     return { dispatched: 0, skipped: 0, failed: 0 };
   }
 
-  // 4. Quiet hours check BEFORE querying user periods/actions/logs
+  // 3. Quiet hours check BEFORE querying user periods/actions/logs
   if (isTimeInQuietHours(nowMs, settings)) {
     return { dispatched: 0, skipped: 0, failed: 0 };
   }
 
+  const civilDate = formatLocalIsoDate(nowMs, settings.iana_timezone);
   const todayIslamicDate = resolveIslamicDate(nowMs, settings);
+  const digestTargetDate =
+    settings.rollover_mode === 'MAGHRIB'
+      ? nowMs < computePrayerTimesForDay(civilDate, settings).fajr
+        ? addDaysIso(civilDate, -1)
+        : civilDate
+      : todayIslamicDate;
   let skipped = 0;
   const dispatchesToSend: PendingDispatch[] = [];
 
@@ -321,7 +291,7 @@ export async function processUserCronTick(params: {
   }
 
   // 5. Biweekly Backup Nudge (uses batch-prefetched date when available, or partial-index query)
-  if (sendBackupViaNtfy || sendBackupViaPush) {
+  if (sendBackupViaPush) {
     let lastBackupDate: string | null = null;
     let backupQueryFailed = false;
 
@@ -381,7 +351,6 @@ export async function processUserCronTick(params: {
             relativeUrl: '/?view=settings',
             clickUrl: appBaseUrl ? `${appBaseUrl}/?view=settings` : undefined,
             pushTag: `mohasba-backup-${todayIslamicDate}`,
-            viaNtfy: sendBackupViaNtfy,
             viaPush: sendBackupViaPush,
           });
         }
@@ -393,7 +362,7 @@ export async function processUserCronTick(params: {
   //    Load ONLY periods first (batch-prefetched), filter out windows/digest already claimed
   //    in `prefetchedDispatchedKeys`, and skip querying actions/daily_logs/target_versions
   //    whenever nothing unclaimed is due this tick.
-  if (sendPeriodViaNtfy || sendPeriodViaPush) {
+  if (sendPeriodViaPush) {
     const periods = await ensurePeriodsLoaded();
     const { windows3Day } = resolveActiveWindow(nowMs, periods, settings);
 
@@ -417,7 +386,7 @@ export async function processUserCronTick(params: {
         })
       : rawDueWindows;
 
-    const digestWindow = resolveNightlyDigestWindow(todayIslamicDate, settings);
+    const digestWindow = resolveNightlyDigestWindow(digestTargetDate, settings);
     const isDigestDue = Boolean(
       digestWindow &&
         isWithinDispatchWindow(
@@ -429,7 +398,7 @@ export async function processUserCronTick(params: {
     const digestAlreadyDispatched = Boolean(
       isDigestDue &&
         prefetchedDispatchedKeys?.has(
-          makeDispatchDedupeKey(null, todayIslamicDate, 'nightly_digest'),
+          makeDispatchDedupeKey(null, digestTargetDate, 'nightly_digest'),
         ),
     );
     if (digestAlreadyDispatched) {
@@ -470,7 +439,7 @@ export async function processUserCronTick(params: {
         const body =
           w.period.ntfy_mode === 'post_start'
             ? `بدأت فترة ${w.period.title} — تذكير بالمحاسبة (تجاهله إن كنت قد سجلت دون إنترنت)`
-            : AR_STRINGS.settings.ntfyOfflineCopyTemplate.replace(
+            : AR_STRINGS.settings.reminderOfflineCopyTemplate.replace(
                 '{{period}}',
                 w.period.title,
               );
@@ -487,7 +456,6 @@ export async function processUserCronTick(params: {
           relativeUrl,
           clickUrl: appBaseUrl ? `${appBaseUrl}${relativeUrl}` : undefined,
           pushTag: `mohasba-period-${w.periodId}-${w.islamicDate}`,
-          viaNtfy: sendPeriodViaNtfy,
           viaPush: sendPeriodViaPush,
         });
       }
@@ -505,14 +473,14 @@ export async function processUserCronTick(params: {
         targetVersions,
         logs,
         settings,
-        todayIslamicDate,
+        todayIslamicDate: digestTargetDate,
         nowMs,
       });
 
       if (digestCopy) {
         const claimId = await tryClaimDispatch({
           periodId: null,
-          islamicDate: todayIslamicDate,
+          islamicDate: digestTargetDate,
           reminderKind: 'nightly_digest',
         });
 
@@ -520,7 +488,7 @@ export async function processUserCronTick(params: {
           dispatchesToSend.push({
             claimId,
             periodId: null,
-            islamicDate: todayIslamicDate,
+            islamicDate: digestTargetDate,
             reminderKind: 'nightly_digest',
             titleAscii: 'Mohasba Tracker - Nightly Backlog Digest',
             titleAr: 'جدول المحاسبة — ختام اليوم',
@@ -529,8 +497,7 @@ export async function processUserCronTick(params: {
             clickUrl: appBaseUrl
               ? `${appBaseUrl}${digestCopy.relativeUrl}`
               : undefined,
-            pushTag: `mohasba-digest-${todayIslamicDate}`,
-            viaNtfy: sendPeriodViaNtfy,
+            pushTag: `mohasba-digest-${digestTargetDate}`,
             viaPush: sendPeriodViaPush,
           });
         }
@@ -565,18 +532,15 @@ export async function processUserCronTick(params: {
     });
   }
 
-  // 8. Execute multi-channel deliveries
+  // 8. Execute Web Push deliveries
   const deliveryStats = await executeMultiChannelDispatches({
     config,
     supabase,
     userId,
     dispatchesToSend,
-    validNtfyUrl: ntfyUrlCheck && ntfyUrlCheck.ok ? ntfyUrlCheck.url : null,
-    ntfyAccessTokenDb,
     activePushSubs,
     badgeCount,
     nowIso,
-    fetchImpl,
     dnsLookupImpl,
     sendNotificationImpl,
     requestId,

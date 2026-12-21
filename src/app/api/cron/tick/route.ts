@@ -4,7 +4,7 @@ import { createServerSupabaseClient } from '@/server/db/supabase';
 import { ServiceError } from '@/server/errors';
 import { getRequestId, jsonError, jsonOk } from '@/server/http/response';
 import { logAccess, writeAuditLog } from '@/server/observability/logger';
-import { runCronTick } from '@/server/services/ntfy-dispatcher';
+import { runCronTick } from '@/server/services/cron/cron-runner';
 
 export const dynamic = 'force-dynamic';
 

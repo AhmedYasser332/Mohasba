@@ -12,7 +12,7 @@ import {
 import { isCellPostArchived } from '@/client/components/views/week-view/week-view-utils';
 import { RATE_LIMIT_POLICIES } from '@/server/access/guard';
 import type { RuntimeConfig } from '@/server/config';
-import { runCronTick } from '@/server/services/ntfy-dispatcher';
+import { runCronTick } from '@/server/services/cron/cron-runner';
 import { processSyncBatch } from '@/server/services/sync-service';
 
 function makeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
@@ -130,7 +130,7 @@ describe('v2.1.7 Hardening — Nightly Cron Prefetch & Parent Period Parity', ()
       onboarding_completed: true,
       last_pruned_date: '2026-05-10',
       workspace_epoch: 1,
-      web_push_enabled: false,
+      web_push_enabled: true,
       app_badge_mode: 'off',
       users: { id: userId, is_active: true, session_version: 1 },
     };
@@ -151,14 +151,34 @@ describe('v2.1.7 Hardening — Nightly Cron Prefetch & Parent Period Parity', ()
             upsert: async () => ({ error: null }),
           };
         }
+        if (table === 'push_subscriptions') {
+          const q = {
+            select: () => q,
+            eq: () => q,
+            order: () => q,
+            range: async () => ({
+              data: [
+                {
+                  id: 'sub-v217',
+                  user_id: userId,
+                  endpoint: 'https://fcm.googleapis.com/fcm/send/v217',
+                  p256dh: 'p256dh',
+                  auth: 'auth',
+                  device_label: 'Phone',
+                  session_version: 1,
+                  failure_count: 0,
+                },
+              ],
+              error: null,
+            }),
+          };
+          return q;
+        }
         if (table === 'app_settings') {
           const q = {
             select: () => q,
             eq: () => q,
-            not: () => q,
-            or: () => q,
-            order: () => q,
-            range: async () => ({ data: [settingsRow], error: null }),
+            in: async () => ({ data: [settingsRow], error: null }),
           };
           return q;
         }
@@ -229,11 +249,19 @@ describe('v2.1.7 Hardening — Nightly Cron Prefetch & Parent Period Parity', ()
       },
     } as unknown as SupabaseClient;
 
-    const summary = await runCronTick(makeConfig(), supabase, {
-      now: nowMs,
-      fetchImpl: async () => new Response('ok', { status: 200 }),
-      requestId: 'req-v217-nightly-skip',
-    });
+    const summary = await runCronTick(
+      {
+        ...makeConfig(),
+        vapidPublicKey: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8',
+        vapidPrivateKey: 'UUxI4O8-FbRouAevSmBQ6o18hgE4nSG3qwvJTfKc-ls',
+        vapidSubject: 'mailto:admin@mohasba.example',
+      },
+      supabase,
+      {
+        now: nowMs,
+        requestId: 'req-v217-nightly-skip',
+      },
+    );
 
     expect(summary.users_evaluated).toBe(1);
     expect(summary.dispatched_count).toBe(0);

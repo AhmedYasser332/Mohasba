@@ -432,6 +432,9 @@ export function resolveIslamicDate(
     return civilDate;
   }
   const todayPrayers = computePrayerTimesForDay(civilDate, settings);
+  if (settings.rollover_mode === 'MAGHRIB') {
+    return nowMs >= todayPrayers.maghrib ? addDaysIso(civilDate, 1) : civilDate;
+  }
   return nowMs < todayPrayers.fajr ? addDaysIso(civilDate, -1) : civilDate;
 }
 
@@ -439,6 +442,9 @@ export function resolveIslamicDayEndInstant(
   islamicDate: string,
   settings: PrayerSettingsInput,
 ): number {
+  if (settings.rollover_mode === 'MAGHRIB') {
+    return computePrayerTimesForDay(islamicDate, settings).maghrib;
+  }
   const nextIso = addDaysIso(islamicDate, 1);
   if (settings.rollover_mode === 'MIDNIGHT') {
     return zonedWallClockToUtc(nextIso, '00:00', settings.iana_timezone);
@@ -499,9 +505,14 @@ export function resolvePeriodWindowsForDay(
   options?: { includeInactive?: boolean },
 ): ResolvedPeriodWindow[] {
   const nowMs = toEpochMs(now);
+  const prevIso = addDaysIso(isoDate, -1);
   const nextIso = addDaysIso(isoDate, 1);
   const prayersD = computePrayerTimesForDay(isoDate, settings);
   const prayersNext = computePrayerTimesForDay(nextIso, settings);
+  const prayersPrev =
+    settings.rollover_mode === 'MAGHRIB'
+      ? computePrayerTimesForDay(prevIso, settings)
+      : null;
   const includeInactive = options?.includeInactive ?? false;
 
   const sortedPeriods = [...periods]
@@ -533,8 +544,46 @@ export function resolvePeriodWindowsForDay(
       settings.iana_timezone,
     );
 
-    // In FAJR rollover mode, a FIXED_TIME before Fajr(D) (e.g. 01:00 AM Qiyam) occurs on civil D+1.
-    if (
+    if (settings.rollover_mode === 'MAGHRIB' && prayersPrev) {
+      // Night-first Sharia day: [Maghrib(D-1), Maghrib(D)).
+      // ISHA and non-negative MAGHRIB offsets occur on civil night D-1.
+      // Pre-Maghrib negative MAGHRIB offsets (e.g. MAGHRIB - 30m) stay on civil day D.
+      if (
+        period.start_anchor === 'ISHA' ||
+        (period.start_anchor === 'MAGHRIB' && period.start_offset_min >= 0)
+      ) {
+        startDate = prevIso;
+        startPrayers = prayersPrev;
+        startInstant = resolveAnchorInstant(
+          startDate,
+          period.start_anchor,
+          period.start_offset_min,
+          period.start_fixed_hhmm,
+          startPrayers,
+          settings.iana_timezone,
+        );
+      } else if (period.start_anchor === 'FIXED_TIME') {
+        const prevFixedInstant = resolveAnchorInstant(
+          prevIso,
+          period.start_anchor,
+          period.start_offset_min,
+          period.start_fixed_hhmm,
+          prayersPrev,
+          settings.iana_timezone,
+        );
+        if (prevFixedInstant >= prayersPrev.maghrib) {
+          startDate = prevIso;
+          startPrayers = prayersPrev;
+          startInstant = prevFixedInstant;
+        } else if (startInstant >= prayersD.maghrib) {
+          // Rare 1-day DST fall-back / autumn sunset drift gap where neither
+          // D-1 >= Maghrib(D-1) nor D < Maghrib(D) holds; skip emitting to prevent
+          // 24h zombie windows or collisions with D+1.
+          continue;
+        }
+      }
+    } else if (
+      // In FAJR rollover mode, a FIXED_TIME before Fajr(D) (e.g. 01:00 AM Qiyam) occurs on civil D+1.
       settings.rollover_mode === 'FAJR' &&
       period.start_anchor === 'FIXED_TIME' &&
       startInstant < prayersD.fajr

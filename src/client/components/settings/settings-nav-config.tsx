@@ -78,7 +78,7 @@ export type SettingsSectionKey =
   | 'alarms'
   | 'desktop'
   | 'android'
-  | 'ntfy'
+  | 'notifications'
   | 'shortcuts'
   | 'backup'
   | 'account'
@@ -94,7 +94,7 @@ export const VALID_SECTION_KEYS = new Set<string>([
   'alarms',
   'desktop',
   'android',
-  'ntfy',
+  'notifications',
   'shortcuts',
   'backup',
   'account',
@@ -117,12 +117,13 @@ export function resolveAccessibleSection(
   rawKey: string | null | undefined,
   caps: SettingsAccessCapabilities,
 ): SettingsSectionKey {
-  if (!rawKey || !VALID_SECTION_KEYS.has(rawKey)) return 'general';
-  const key = rawKey as SettingsSectionKey;
+  const normalizedKey = rawKey === 'ntfy' ? 'notifications' : rawKey;
+  if (!normalizedKey || !VALID_SECTION_KEYS.has(normalizedKey)) return 'general';
+  const key = normalizedKey as SettingsSectionKey;
   if (key === 'owner' && !caps.isOwner) return 'general';
   if (key === 'desktop' && !caps.isDesktopSurface) return 'general';
   if (key === 'android' && !caps.isAndroidSurface) return 'general';
-  if (key === 'ntfy' && caps.isNative) return 'alarms';
+  if (key === 'notifications' && caps.isNative) return 'alarms';
   if (key === 'shortcuts' && caps.hideDesktopOnlyControls) return 'general';
   return key;
 }
@@ -380,16 +381,16 @@ export const NAV_SECTIONS: readonly NavSectionDefinition[] = [
     icon: <IconDownload size="sm" />,
   },
   {
-    key: 'ntfy',
+    key: 'notifications',
     groupId: 'system',
     navLabel: 'التنبيهات',
-    paneTitle: AR_STRINGS.settings.ntfySectionTitle,
+    paneTitle: AR_STRINGS.settings.notificationsSectionTitle,
     subtitle:
-      'تفعيل إشعارات الجهاز المباشرة (Web Push) وساعات الهدوء والملخص الليلي وقناة ntfy البديلة.',
+      'تفعيل إشعارات الجهاز المباشرة (Web Push) وساعات الهدوء والملخص الليلي وتوقيت كل فترة.',
     tooltipDesc:
-      'إشعارات Web Push المباشرة، ساعات الهدوء، الملخص الليلي، توقيت كل فترة، وإعدادات ntfy البديلة.',
+      'إشعارات Web Push المباشرة، ساعات الهدوء، الملخص الليلي، وتوقيت تنبيهات كل فترة.',
     keywords:
-      'تنبيهات إشعارات web push إشعار جهاز ntfy قناة رابط توكن هدوء ملخص ليلي نسخ احتياطي تذكير',
+      'تنبيهات إشعارات web push إشعار جهاز هدوء ملخص ليلي نسخ احتياطي تذكير',
     icon: <IconBell size="sm" />,
   },
   {

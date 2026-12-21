@@ -9,10 +9,10 @@ Engineering, governance, release pipeline, and Git workflow rules for AI coding 
 Mohasba Tracker v2 (`جدول المحاسبة`) is an **Open-Source, Self-Hostable, Offline-First Arabic RTL PWA & Native Desktop App (`Tauri v2`)** — with a shared Vite 7 static native bundle ready for `Capacitor 8` Android (`v2.4`) — built with **Next.js 16 (App Router, React 19, TypeScript)** + **Supabase PostgreSQL 17 (Server-Only HTTP)**, designed for `<3s` street logging after prayer and a high-density desktop weekly accountability ledger.
 
 Always read the **live Post-MVP baseline docs** first before making architectural, schema, native, or UI decisions:
-1. `docs/baseline/system-map.md` — Verified current runtime topology, layered modules, and persistence inventory (`v2.3.1` baseline: 21 tables, 26 atomic RPCs, Tauri v2 Desktop).
-2. `docs/baseline/invariants.md` — Non-negotiable security, sync, native, desktop, and UI invariants + SFS protected path globs.
-3. `docs/baseline/adrs/` — Immutable architectural decision records (`ADR-000` MVP baseline, `ADR-001` v2.2 Shared Native Foundation, `ADR-002` v2.3 Tauri v2 Desktop, `ADR-003` v2.3.1 Settings Progressive Disclosure & Bulk-Done).
-4. `docs/project-state.md` & `docs/07-roadmap.md` — Active `/start-from-scratch` Post-MVP state and upcoming roadmap (`v2.4` Android, `v2.5` `ntfy` retirement).
+1. `docs/baseline/system-map.md` — Verified current runtime topology, layered modules, and persistence inventory (`v2.5.0` baseline: 22 tables, 29 atomic RPCs, SSE + optional FCM realtime, Tauri v2 Desktop + Nix, Capacitor 8 Android).
+2. `docs/baseline/invariants.md` — Non-negotiable security, sync, realtime, Maghrib rollover, native, desktop, Android, and UI invariants + SFS protected path globs.
+3. `docs/baseline/adrs/` — Immutable architectural decision records (`ADR-000` through `ADR-009` v2.5.0 Real-Time Sync, Maghrib Rollover, `ntfy` Retirement & Nix Packaging).
+4. `docs/project-state.md` & `docs/07-roadmap.md` — Active `/start-from-scratch` Post-MVP state and upcoming roadmap (`v2.6` Analytics v2 & Weekly Muhasabah).
 
 Foundational product & design specs (original MVP reference):
 - `docs/00-discovery-qa.md` & `docs/01-requirements.md` — Product scope, Islamic day rollover, 5-state lifecycle, Qadaa, Target Evolution, and Analytics.
@@ -39,11 +39,11 @@ Foundational product & design specs (original MVP reference):
 - **Unified Transport & Auth Isolation:**
   - All client HTTP requests MUST go through `apiFetch` / `apiFetchJson` (`src/client/api/api-client.ts`) — never raw `fetchWithTimeout`.
   - Native Bearer tokens MUST NEVER be stored in `localStorage` or `IndexedDB` (OS Keyring on Desktop; in-memory fallback only).
-  - Browser & native clients NEVER talk directly to Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys; all 21 Postgres tables keep default-deny RLS and all 26 atomic RPCs stay `service_role`-only (`SECURITY INVOKER` + `SET search_path = ''`).
-- **Tauri v2 Desktop Security & Offline Scheduler (`src-tauri/`):**
-  - Keep least-privilege split capabilities (`main` vs `alarm-popup`), per-origin OS Keyring isolation, Rust-authoritative offline alarm daemon + `rodio` natural audio, and Ed25519 signed updater overlay strictly in `src-tauri/tauri.release.conf.json`.
-- **`ntfy` Freeze Until `v2.5`:**
-  - Keep `src/client/components/settings/ntfy-section.tsx` and `/api/cron/tick` `ntfy` dispatch paths strictly untouched (`0` diff) until `v2.5` retires `ntfy`.
+  - Browser & native clients NEVER talk directly to Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys; all 22 Postgres tables keep default-deny RLS and all 29 atomic RPCs stay `service_role`-only (`SECURITY INVOKER` + `SET search_path = ''`).
+- **Tauri v2 Desktop Security & Offline Scheduler (`src-tauri/` + `nix/`):**
+  - Keep least-privilege split capabilities (`main` vs `alarm-popup`), per-origin OS Keyring isolation, Rust-authoritative offline alarm daemon + `rodio` natural audio, Ed25519 signed updater overlay strictly in `src-tauri/tauri.release.conf.json`, and pure-source Linux Nix packaging in `flake.nix` / `nix/package.nix`.
+- **`ntfy` Permanently Retired (`v2.5.0+`):**
+  - Do NOT reintroduce `ntfy` endpoints, columns, or UI. Server-side reminders use Web Push (`VAPID`), real-time cross-device updates use SSE (`/api/realtime/stream`) + optional zero-PII FCM (`fcm-sender.ts`), and legacy `ntfy_*` keys in old backups/PATCH payloads remain silently stripped.
 - **UI, Accessibility & Audio:**
   - Enforce `docs/02b-anti-ai-slop-guide.md`, `docs/02-ux-design-system.md` §6, Dual Desktop (`1440px @ 125% DPI`) + Mobile (`360px @ 130%` font scale, `>= 44px` tap targets, `0px` horizontal overflow) parity, and **zero music / melodic audio**.
 - **Anti-Monolith & Modularity Guardrail:**
@@ -70,7 +70,7 @@ Foundational product & design specs (original MVP reference):
 
 ### Standard Release Commit, Push & Automatic Desktop GitHub Actions Tagging
 Whenever a versioned release (`vX.Y.Z`) is finalized and merged to `main`, execute the full release handoff automatically — **do NOT pause to ask permission before tagging and triggering GitHub Actions**:
-1. **4-Way Version Parity:** Verify exact identical `X.Y.Z` across `package.json`, `src/domain/changelog.ts` (`APP_VERSION`), `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (+ `Cargo.lock`).
+1. **5-Way Version Parity:** Verify exact identical `X.Y.Z` across `package.json`, `src/domain/changelog.ts` (`APP_VERSION`), `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` (+ `Cargo.lock`), and `android/app/build.gradle` (`versionName` + `versionCode = major*10000 + minor*100 + patch`).
 2. **Baseline & Repo Hygiene:** Sync `docs/baseline/*` (and `README.md` if user-facing) and verify `git status` has **ZERO** private/ignored files or secrets staged.
 3. **Commit & Push `main`:** Create a clear, scoped commit and push to `origin main`.
 4. **Auto-Tag & Trigger Desktop CI:** Immediately create and push the matching SemVer tag (`git tag vX.Y.Z` -> `git push origin vX.Y.Z`) to trigger `.github/workflows/desktop-release.yml` (builds signed Windows NSIS, Linux AppImage/deb, and macOS DMG/app artifacts into a Draft GitHub Release, then automatically verifies required signed assets + `latest.json` and publishes the release as `latest` once Windows and Linux succeed).

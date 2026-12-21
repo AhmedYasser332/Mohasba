@@ -12,20 +12,30 @@ export interface AndroidWidgetStatusSnapshot {
   compactWidgetPrivacyDefault: boolean;
 }
 
+export interface AndroidPushStatusSnapshot {
+  fcmCompiled: boolean;
+  fcmToken: string | null;
+  announcementsEnabled: boolean;
+}
+
 interface AndroidWidgetsCardProps {
   status: AndroidWidgetStatusSnapshot | null;
+  pushStatus?: AndroidPushStatusSnapshot | null;
   busy: boolean;
   onUpdatePrivacy: (patch: {
     widgetPrivacyDefault?: boolean;
     compactWidgetPrivacyDefault?: boolean;
   }) => void;
+  onToggleAnnouncementsPush?: (enabled: boolean) => void;
   onForceRefresh: () => void;
 }
 
 export function AndroidWidgetsCard({
   status,
+  pushStatus,
   busy,
   onUpdatePrivacy,
+  onToggleAnnouncementsPush,
   onForceRefresh,
 }: AndroidWidgetsCardProps) {
   return (
@@ -133,6 +143,38 @@ export function AndroidWidgetsCard({
             </label>
           </div>
         </div>
+
+        {pushStatus?.fcmCompiled && onToggleAnnouncementsPush && (
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <label
+                htmlFor="android-fcm-announcements"
+                className="settings-row-title"
+              >
+                إشعارات الإعلانات الهادئة (بدون صوت)
+              </label>
+              <span className="settings-row-desc">
+                استلام إعلانات التحديثات المهمة بصمت تام عبر إشعارات أندرويد
+                اللحظية حتى عند إغلاق التطبيق.
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <label className="settings-switch-wrap">
+                <input
+                  id="android-fcm-announcements"
+                  type="checkbox"
+                  className="settings-switch"
+                  data-testid="android-fcm-announcements-input"
+                  checked={pushStatus.announcementsEnabled}
+                  disabled={busy}
+                  onChange={(e) =>
+                    onToggleAnnouncementsPush(e.target.checked)
+                  }
+                />
+              </label>
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

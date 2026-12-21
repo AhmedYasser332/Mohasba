@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { AuthenticatedUser } from '../../access/guard';
 import type { RuntimeConfig } from '../../config';
 import { writeAuditLog } from '../../observability/logger';
+import { disconnectUserRealtimeClients } from '../realtime/event-bus';
 
 export const DEVICE_TOKEN_PREFIX = 'mhs_dt_';
 export const DEVICE_TOKEN_TTL_DAYS = 180;
@@ -73,6 +74,7 @@ export function invalidateBearerCacheForUser(
       bearerAuthCache.delete(key);
     }
   }
+  disconnectUserRealtimeClients(userId);
 }
 
 export function clearBearerTokenCacheForTests(): void {
@@ -513,7 +515,11 @@ export async function revokeUserDevice(params: {
 
   const { data, error } = await supabase
     .from('device_tokens')
-    .update({ revoked_at: nowIso })
+    .update({
+      revoked_at: nowIso,
+      fcm_token: null,
+      fcm_token_updated_at: null,
+    })
     .eq('id', deviceId)
     .eq('user_id', userId)
     .is('revoked_at', null)
@@ -528,6 +534,7 @@ export async function revokeUserDevice(params: {
   }
 
   invalidateBearerCacheForDevice(deviceId);
+  disconnectUserRealtimeClients(userId, deviceId);
 
   await writeAuditLog(supabase, {
     user_id: userId,

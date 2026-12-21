@@ -188,10 +188,3 @@ export const CALC_METHODS: ReadonlyArray<{ value: CalcMethod; label: string }> =
   { value: 'Singapore', label: 'سنغافورة' },
   { value: 'MoonsightingCommittee', label: 'لجنة تحري الهلال' },
 ];
-
-export function generateSecureNtfyTopicUrl(): string {
-  const bytes = new Uint8Array(12);
-  crypto.getRandomValues(bytes);
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `https://ntfy.sh/mohasba-${hex}`;
-}

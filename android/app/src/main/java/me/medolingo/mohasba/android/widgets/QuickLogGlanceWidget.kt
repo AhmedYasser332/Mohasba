@@ -1,6 +1,7 @@
 package me.medolingo.mohasba.android.widgets
 
 import android.content.Context
+import android.widget.RemoteViews
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -33,7 +34,9 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import me.medolingo.mohasba.android.R
 import me.medolingo.mohasba.android.bridge.PendingMutationQueue
+import me.medolingo.mohasba.android.bridge.RuntimeMetaRepository
 import me.medolingo.mohasba.android.bridge.SnapshotStore
 import me.medolingo.mohasba.android.bridge.SnapshotStoreMeta
 import me.medolingo.mohasba.android.bridge.WidgetHorizonSnapshotDto
@@ -60,6 +63,7 @@ class QuickLogGlanceWidget : GlanceAppWidget() {
         val nowMs = System.currentTimeMillis()
         val resolved = horizon?.let { WidgetStateResolver.resolve(it, nowMs, pending) }
         val attentionCount = pending.count { it.attentionNeeded }
+        val isRefreshing = RuntimeMetaRepository.isWidgetRefreshing(nowMs)
         if (horizon != null) {
             runCatching { WidgetSyncWorker.scheduleNextBoundaryRedraw(context) }
         }
@@ -72,17 +76,20 @@ class QuickLogGlanceWidget : GlanceAppWidget() {
                 resolved = resolved,
                 nowMs = nowMs,
                 attentionCount = attentionCount,
+                isRefreshing = isRefreshing,
             )
         }
     }
 }
 
 private val WidgetBg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF202020))
-private val WidgetSubtleBg = ColorProvider(day = Color(0xFFE9EDF0), night = Color(0xFF262626))
+private val WidgetSubtleBg = ColorProvider(day = Color(0xFFE9EDF0), night = Color(0xFF2A2D2E))
+private val WidgetRowBg = ColorProvider(day = Color(0xFFF5F7F8), night = Color(0xFF272A2B))
 private val WidgetAccentBg = ColorProvider(day = Color(0xFF0F5257), night = Color(0xFF155E63))
 private val WidgetAccentSoftBg = ColorProvider(day = Color(0xFFE3F0F1), night = Color(0xFF1B3437))
-private val WidgetInkPrimary = ColorProvider(day = Color(0xFF11161A), night = Color(0xFFE3E3E3))
-private val WidgetInkSecondary = ColorProvider(day = Color(0xFF526068), night = Color(0xFF9E9E9E))
+private val WidgetWarnSoftBg = ColorProvider(day = Color(0xFFF7EFE2), night = Color(0xFF2D2820))
+private val WidgetInkPrimary = ColorProvider(day = Color(0xFF11161A), night = Color(0xFFE8ECEC))
+private val WidgetInkSecondary = ColorProvider(day = Color(0xFF526068), night = Color(0xFF9EA6AA))
 private val WidgetInkInverse = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFFFFFFFF))
 private val WidgetAccentInk = ColorProvider(day = Color(0xFF0F5257), night = Color(0xFF5BB5AB))
 private val WidgetWarnInk = ColorProvider(day = Color(0xFF9A5B13), night = Color(0xFFE5B567))
@@ -97,6 +104,7 @@ private fun QuickLogContent(
     resolved: ResolvedWidgetState?,
     nowMs: Long,
     attentionCount: Int,
+    isRefreshing: Boolean,
 ) {
     val openNowAction = actionStartActivity(
         WidgetDeepLinkIntents.buildOpenAppIntent(context, view = "now"),
@@ -130,8 +138,10 @@ private fun QuickLogContent(
         val active = resolved.activeWindow
         val next = resolved.nextWindow
         val privacyMode = meta.widgetPrivacyDefault
+        val totalCount = resolved.items.size
+        val doneCount = (totalCount - resolved.remainingItems.size).coerceAtLeast(0)
 
-        // Header Row: Period Title + Countdown + Refresh
+        // Header Row: Period Title + Progress + Countdown + 48dp Refresh
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -147,15 +157,24 @@ private fun QuickLogContent(
                     ),
                     style = TextStyle(
                         color = WidgetInkPrimary,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                     ),
                     maxLines = 1,
                 )
                 val hijri = active?.hijriLabel ?: next?.hijriLabel
-                if (horizon.showHijriDate && !hijri.isNullOrBlank()) {
+                val metaSubtitle = buildString {
+                    if (horizon.showHijriDate && !hijri.isNullOrBlank()) {
+                        append(hijri)
+                    }
+                    if (!privacyMode && active != null && totalCount > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("$doneCount / $totalCount")
+                    }
+                }
+                if (metaSubtitle.isNotEmpty()) {
                     Text(
-                        text = rtl(hijri),
+                        text = rtl(metaSubtitle),
                         style = TextStyle(color = WidgetInkSecondary, fontSize = 11.sp),
                         maxLines = 1,
                     )
@@ -176,24 +195,36 @@ private fun QuickLogContent(
 
             Box(
                 modifier = GlanceModifier
-                    .size(34.dp)
+                    .size(48.dp)
                     .background(WidgetSubtleBg)
-                    .cornerRadius(8.dp)
+                    .cornerRadius(10.dp)
                     .clickable(actionRunCallback<ForceWidgetSyncAction>()),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "↻",
+                    text = if (isRefreshing) "…" else "↻",
                     style = TextStyle(
                         color = WidgetAccentInk,
-                        fontSize = 15.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                     ),
                 )
             }
         }
 
-        Spacer(modifier = GlanceModifier.height(6.dp))
+        // Thin 3dp Al-Mizan progress bar below header (hidden in Anti-Riyaa privacy mode)
+        if (!privacyMode && active != null && totalCount > 0) {
+            Spacer(modifier = GlanceModifier.height(6.dp))
+            val progressViews = RemoteViews(context.packageName, R.layout.widget_progress_bar).apply {
+                setProgressBar(R.id.widget_progress_bar, totalCount, doneCount, false)
+            }
+            AndroidRemoteViews(
+                remoteViews = progressViews,
+                modifier = GlanceModifier.fillMaxWidth().height(3.dp),
+            )
+        }
+
+        Spacer(modifier = GlanceModifier.height(8.dp))
 
         // Bulk Quick Action Strip (Mosque + Full Period)
         if (!privacyMode && active != null && resolved.remainingItems.isNotEmpty()) {
@@ -205,9 +236,9 @@ private fun QuickLogContent(
                         Box(
                             modifier = GlanceModifier
                                 .defaultWeight()
-                                .height(34.dp)
+                                .height(44.dp)
                                 .background(WidgetAccentSoftBg)
-                                .cornerRadius(8.dp)
+                                .cornerRadius(10.dp)
                                 .clickable(actionRunCallback<BulkMosqueDoneAction>()),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -215,7 +246,7 @@ private fun QuickLogContent(
                                 text = rtl("تم المسجد (${resolved.remainingBulkMosqueActionIds.size})"),
                                 style = TextStyle(
                                     color = WidgetAccentInk,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                 ),
                                 maxLines = 1,
@@ -227,9 +258,9 @@ private fun QuickLogContent(
                         Box(
                             modifier = GlanceModifier
                                 .defaultWeight()
-                                .height(34.dp)
+                                .height(44.dp)
                                 .background(WidgetAccentBg)
-                                .cornerRadius(8.dp)
+                                .cornerRadius(10.dp)
                                 .clickable(actionRunCallback<BulkPeriodDoneAction>()),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -237,7 +268,7 @@ private fun QuickLogContent(
                                 text = rtl("✓ تم الكل (${resolved.remainingBulkPeriodActionIds.size})"),
                                 style = TextStyle(
                                     color = WidgetInkInverse,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                 ),
                                 maxLines = 1,
@@ -245,7 +276,7 @@ private fun QuickLogContent(
                         }
                     }
                 }
-                Spacer(modifier = GlanceModifier.height(6.dp))
+                Spacer(modifier = GlanceModifier.height(8.dp))
             }
         }
 
@@ -331,82 +362,87 @@ private fun QuickLogContent(
                         openNowAction
                     }
 
-                    Row(
-                        modifier = GlanceModifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
+                    Column(modifier = GlanceModifier.fillMaxWidth()) {
+                        Row(
                             modifier = GlanceModifier
-                                .defaultWeight()
-                                .clickable(tapRow)
-                                .padding(horizontal = 4.dp),
+                                .fillMaxWidth()
+                                .background(WidgetRowBg)
+                                .cornerRadius(10.dp)
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = rtl(item.action.title),
-                                style = TextStyle(
-                                    color = WidgetInkPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                            )
-                            val sub = buildString {
-                                if (!item.action.targetLabel.isNullOrBlank()) append(item.action.targetLabel)
-                                if (item.action.isMosqueAction) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append("مسجد")
-                                }
-                            }
-                            if (sub.isNotEmpty()) {
+                            Column(
+                                modifier = GlanceModifier
+                                    .defaultWeight()
+                                    .clickable(tapRow)
+                                    .padding(horizontal = 4.dp),
+                            ) {
                                 Text(
-                                    text = rtl(sub),
-                                    style = TextStyle(color = WidgetInkSecondary, fontSize = 10.sp),
+                                    text = rtl(item.action.title),
+                                    style = TextStyle(
+                                        color = WidgetInkPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
                                     maxLines = 1,
                                 )
+                                val sub = buildString {
+                                    if (!item.action.targetLabel.isNullOrBlank()) append(item.action.targetLabel)
+                                    if (item.action.isMosqueAction) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("مسجد")
+                                    }
+                                }
+                                if (sub.isNotEmpty()) {
+                                    Text(
+                                        text = rtl(sub),
+                                        style = TextStyle(color = WidgetInkSecondary, fontSize = 10.sp),
+                                        maxLines = 1,
+                                    )
+                                }
                             }
-                        }
 
-                        if (item.action.supportsPercentage) {
+                            if (item.action.supportsPercentage) {
+                                Box(
+                                    modifier = GlanceModifier
+                                        .size(width = 44.dp, height = 44.dp)
+                                        .background(WidgetWarnSoftBg)
+                                        .cornerRadius(9.dp)
+                                        .clickable(tapRow),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "%",
+                                        style = TextStyle(
+                                            color = WidgetWarnInk,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                    )
+                                }
+                                Spacer(modifier = GlanceModifier.width(6.dp))
+                            }
+
+                            // 48x44dp accessible tap target for 1-tap Done
                             Box(
                                 modifier = GlanceModifier
-                                    .size(38.dp)
-                                    .background(WidgetSubtleBg)
-                                    .cornerRadius(8.dp)
-                                    .clickable(tapRow),
+                                    .size(width = 48.dp, height = 44.dp)
+                                    .background(WidgetAccentSoftBg)
+                                    .cornerRadius(9.dp)
+                                    .clickable(tapDone),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "%",
+                                    text = "✓",
                                     style = TextStyle(
-                                        color = WidgetWarnInk,
-                                        fontSize = 13.sp,
+                                        color = WidgetAccentInk,
+                                        fontSize = 17.sp,
                                         fontWeight = FontWeight.Bold,
                                     ),
                                 )
                             }
-                            Spacer(modifier = GlanceModifier.width(4.dp))
                         }
-
-                        // 48dp accessible tap target for 1-tap Done
-                        Box(
-                            modifier = GlanceModifier
-                                .size(width = 48.dp, height = 40.dp)
-                                .background(WidgetAccentSoftBg)
-                                .cornerRadius(8.dp)
-                                .clickable(tapDone),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "✓",
-                                style = TextStyle(
-                                    color = WidgetAccentInk,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                            )
-                        }
+                        Spacer(modifier = GlanceModifier.height(5.dp))
                     }
                 }
             }

@@ -1,8 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { z } from 'zod';
 import type { AnnouncementItem } from '@/domain/types';
+import { isFcmConfigured, type RuntimeConfig } from '../../config';
 import { ServiceError } from '../../errors';
 import { writeAuditLog } from '../../observability/logger';
+import { publishBroadcastRealtimeEvent } from '../realtime/event-bus';
+import { sendFcmAnnouncementBroadcast } from '../realtime/fcm-sender';
+import { bumpAnnouncementRevision } from '../widget-cache';
 import {
   mapAnnouncementRow,
   validateAndNormalizeAnnouncementCta,
@@ -39,16 +43,73 @@ export async function listOwnerAnnouncements(params: {
   };
 }
 
+async function notifyAnnouncementChanged(params: {
+  supabase: SupabaseClient;
+  config?: RuntimeConfig;
+  announcementId: string;
+  title?: string;
+  body?: string;
+  isActive?: boolean;
+  expiresAt?: string | null;
+}): Promise<void> {
+  const announcementRev = bumpAnnouncementRevision();
+  publishBroadcastRealtimeEvent({
+    kind: 'announcement',
+    announcementRev,
+    announcementId: params.announcementId,
+    ts: Date.now(),
+  });
+
+  if (
+    !params.config ||
+    !isFcmConfigured(params.config) ||
+    !params.isActive ||
+    !params.title ||
+    !params.body
+  ) {
+    return;
+  }
+
+  if (params.expiresAt) {
+    const expMs = Date.parse(params.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      return;
+    }
+  }
+
+  // Atomically stamp fcm_broadcasted_at once so edits/retries never double-push
+  try {
+    const { data: claimed } = await params.supabase
+      .from('announcements')
+      .update({ fcm_broadcasted_at: new Date().toISOString() })
+      .eq('id', params.announcementId)
+      .is('fcm_broadcasted_at', null)
+      .select('id')
+      .maybeSingle();
+
+    if (claimed) {
+      void sendFcmAnnouncementBroadcast(params.supabase, params.config, {
+        announcementId: params.announcementId,
+        title: params.title,
+        body: params.body,
+      }).catch(() => {});
+    }
+  } catch {
+    // Best-effort FCM broadcast; never fail Owner CRUD
+  }
+}
+
 /**
  * Creates a new owner announcement with strict `isSafeInternalHref` validation.
  */
 export async function createOwnerAnnouncement(params: {
   supabase: SupabaseClient;
+  config?: RuntimeConfig;
   ownerUserId: string;
   input: z.infer<typeof CreateAnnouncementSchema>;
   requestId: string;
 }): Promise<{ announcement: AnnouncementItem }> {
-  const { supabase, ownerUserId, input, requestId } = params;
+  const { supabase, config, ownerUserId, input, requestId } = params;
   const cta = validateAndNormalizeAnnouncementCta({
     ctaHref: input.cta_href,
     ctaLabel: input.cta_label,
@@ -92,9 +153,18 @@ export async function createOwnerAnnouncement(params: {
     },
   });
 
-  return {
-    announcement: mapAnnouncementRow(data as Record<string, unknown>),
-  };
+  const announcement = mapAnnouncementRow(data as Record<string, unknown>);
+  await notifyAnnouncementChanged({
+    supabase,
+    config,
+    announcementId: announcement.id,
+    title: announcement.title,
+    body: announcement.body,
+    isActive: announcement.is_active,
+    expiresAt: announcement.expires_at,
+  });
+
+  return { announcement };
 }
 
 /**
@@ -102,12 +172,14 @@ export async function createOwnerAnnouncement(params: {
  */
 export async function updateOwnerAnnouncement(params: {
   supabase: SupabaseClient;
+  config?: RuntimeConfig;
   ownerUserId: string;
   announcementId: string;
   patch: z.infer<typeof UpdateAnnouncementSchema>;
   requestId: string;
 }): Promise<{ announcement: AnnouncementItem }> {
-  const { supabase, ownerUserId, announcementId, patch, requestId } = params;
+  const { supabase, config, ownerUserId, announcementId, patch, requestId } =
+    params;
   const updates: Record<string, unknown> = {
     updated_at: new Date().toISOString(),
   };
@@ -169,9 +241,18 @@ export async function updateOwnerAnnouncement(params: {
     },
   });
 
-  return {
-    announcement: mapAnnouncementRow(data as Record<string, unknown>),
-  };
+  const announcement = mapAnnouncementRow(data as Record<string, unknown>);
+  await notifyAnnouncementChanged({
+    supabase,
+    config,
+    announcementId: announcement.id,
+    title: announcement.title,
+    body: announcement.body,
+    isActive: announcement.is_active,
+    expiresAt: announcement.expires_at,
+  });
+
+  return { announcement };
 }
 
 /**
@@ -212,6 +293,11 @@ export async function deleteOwnerAnnouncement(params: {
     entity_type: 'announcement',
     entity_id: announcementId,
     summary: 'Owner deleted an announcement.',
+  });
+
+  await notifyAnnouncementChanged({
+    supabase,
+    announcementId,
   });
 
   return { ok: true, id: announcementId };

@@ -152,10 +152,8 @@ export function mapUserSummary(params: {
   config: RuntimeConfig;
   invitedByCode: string | null;
   webPushDeviceCount: number;
-  ntfyConfigured: boolean;
 }): OwnerUserSummary {
-  const { row, config, invitedByCode, webPushDeviceCount, ntfyConfigured } =
-    params;
+  const { row, config, invitedByCode, webPushDeviceCount } = params;
   const username = String(row.username);
   const passwordHash =
     typeof row.password_hash === 'string' ? row.password_hash : '';
@@ -175,6 +173,5 @@ export function mapUserSummary(params: {
     last_seen_at: row.last_seen_at ? String(row.last_seen_at) : null,
     invited_by_code: invitedByCode,
     web_push_device_count: webPushDeviceCount,
-    ntfy_configured: ntfyConfigured,
   };
 }

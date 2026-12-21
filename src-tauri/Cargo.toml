@@ -1,6 +1,6 @@
 [package]
 name = "mohasba-desktop"
-version = "2.4.2"
+version = "2.5.0"
 description = "جدول المحاسبة — تطبيق سطح المكتب المستقل (Mohasba Tracker Desktop)"
 authors = ["Ahmed Yasser"]
 license = "MIT"

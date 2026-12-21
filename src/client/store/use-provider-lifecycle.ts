@@ -1,9 +1,11 @@
 'use client';
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { apiFetch } from '../api/api-client';
 import { resetClientDbHandle } from '../db/idb';
 import { isIosNonStandalone, registerServiceWorker } from '../pwa/register-sw';
+import { recoverColdBootCapacitorOAuth } from '../runtime/capacitor/capacitor-oauth-bridge';
+import { syncAndroidPendingLogoutMirror } from '../runtime/capacitor/capacitor-push';
 import { isNativeRuntime } from '../runtime/platform';
 import { hydrateServerOriginFromIdb } from '../runtime/server-config';
 import { clearStoredDeviceToken } from '../runtime/token-storage';
@@ -13,6 +15,7 @@ import {
   type OutboxEngine,
   type SyncBroadcastMessage,
 } from '../sync/outbox-engine';
+import { applyAuthenticatedUserToLocalState } from './auth-local-session';
 import {
   MAX_DELTA_BOOTSTRAP_AGE_MS,
   VISIBILITY_PULL_THROTTLE_MS,
@@ -80,7 +83,10 @@ export function useProviderLifecycle({
     authStatusRef,
     lastBootstrapPullAtRef,
   } = refs;
+  // Persists across React StrictMode double-invoke & guards `handleOnline` until bootstrap confirms 200 OK
+  const freshGoogleLoginRef = useRef(false);
   useEffect(() => {
+    let effectCancelled = false;
     mountedRef.current = true;
 
     let swHandle: { dispose: () => void } | null = null;
@@ -145,8 +151,63 @@ export function useProviderLifecycle({
       try {
         if (isNativeRuntime()) {
           await hydrateServerOriginFromIdb(engine.dbName);
+          if (effectCancelled) return;
         }
+
+        // Web fresh Google OAuth login (`/?google_login=1`): record in ref before scrubbing URL
+        // so StrictMode double-mount and concurrent `handleOnline` cannot fire a stale /api/logout.
+        if (typeof window !== 'undefined' && !isNativeRuntime()) {
+          try {
+            const url = new URL(window.location.href);
+            if (url.searchParams.get('google_login') === '1') {
+              freshGoogleLoginRef.current = true;
+              url.searchParams.delete('google_login');
+              const cleanSearch = url.searchParams.toString();
+              window.history.replaceState(
+                null,
+                '',
+                `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${url.hash}`,
+              );
+            }
+          } catch {
+            // ignore URL manipulation issues
+          }
+        }
+
+        // Capacitor Android cold-boot OAuth recovery (runs strictly AFTER hydrateServerOriginFromIdb)
+        const recoveredOAuth = isNativeRuntime()
+          ? await recoverColdBootCapacitorOAuth().catch(() => null)
+          : null;
+        if (effectCancelled) return;
+        if (recoveredOAuth?.outcome === 'authenticated') {
+          freshGoogleLoginRef.current = true;
+          await applyAuthenticatedUserToLocalState({
+            engine,
+            user: recoveredOAuth.user,
+            resetClientSessionState,
+          });
+          if (effectCancelled) return;
+        } else if (
+          recoveredOAuth?.outcome === 'needs_invite' ||
+          (recoveredOAuth?.outcome === 'error' &&
+            recoveredOAuth.purpose === 'login')
+        ) {
+          await syncStateFromIdb();
+          if (!effectCancelled && mountedRef.current) {
+            setStorageErrorMessage(null);
+            setIsOnline(
+              typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+            );
+            setIsIosA2hsPromptVisible(isIosNonStandalone());
+            setEpochMismatch(null);
+            setAuthStatus('locked');
+          }
+          return;
+        }
+        const isFreshGoogleLogin = freshGoogleLoginRef.current;
+
         const initialState = await syncStateFromIdb();
+        if (effectCancelled) return;
         const onlineNow =
           typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
         if (mountedRef.current) {
@@ -155,7 +216,7 @@ export function useProviderLifecycle({
           setIsIosA2hsPromptVisible(isIosNonStandalone());
         }
 
-        if (initialState.pendingLogout) {
+        if (initialState.pendingLogout && !isFreshGoogleLogin) {
           if (onlineNow) {
             try {
               const logoutRes = await apiFetch(
@@ -167,6 +228,7 @@ export function useProviderLifecycle({
                   await clearStoredDeviceToken().catch(() => {});
                 }
                 await engine.setPendingLogout(false);
+                await syncAndroidPendingLogoutMirror(false).catch(() => {});
               }
             } catch {
               // Keep pending_logout=true until next online boot
@@ -185,6 +247,7 @@ export function useProviderLifecycle({
         }
 
         const canUnlockOffline =
+          !isFreshGoogleLogin &&
           !initialState.hasAuthError &&
           !initialState.pendingLogout &&
           initialState.currentUser !== null &&
@@ -194,7 +257,9 @@ export function useProviderLifecycle({
           setAuthStatus('unlocked');
           if (onlineNow) {
             void (async () => {
-              const ok = await refreshBootstrap({ full: false });
+              const ok = await refreshBootstrap({
+                full: recoveredOAuth?.outcome === 'linked_or_reauth',
+              });
               if (ok) {
                 const flushRes = await flushOutbox();
                 if (flushRes.reason === 'user_mismatch') {
@@ -206,10 +271,17 @@ export function useProviderLifecycle({
           return;
         }
 
-        const ok = await refreshBootstrap({ full: true });
+        const ok = await refreshBootstrap({
+          full: true,
+          bypassPendingLogout: isFreshGoogleLogin,
+        });
+        if (effectCancelled) return;
+        if (isFreshGoogleLogin && (ok || authStatusRef.current === 'locked')) {
+          freshGoogleLoginRef.current = false;
+        }
         if (ok) {
           const flushRes = await flushOutbox();
-          if (flushRes.reason === 'user_mismatch') {
+          if (!effectCancelled && flushRes.reason === 'user_mismatch') {
             await refreshBootstrap({ full: true });
           }
         } else if (mountedRef.current) {
@@ -234,7 +306,7 @@ export function useProviderLifecycle({
       setIsOnline(true);
       void (async () => {
         const state = await engine.readHydrationState();
-        if (state.pendingLogout) {
+        if (state.pendingLogout && !freshGoogleLoginRef.current) {
           try {
             const res = await apiFetch(
               isNativeRuntime() ? '/api/auth/native/logout' : '/api/logout',
@@ -245,6 +317,7 @@ export function useProviderLifecycle({
                 await clearStoredDeviceToken().catch(() => {});
               }
               await engine.setPendingLogout(false);
+              await syncAndroidPendingLogoutMirror(false).catch(() => {});
             }
           } catch {
             // keep pendingLogout
@@ -256,8 +329,20 @@ export function useProviderLifecycle({
           return;
         }
         await engine.promoteExpiredHolds();
-        const ok = await refreshBootstrap();
-        if (ok) {
+        const wasFreshGoogleLogin = freshGoogleLoginRef.current;
+        const ok = await refreshBootstrap(
+          wasFreshGoogleLogin
+            ? { full: true, bypassPendingLogout: true }
+            : undefined,
+        );
+        if (
+          wasFreshGoogleLogin &&
+          !effectCancelled &&
+          (ok || authStatusRef.current === 'locked')
+        ) {
+          freshGoogleLoginRef.current = false;
+        }
+        if (ok && !effectCancelled) {
           const flushRes = await flushOutbox();
           if (flushRes.reason === 'user_mismatch') {
             await refreshBootstrap({ full: true });
@@ -361,6 +446,7 @@ export function useProviderLifecycle({
     };
 
     return () => {
+      effectCancelled = true;
       mountedRef.current = false;
       clearScheduledTimers();
       clearInterval(clockInterval);

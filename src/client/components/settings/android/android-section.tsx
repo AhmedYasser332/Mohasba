@@ -15,9 +15,14 @@ import {
   isCapacitorAndroidRuntime,
   type AndroidReliabilitySettingTarget,
   type NativeAndroidAlarmPrefs,
+  type NativeAndroidPushStatus,
   type NativeAndroidReliabilityStatus,
   type NativeAndroidUpdaterCapabilities,
 } from '../../../runtime/capacitor/capacitor-plugins';
+import {
+  getAndroidPushStatus,
+  setAndroidAnnouncementsPushEnabled,
+} from '../../../runtime/capacitor/capacitor-push';
 import { getAndroidUpdaterCapabilities } from '../../../runtime/capacitor/capacitor-updater';
 import { AndroidAlarmsCard } from './android-alarms-card';
 import { AndroidReliabilityCard } from './android-reliability-card';
@@ -40,6 +45,8 @@ export function AndroidSection({ onStatusMessage }: AndroidSectionProps) {
     useState<NativeAndroidReliabilityStatus | null>(null);
   const [widgetStatus, setWidgetStatus] =
     useState<AndroidWidgetStatusSnapshot | null>(null);
+  const [pushStatus, setPushStatus] =
+    useState<NativeAndroidPushStatus | null>(null);
   const [updaterCaps, setUpdaterCaps] =
     useState<NativeAndroidUpdaterCapabilities | null>(null);
   const [loading, setLoading] = useState(isAndroid);
@@ -51,16 +58,18 @@ export function AndroidSection({ onStatusMessage }: AndroidSectionProps) {
     if (!isAndroid) return;
     try {
       const bridge = getMohasbaWidgetBridgePlugin();
-      const [loadedPrefs, loadedRel, loadedWidget, loadedUpdater] =
+      const [loadedPrefs, loadedRel, loadedWidget, loadedPush, loadedUpdater] =
         await Promise.all([
           getAndroidAlarmPrefs().catch(() => ({ ...DEFAULT_ANDROID_ALARM_PREFS })),
           getAndroidReliabilityStatus().catch(() => null),
           bridge.getWidgetStatus().catch(() => null),
+          getAndroidPushStatus().catch(() => null),
           getAndroidUpdaterCapabilities().catch(() => null),
         ]);
       setAlarmPrefs(loadedPrefs);
       setReliability(loadedRel);
       setWidgetStatus(loadedWidget);
+      setPushStatus(loadedPush);
       setUpdaterCaps(loadedUpdater);
     } catch {
       onStatusMessage?.('تعذر تحميل بعض إعدادات تطبيق أندرويد.');
@@ -78,15 +87,19 @@ export function AndroidSection({ onStatusMessage }: AndroidSectionProps) {
         getAndroidAlarmPrefs().catch(() => ({ ...DEFAULT_ANDROID_ALARM_PREFS })),
         getAndroidReliabilityStatus().catch(() => null),
         bridge.getWidgetStatus().catch(() => null),
+        getAndroidPushStatus().catch(() => null),
         getAndroidUpdaterCapabilities().catch(() => null),
       ])
-        .then(([loadedPrefs, loadedRel, loadedWidget, loadedUpdater]) => {
-          if (!active) return;
-          setAlarmPrefs(loadedPrefs);
-          setReliability(loadedRel);
-          setWidgetStatus(loadedWidget);
-          setUpdaterCaps(loadedUpdater);
-        })
+        .then(
+          ([loadedPrefs, loadedRel, loadedWidget, loadedPush, loadedUpdater]) => {
+            if (!active) return;
+            setAlarmPrefs(loadedPrefs);
+            setReliability(loadedRel);
+            setWidgetStatus(loadedWidget);
+            setPushStatus(loadedPush);
+            setUpdaterCaps(loadedUpdater);
+          },
+        )
         .catch(() => {
           if (active) {
             onStatusMessage?.('تعذر تحميل بعض إعدادات تطبيق أندرويد.');
@@ -190,6 +203,37 @@ export function AndroidSection({ onStatusMessage }: AndroidSectionProps) {
     [loadAll, onStatusMessage],
   );
 
+  const handleToggleAnnouncementsPush = useCallback(
+    (enabled: boolean) => {
+      setPushStatus((prev) =>
+        prev ? { ...prev, announcementsEnabled: enabled } : prev,
+      );
+      const run = async () => {
+        setSaving(true);
+        try {
+          const res = await setAndroidAnnouncementsPushEnabled(enabled);
+          setPushStatus((prev) =>
+            prev
+              ? { ...prev, announcementsEnabled: res.announcementsEnabled }
+              : prev,
+          );
+          onStatusMessage?.(
+            res.announcementsEnabled
+              ? 'تم تفعيل إشعارات الإعلانات الهادئة.'
+              : 'تم إيقاف إشعارات الإعلانات على هذا الجهاز.',
+          );
+        } catch {
+          onStatusMessage?.('تعذر حفظ إعداد إشعارات الإعلانات.');
+          await loadAll();
+        } finally {
+          setSaving(false);
+        }
+      };
+      saveChainRef.current = saveChainRef.current.then(run, run);
+    },
+    [loadAll, onStatusMessage],
+  );
+
   const handleForceRefreshWidgets = useCallback(() => {
     void getMohasbaWidgetBridgePlugin()
       .forceRefreshWidgets()
@@ -230,8 +274,10 @@ export function AndroidSection({ onStatusMessage }: AndroidSectionProps) {
 
       <AndroidWidgetsCard
         status={widgetStatus}
+        pushStatus={pushStatus}
         busy={saving}
         onUpdatePrivacy={handleUpdateWidgetPrivacy}
+        onToggleAnnouncementsPush={handleToggleAnnouncementsPush}
         onForceRefresh={handleForceRefreshWidgets}
       />
 

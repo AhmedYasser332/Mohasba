@@ -180,7 +180,6 @@ describe('Client Outbox & Bootstrap workspace_epoch Guard', () => {
       app_version: '2.1.0',
       web_push_configured: false,
       user: TEST_USER,
-      ntfy_configured: false,
       settings: makeSettings(1),
       periods: starter.periods,
       actions: starter.actions,
@@ -219,7 +218,6 @@ describe('Client Outbox & Bootstrap workspace_epoch Guard', () => {
       app_version: '2.1.0',
       web_push_configured: true,
       user: TEST_USER,
-      ntfy_configured: false,
       settings: makeSettings(2),
       periods: [],
       actions: [],
@@ -279,7 +277,6 @@ describe('Client Outbox & Bootstrap workspace_epoch Guard', () => {
     await activeEngine.mergeBootstrapIntoIdb({
       server_now: new Date(now).toISOString(),
       user: TEST_USER,
-      ntfy_configured: false,
       settings: makeSettings(1),
       periods: starter.periods,
       actions: starter.actions,
@@ -309,8 +306,7 @@ describe('Client Outbox & Bootstrap workspace_epoch Guard', () => {
       {
         server_now: new Date(now + 10_000).toISOString(),
         user: TEST_USER,
-        ntfy_configured: false,
-        settings: makeSettings(2),
+          settings: makeSettings(2),
         periods: starter.periods,
         actions: starter.actions,
         target_versions: starter.targetVersions,
@@ -340,7 +336,6 @@ describe('Client Outbox & Bootstrap workspace_epoch Guard', () => {
     await activeEngine.mergeBootstrapIntoIdb({
       server_now: new Date(now).toISOString(),
       user: TEST_USER,
-      ntfy_configured: false,
       settings: makeSettings(1),
       periods: starter.periods,
       actions: starter.actions,
@@ -374,7 +369,6 @@ describe('Client Outbox & Bootstrap workspace_epoch Guard', () => {
     const guarded = await activeEngine.mergeBootstrapIntoIdb({
       server_now: new Date(now + 30_000).toISOString(),
       user: TEST_USER,
-      ntfy_configured: false,
       settings: makeSettings(3),
       periods: [],
       actions: [],
@@ -408,8 +402,7 @@ describe('Client Outbox & Bootstrap workspace_epoch Guard', () => {
       {
         server_now: new Date(now + 60_000).toISOString(),
         user: TEST_USER,
-        ntfy_configured: false,
-        settings: makeSettings(3),
+          settings: makeSettings(3),
         periods: starter.periods,
         actions: starter.actions,
         target_versions: starter.targetVersions,

@@ -73,10 +73,10 @@ const quickLogHtml = `<!doctype html>
     background: #202020;
     border: 1.5px solid #303436;
     border-radius: 22px;
-    padding: 16px 18px;
+    padding: 13px 16px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     color: #E3E3E3;
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.32);
   }
@@ -85,53 +85,67 @@ const quickLogHtml = `<!doctype html>
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+    flex-shrink: 0;
   }
-  .title { font-size: 20px; font-weight: 700; color: #F0F2F2; line-height: 1.25; }
-  .hijri { font-size: 13px; color: #9E9E9E; margin-top: 2px; }
+  .title { font-size: 19px; font-weight: 700; color: #F0F2F2; line-height: 1.2; }
+  .hijri { font-size: 12.5px; color: #9E9E9E; margin-top: 2px; }
   .header-left { display: flex; align-items: center; gap: 10px; }
-  .timer { font-size: 18px; font-weight: 700; color: #5BB5AB; letter-spacing: 0.02em; }
+  .timer { font-size: 17px; font-weight: 700; color: #5BB5AB; letter-spacing: 0.02em; }
   .refresh {
-    width: 38px; height: 38px; border-radius: 10px;
+    width: 40px; height: 40px; border-radius: 11px;
     background: #2A2D2E; color: #5BB5AB;
     display: flex; align-items: center; justify-content: center;
     font-size: 20px; font-weight: 700;
+    flex-shrink: 0;
+  }
+  .progress-track {
+    width: 100%; height: 4px; border-radius: 99px;
+    background: #2E3234; overflow: hidden;
+    flex-shrink: 0;
+  }
+  .progress-fill {
+    width: 40%; height: 100%; border-radius: 99px;
+    background: #5BB5AB;
   }
   .bulk-btn {
     width: 100%;
-    height: 40px;
+    height: 36px;
     border-radius: 11px;
     background: #155E63;
     color: #FFFFFF;
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
+    flex-shrink: 0;
   }
-  .list { display: flex; flex-direction: column; gap: 8px; flex: 1; justify-content: space-between; }
+  .list { display: flex; flex-direction: column; gap: 6px; flex: 1; justify-content: space-between; min-height: 0; }
   .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 4px 2px;
+    padding: 5px 10px;
+    border-radius: 11px;
+    background: #272A2B;
   }
-  .row-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .row-title { font-size: 16px; font-weight: 500; color: #EAEAEA; }
-  .row-sub { font-size: 12px; color: #9E9E9E; }
+  .row-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .row-title { font-size: 15px; font-weight: 500; color: #EAEAEA; }
+  .row-sub { font-size: 11.5px; color: #9E9E9E; }
   .row-actions { display: flex; align-items: center; gap: 8px; }
   .pct-btn {
-    width: 44px; height: 42px; border-radius: 10px;
+    width: 40px; height: 36px; border-radius: 9px;
     background: #2A2926; color: #E5B567;
     display: flex; align-items: center; justify-content: center;
-    font-size: 16px; font-weight: 700;
+    font-size: 15px; font-weight: 700;
   }
   .done-btn {
-    width: 54px; height: 42px; border-radius: 10px;
+    width: 48px; height: 36px; border-radius: 9px;
     background: #1B3437; color: #5BB5AB;
     display: flex; align-items: center; justify-content: center;
-    font-size: 20px; font-weight: 700;
+    font-size: 18px; font-weight: 700;
   }
 </style></head>
 <body>
@@ -139,13 +153,14 @@ const quickLogHtml = `<!doctype html>
     <div class="header">
       <div>
         <div class="title">الصباح</div>
-        <div class="hijri">٨ رجب ١٤٤٨ هـ</div>
+        <div class="hijri">٨ رجب ١٤٤٨ هـ · 2 / 5</div>
       </div>
       <div class="header-left">
         <div class="timer nums">04:48</div>
         <div class="refresh">↻</div>
       </div>
     </div>
+    <div class="progress-track"><div class="progress-fill"></div></div>
     <div class="bulk-btn">✓ تم الكل (3)</div>
     <div class="list">
       <div class="row">
@@ -191,29 +206,51 @@ const compactStatusHtml = `<!doctype html>
     background: #202020;
     border: 1.5px solid #303436;
     border-radius: 26px;
-    padding: 20px 18px;
+    padding: 16px 18px 20px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 12px;
+    justify-content: space-between;
+    gap: 10px;
     color: #E3E3E3;
     text-align: center;
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.32);
   }
-  .hijri { font-size: 15px; color: #9E9E9E; }
-  .title { font-size: 24px; font-weight: 700; color: #F0F2F2; }
+  .top-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .hijri { font-size: 14px; color: #9EA6AA; }
+  .refresh-sm {
+    width: 36px; height: 36px; border-radius: 10px;
+    background: #2A2D2E; color: #5BB5AB;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px; font-weight: 700;
+  }
+  .body-center {
+    width: 100%;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .title { font-size: 22px; font-weight: 700; color: #F0F2F2; }
   .pill {
     width: 100%;
-    padding: 10px 16px;
+    padding: 10px 14px;
     border-radius: 12px;
     background: #1B3437;
     color: #5BB5AB;
-    font-size: 20px;
+    font-size: 18px;
     font-weight: 700;
   }
   .timer {
-    font-size: 26px;
+    font-size: 24px;
     font-weight: 700;
     color: #5BB5AB;
     letter-spacing: 0.03em;
@@ -226,11 +263,16 @@ const compactStatusHtml = `<!doctype html>
 </style></head>
 <body>
   <div class="card">
-    <div class="hijri">٨ رجب ١٤٤٨ هـ</div>
-    <div class="title">الحالة الحالية</div>
-    <div class="pill">متبقي 3</div>
-    <div class="timer nums">04:48:25</div>
-    <div class="hint">وضع الخصوصية</div>
+    <div class="top-row">
+      <div class="hijri">٨ رجب ١٤٤٨ هـ</div>
+      <div class="refresh-sm">↻</div>
+    </div>
+    <div class="body-center">
+      <div class="title">الحالة الحالية</div>
+      <div class="pill">متبقي 3 · 2/5</div>
+      <div class="timer nums">04:48:25</div>
+      <div class="hint">وضع الخصوصية</div>
+    </div>
   </div>
 </body>
 </html>`;

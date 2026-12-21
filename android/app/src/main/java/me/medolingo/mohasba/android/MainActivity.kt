@@ -16,6 +16,7 @@ import me.medolingo.mohasba.android.alarms.MohasbaAlarmSchedulerPlugin
 import me.medolingo.mohasba.android.bridge.DeepLinkSanitizer
 import me.medolingo.mohasba.android.bridge.MohasbaWidgetBridgePlugin
 import me.medolingo.mohasba.android.bridge.RuntimeMetaRepository
+import me.medolingo.mohasba.android.push.MohasbaPushPlugin
 import me.medolingo.mohasba.android.security.MohasbaSecureStoragePlugin
 import me.medolingo.mohasba.android.updater.MohasbaAppUpdaterPlugin
 
@@ -26,6 +27,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(MohasbaWidgetBridgePlugin::class.java)
         registerPlugin(MohasbaAlarmSchedulerPlugin::class.java)
         registerPlugin(MohasbaAppUpdaterPlugin::class.java)
+        registerPlugin(MohasbaPushPlugin::class.java)
         super.onCreate(savedInstanceState)
         handleWidgetDeepLinkIntent(intent)
     }
@@ -67,6 +69,17 @@ class MainActivity : BridgeActivity() {
                     AlarmAckClient.postAck(appCtx, dismissAlarmKey, "dismissed")
                 }
             }
+        }
+        val incomingUri = incoming.data
+        if (
+            incomingUri != null &&
+            incomingUri.scheme.equals("mohasba", ignoreCase = true) &&
+            incomingUri.host.equals("oauth", ignoreCase = true) &&
+            incomingUri.path == "/callback"
+        ) {
+            RuntimeMetaRepository.bufferPendingOAuthCallbackUrl(incomingUri.toString())
+            incoming.data = null
+            return
         }
         val sanitized = DeepLinkSanitizer.extractAndClearFromIntent(incoming) ?: return
         RuntimeMetaRepository.bufferPendingDeepLink(sanitized)

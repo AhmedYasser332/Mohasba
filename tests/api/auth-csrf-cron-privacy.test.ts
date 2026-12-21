@@ -23,7 +23,7 @@ import {
   sanitizeAuditContext,
   writeAuditLog,
 } from '@/server/observability/logger';
-import { runCronTick } from '@/server/services/ntfy-dispatcher';
+import { runCronTick } from '@/server/services/cron/cron-runner';
 import {
   configureMultiUserTestEnv,
   extractCookiePair,

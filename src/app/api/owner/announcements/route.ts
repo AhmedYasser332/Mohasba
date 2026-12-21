@@ -27,7 +27,7 @@ export async function POST(req: Request): Promise<Response> {
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase, user }) => {
+    async ({ req: request, requestId, config, supabase, user }) => {
       const body = await parseJsonBody(
         request,
         CreateAnnouncementSchema,
@@ -39,6 +39,7 @@ export async function POST(req: Request): Promise<Response> {
 
       const result = await createOwnerAnnouncement({
         supabase,
+        config,
         ownerUserId: user.id,
         input: body.data,
         requestId,

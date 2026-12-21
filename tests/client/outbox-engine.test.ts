@@ -637,7 +637,6 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
     const bootstrapPayload: BootstrapPayload = {
       server_now: new Date(now).toISOString(),
       user: TEST_USER_A,
-      ntfy_configured: false,
       settings: makeSettings(),
       periods: starter.periods,
       actions: starter.actions,
@@ -803,7 +802,6 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
     const initialBootstrap: BootstrapPayload = {
       server_now: '2026-11-29T06:44:34.000Z',
       user: TEST_USER_A,
-      ntfy_configured: false,
       settings: makeSettings(),
       periods: pack.periods,
       actions: pack.actions,
@@ -902,7 +900,6 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
     const emptyFullBootstrap: BootstrapPayload = {
       server_now: new Date(now).toISOString(),
       user: TEST_USER_A,
-      ntfy_configured: false,
       settings: makeSettings(),
       periods: starter.periods,
       actions: starter.actions,
@@ -1061,7 +1058,6 @@ describe('Slice 3: OutboxEngine & IndexedDB Client Sync', () => {
       {
         server_now: new Date(t0).toISOString(),
         user: TEST_USER_A,
-        ntfy_configured: false,
         settings: makeSettings(),
         periods: starter.periods,
         actions: starter.actions,

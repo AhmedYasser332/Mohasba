@@ -182,41 +182,41 @@ export const DEFAULT_KEYBOARD_SHORTCUTS: Record<
   {} as Record<KnownShortcutActionId, KeyboardShortcutBinding>,
 );
 
-const ARABIC_101_LETTER_LABELS: Record<string, string> = {
-  KeyQ: 'Q / ض',
-  KeyW: 'W / ص',
-  KeyE: 'E / ث',
-  KeyR: 'R / ق',
-  KeyT: 'T / ف',
-  KeyY: 'Y / غ',
-  KeyU: 'U / ع',
-  KeyI: 'I / ه',
-  KeyO: 'O / خ',
-  KeyP: 'P / ح',
-  KeyA: 'A / ش',
-  KeyS: 'S / س',
-  KeyD: 'D / ي',
-  KeyF: 'F / ب',
-  KeyG: 'G / ل',
-  KeyH: 'H / ا',
-  KeyJ: 'J / ت',
-  KeyK: 'K / ن',
-  KeyL: 'L / م',
-  KeyZ: 'Z / ئ',
-  KeyX: 'X / ء',
-  KeyC: 'C / ؤ',
-  KeyV: 'V / ر',
-  KeyB: 'B / لا',
-  KeyN: 'N / ى',
-  KeyM: 'M / ة',
-  BracketLeft: '[ / ج',
-  BracketRight: '] / د',
-  Semicolon: '; / ك',
-  Quote: "' / ط",
-  Comma: ', / و',
-  Period: '. / ز',
-  Slash: '/ / ظ',
-  Backquote: '` / ذ',
+const PHYSICAL_KEY_LABELS: Record<string, string> = {
+  KeyQ: 'Q',
+  KeyW: 'W',
+  KeyE: 'E',
+  KeyR: 'R',
+  KeyT: 'T',
+  KeyY: 'Y',
+  KeyU: 'U',
+  KeyI: 'I',
+  KeyO: 'O',
+  KeyP: 'P',
+  KeyA: 'A',
+  KeyS: 'S',
+  KeyD: 'D',
+  KeyF: 'F',
+  KeyG: 'G',
+  KeyH: 'H',
+  KeyJ: 'J',
+  KeyK: 'K',
+  KeyL: 'L',
+  KeyZ: 'Z',
+  KeyX: 'X',
+  KeyC: 'C',
+  KeyV: 'V',
+  KeyB: 'B',
+  KeyN: 'N',
+  KeyM: 'M',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Backquote: '`',
   Minus: '-',
   Equal: '=',
   Backslash: '\\',
@@ -258,11 +258,12 @@ export function normalizeShortcutChord(
 }
 
 /**
- * Formats a physical KeyboardEvent.code into an Arabic-101 / Latin dual legend label.
+ * Formats a physical KeyboardEvent.code into a clean Latin keycap label
+ * (physical `e.code` matching still works identically on Arabic & English keyboards).
  */
 export function formatCodeDualLegend(code: string): string {
-  if (ARABIC_101_LETTER_LABELS[code]) {
-    return ARABIC_101_LETTER_LABELS[code];
+  if (PHYSICAL_KEY_LABELS[code]) {
+    return PHYSICAL_KEY_LABELS[code];
   }
   if (/^Digit[0-9]$/.test(code)) {
     return code.slice(5);

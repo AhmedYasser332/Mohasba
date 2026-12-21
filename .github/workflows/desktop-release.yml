@@ -250,6 +250,18 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${{ runner.temp }}/release.jks"
           chmod 600 "${{ runner.temp }}/release.jks"
 
+      - name: Decode optional Firebase google-services.json (FCM wakeups)
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/google-services.json
+            chmod 600 android/app/google-services.json
+            echo "FCM enabled for Android release build."
+          else
+            echo "ANDROID_GOOGLE_SERVICES_JSON_BASE64 not set — building FOSS variant without FCM."
+          fi
+
       - name: Run Android tests, Lint & build signed GitHub + Play APKs
         working-directory: android
         env:

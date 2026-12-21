@@ -19,21 +19,14 @@ import {
   RolloverModeSchema,
   type AppSettings,
   type AuditLogEntry,
-  type NtfyStatusMeta,
 } from '@/domain/types';
 import { z } from 'zod';
 import {
-  buildNtfyStatusMeta,
-  extractNtfySecretsFromRow,
   fetchAppSettings,
   normalizeAppSettingsRow,
 } from '../../db/normalizers';
 import { ServiceError } from '../../errors';
 import { writeAuditLog } from '../../observability/logger';
-import {
-  validateNtfyTopicUrl,
-  validateNtfyTopicUrlWithDns,
-} from '../../security/ntfy-url';
 import { assertValidIanaTimezone } from '../../validation';
 
 export const SettingsPatchSchema = z
@@ -76,8 +69,10 @@ export const SettingsPatchSchema = z
       .max(32)
       .nullable()
       .optional(),
-    ntfy_topic_url: z.string().nullable().optional(),
-    ntfy_access_token: z.string().nullable().optional(),
+    // Legacy v2.1–v2.4 ntfy fields: accepted only so they can be silently stripped
+    // without breaking older clients or cached patches.
+    ntfy_topic_url: z.unknown().optional(),
+    ntfy_access_token: z.unknown().optional(),
   })
   .refine((obj) => Object.keys(obj).length > 0, {
     message: 'At least one settings field must be provided.',
@@ -88,23 +83,36 @@ export async function updateSettings(params: {
   userId: string;
   patch: z.infer<typeof SettingsPatchSchema>;
   requestId: string;
-}): Promise<{ settings: AppSettings } & NtfyStatusMeta> {
+}): Promise<{ settings: AppSettings }> {
   const { supabase, userId, patch, requestId } = params;
 
   if (patch.iana_timezone) {
     assertValidIanaTimezone(patch.iana_timezone);
   }
 
-  const { ntfy_topic_url, ntfy_access_token, ...safePatch } = patch;
+  // Silently strip retired ntfy secret keys
+  const {
+    ntfy_topic_url: _droppedNtfyUrl,
+    ntfy_access_token: _droppedNtfyToken,
+    ...safePatch
+  } = patch;
+  void _droppedNtfyUrl;
+  void _droppedNtfyToken;
+
+  if (Object.keys(safePatch).length === 0) {
+    const existing = await fetchAppSettings(supabase, userId);
+    return { settings: existing };
+  }
+
   const dbPatch: Record<string, unknown> = {
     ...safePatch,
     updated_at: new Date().toISOString(),
   };
 
   const touchesQuietMirror =
-    patch.quiet_start_hhmm !== undefined ||
-    patch.quiet_end_hhmm !== undefined ||
-    patch.quiet_windows !== undefined;
+    safePatch.quiet_start_hhmm !== undefined ||
+    safePatch.quiet_end_hhmm !== undefined ||
+    safePatch.quiet_windows !== undefined;
 
   if (touchesQuietMirror) {
     const existing = await fetchAppSettings(supabase, userId);
@@ -112,9 +120,9 @@ export async function updateSettings(params: {
       existingQuietWindows: existing.quiet_windows,
       existingLegacyStart: existing.quiet_start_hhmm,
       existingLegacyEnd: existing.quiet_end_hhmm,
-      patchQuietWindows: patch.quiet_windows,
-      patchLegacyStart: patch.quiet_start_hhmm,
-      patchLegacyEnd: patch.quiet_end_hhmm,
+      patchQuietWindows: safePatch.quiet_windows,
+      patchLegacyStart: safePatch.quiet_start_hhmm,
+      patchLegacyEnd: safePatch.quiet_end_hhmm,
     });
     if (!mirrored.ok) {
       throw new ServiceError(
@@ -126,42 +134,6 @@ export async function updateSettings(params: {
     dbPatch.quiet_start_hhmm = mirrored.quiet_start_hhmm;
     dbPatch.quiet_end_hhmm = mirrored.quiet_end_hhmm;
     dbPatch.quiet_windows = mirrored.quiet_windows;
-  }
-
-  if (ntfy_topic_url !== undefined) {
-    if (ntfy_topic_url === null || ntfy_topic_url.trim() === '') {
-      dbPatch.ntfy_topic_url = null;
-    } else {
-      const staticCheck = validateNtfyTopicUrl(ntfy_topic_url);
-      if (!staticCheck.ok) {
-        throw new ServiceError(400, 'VALIDATION_ERROR', staticCheck.reason);
-      }
-      const dnsCheck = await validateNtfyTopicUrlWithDns(staticCheck.url);
-      if (!dnsCheck.ok) {
-        throw new ServiceError(400, 'VALIDATION_ERROR', dnsCheck.reason);
-      }
-      dbPatch.ntfy_topic_url = dnsCheck.url;
-    }
-  }
-
-  if (ntfy_access_token !== undefined) {
-    if (ntfy_access_token === null || ntfy_access_token === '') {
-      dbPatch.ntfy_access_token = null;
-    } else {
-      const trimmedToken = ntfy_access_token.trim();
-      if (
-        trimmedToken.length < 1 ||
-        trimmedToken.length > 500 ||
-        !/^[\x21-\x7E]+$/.test(trimmedToken)
-      ) {
-        throw new ServiceError(
-          400,
-          'VALIDATION_ERROR',
-          'ntfy access token must be 1..500 visible ASCII characters without whitespace or control characters.',
-        );
-      }
-      dbPatch.ntfy_access_token = trimmedToken;
-    }
   }
 
   const { data, error } = await supabase
@@ -178,11 +150,6 @@ export async function updateSettings(params: {
   }
 
   const row = data as Record<string, unknown>;
-  const { ntfyTopicUrlDb, ntfyAccessTokenDb } = extractNtfySecretsFromRow(row);
-  const ntfyMeta = buildNtfyStatusMeta({
-    ntfyTopicUrlDb,
-    ntfyAccessTokenDb,
-  });
 
   await writeAuditLog(supabase, {
     user_id: userId,
@@ -193,12 +160,11 @@ export async function updateSettings(params: {
     entity_type: 'app_settings',
     entity_id: userId,
     summary: 'Updated application settings.',
-    context: { updated_fields: Object.keys(patch) },
+    context: { updated_fields: Object.keys(safePatch) },
   });
 
   return {
     settings: normalizeAppSettingsRow(row),
-    ...ntfyMeta,
   };
 }
 

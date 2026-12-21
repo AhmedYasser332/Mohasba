@@ -9,7 +9,6 @@ import type {
   BellNotificationItem,
   CatchUpItem,
   DailyLog,
-  NtfySource,
   Period,
   QadaaQueueItem,
   ResolvedPeriodWindow,
@@ -94,6 +93,7 @@ export type RefreshBootstrapFn = (options?: {
   full?: boolean;
   flushAfter?: boolean;
   forceReplaceEpoch?: boolean;
+  bypassPendingLogout?: boolean;
   _isWakeRetry?: boolean;
 }) => Promise<boolean>;
 
@@ -174,10 +174,6 @@ export interface MohasbaContextValue {
   markChangelogSeen: (version?: string) => Promise<void>;
   isOnline: boolean;
   isSyncing: boolean;
-  ntfyConfigured: boolean;
-  ntfySource: NtfySource;
-  ntfyTopicHint: string | null;
-  ntfyHasToken: boolean;
   isIosA2hsPromptVisible: boolean;
   swUpdateAvailable: boolean;
   settings: AppSettings | null;
@@ -310,10 +306,6 @@ export interface MohasbaContextValue {
     patch: Record<string, unknown>,
     options?: { optimistic?: boolean },
   ) => Promise<CrudResponse>;
-  testNtfy: () => Promise<CrudResponse>;
-  revealNtfyTopicUrl: () => Promise<
-    CrudResponse<{ url: string; source: 'db' }>
-  >;
   createPeriod: (input: Record<string, unknown>) => Promise<CrudResponse>;
   updatePeriod: (
     id: string,
