@@ -241,6 +241,6 @@ jobs:
 
       - name: Verify flake.nix & nix/package.nix evaluate cleanly
         run: |
-          nix flake check --no-write-lock-file --no-build --allow-import-from-derivation=false
-          nix eval --no-write-lock-file --raw .#packages.x86_64-linux.default.drvPath
-          nix eval --no-write-lock-file --raw .#packages.x86_64-linux.default.version
+          nix flake check --no-write-lock-file --no-build --option allow-import-from-derivation false
+          nix eval --no-write-lock-file --option allow-import-from-derivation false --raw .#packages.x86_64-linux.default.drvPath
+          nix eval --no-write-lock-file --option allow-import-from-derivation false --raw .#packages.x86_64-linux.default.version
