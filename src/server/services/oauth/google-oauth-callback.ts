@@ -5,6 +5,7 @@ import {
   constantTimeStringEqual,
   createSessionToken,
   parseCookieHeader,
+  resolveHashedClientIp,
   verifySessionToken,
 } from '../../access/guard';
 import type { RuntimeConfig } from '../../config';
@@ -18,6 +19,7 @@ import {
   handleNativeGoogleCallback,
 } from './native-oauth-service';
 import { exchangeGoogleCodeForProfile } from './google-oauth-client';
+import { autoSignupGoogleInOpenMode } from './google-open-autosignup';
 import {
   GOOGLE_OAUTH_COOKIE_MAX_AGE_SECONDS,
   GOOGLE_STATE_COOKIE_NAME,
@@ -319,19 +321,61 @@ export async function handleGoogleCallback(params: {
       summary: `Account @${String(existingUser.username)} signed in with Google.`,
     });
 
-    return buildRedirect(`${appBaseUrl}/`, [
+    return buildRedirect(`${appBaseUrl}/?google_login=1`, [
       buildSessionSetCookieHeader(req, config, sessionToken),
       buildGoogleReauthSetCookieHeader(req, config, reauthCookieValue),
     ]);
   }
 
-  // New user via Google: check registration policy BEFORE setting pending cookie
+  // New user via Google: check registration policy BEFORE provisioning or setting pending cookie
   const policy = await loadAuthSystemPolicy(supabase);
   if (policy.registration_mode === 'closed') {
     return redirectError('registration_closed');
   }
   if (policy.allowed_auth_methods === 'password_only') {
     return redirectError('google_signup_disabled');
+  }
+
+  // In `open` registration mode, provision the account in 1 step and sign in immediately
+  if (policy.registration_mode === 'open') {
+    const ipHash = await resolveHashedClientIp(req, config);
+    const provisioned = await autoSignupGoogleInOpenMode({
+      supabase,
+      config,
+      ipHash,
+      googleSub: profile.sub,
+      googleEmail: profile.email,
+      googleName: profile.name,
+      requestId,
+    });
+    if (provisioned.ok) {
+      const reauthCookieValue = await signGoogleReauthCookie(config, {
+        userId: provisioned.user.id,
+        sessionVersion: provisioned.sessionVersion,
+        exp:
+          Math.floor(Date.now() / 1000) + GOOGLE_OAUTH_COOKIE_MAX_AGE_SECONDS,
+      });
+      return buildRedirect(`${appBaseUrl}/?google_login=1`, [
+        buildSessionSetCookieHeader(req, config, provisioned.token),
+        buildGoogleReauthSetCookieHeader(req, config, reauthCookieValue),
+      ]);
+    }
+    if (provisioned.code === 'REGISTRATION_DISABLED') {
+      return redirectError('registration_closed');
+    }
+    if (provisioned.code === 'AUTH_METHOD_NOT_ALLOWED') {
+      return redirectError('google_signup_disabled');
+    }
+    if (provisioned.code === 'RATE_LIMITED') {
+      return redirectError('rate_limited');
+    }
+    if (provisioned.code === 'USER_LIMIT_REACHED') {
+      return redirectError('user_limit_reached');
+    }
+    if (provisioned.code === 'ACCOUNT_SUSPENDED') {
+      return redirectError('account_suspended');
+    }
+    // Fall back to pending signup form if username allocation failed transiently
   }
 
   const pendingValue = await signGooglePendingCookie(config, {

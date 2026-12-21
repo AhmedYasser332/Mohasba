@@ -685,7 +685,7 @@ export function PeriodScheduleFields({
               })
             }
           />
-          <span>تفعيل تذكير ntfy لهذه الفترة</span>
+          <span>تفعيل تذكير هذه الفترة (إشعارات الويب + تنبيه اقتراب الانتهاء)</span>
         </label>
 
         {value.ntfy_enabled && (

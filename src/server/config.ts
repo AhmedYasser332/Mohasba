@@ -15,6 +15,9 @@ export interface RuntimeConfig {
   vapidPublicKey: string | null;
   vapidPrivateKey: string | null;
   vapidSubject: string | null;
+  fcmProjectId?: string | null;
+  fcmClientEmail?: string | null;
+  fcmPrivateKey?: string | null;
   clientIpHeaderMode?: ClientIpHeaderMode;
   opsAlertNtfyUrl?: string | null;
   allowOwnerResetTokens?: boolean | null;
@@ -85,6 +88,55 @@ export function isWebPushConfigured(config: RuntimeConfig): boolean {
 }
 
 /**
+ * Returns true only when optional Firebase Cloud Messaging HTTP v1 service-account
+ * credentials are fully configured for closed-app Android widget / alarm / announcement pushes.
+ */
+export function isFcmConfigured(config: RuntimeConfig): boolean {
+  return Boolean(
+    config.fcmProjectId && config.fcmClientEmail && config.fcmPrivateKey,
+  );
+}
+
+function normalizePemPrivateKey(raw: string | null): string | null {
+  if (!raw) return null;
+  const unescaped = raw.replace(/\\n/g, '\n').trim();
+  return unescaped.includes('BEGIN PRIVATE KEY') ||
+    unescaped.includes('BEGIN RSA PRIVATE KEY')
+    ? unescaped
+    : null;
+}
+
+function parseFcmCredentials(env: Record<string, string | undefined>): {
+  fcmProjectId: string | null;
+  fcmClientEmail: string | null;
+  fcmPrivateKey: string | null;
+} {
+  let projectId = trimToNull(env.FCM_PROJECT_ID);
+  let clientEmail = trimToNull(env.FCM_CLIENT_EMAIL);
+  let privateKey = normalizePemPrivateKey(trimToNull(env.FCM_PRIVATE_KEY));
+
+  const rawJson = trimToNull(env.FCM_SERVICE_ACCOUNT_JSON);
+  if (rawJson && (!projectId || !clientEmail || !privateKey)) {
+    try {
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      if (!projectId && typeof parsed.project_id === 'string') {
+        projectId = trimToNull(parsed.project_id);
+      }
+      if (!clientEmail && typeof parsed.client_email === 'string') {
+        clientEmail = trimToNull(parsed.client_email);
+      }
+      if (!privateKey && typeof parsed.private_key === 'string') {
+        privateKey = normalizePemPrivateKey(trimToNull(parsed.private_key));
+      }
+    } catch {
+      // Ignore malformed optional JSON so server startup never fails
+    }
+  }
+
+  return { fcmProjectId: projectId, fcmClientEmail: clientEmail, fcmPrivateKey: privateKey };
+}
+
+/**
  * Loads server runtime configuration from an injected env map (defaults to `process.env`).
  */
 export function loadRuntimeConfig(
@@ -149,6 +201,8 @@ export function loadRuntimeConfig(
     })
     .map((raw) => new URL(raw).origin);
 
+  const fcmCreds = parseFcmCredentials(env);
+
   return {
     supabaseUrl,
     supabaseServiceRoleKey,
@@ -162,6 +216,9 @@ export function loadRuntimeConfig(
     vapidPublicKey: trimToNull(env.VAPID_PUBLIC_KEY),
     vapidPrivateKey: trimToNull(env.VAPID_PRIVATE_KEY),
     vapidSubject: trimToNull(env.VAPID_SUBJECT),
+    fcmProjectId: fcmCreds.fcmProjectId,
+    fcmClientEmail: fcmCreds.fcmClientEmail,
+    fcmPrivateKey: fcmCreds.fcmPrivateKey,
     clientIpHeaderMode,
     opsAlertNtfyUrl: trimToNull(env.OPS_ALERT_NTFY_URL),
     allowOwnerResetTokens,

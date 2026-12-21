@@ -38,7 +38,7 @@ export const HhmmSchema = z
   .string()
   .regex(HHMM_REGEX, 'Expected 24h time HH:MM');
 
-export const RolloverModeSchema = z.enum(['FAJR', 'MIDNIGHT']);
+export const RolloverModeSchema = z.enum(['FAJR', 'MAGHRIB', 'MIDNIGHT']);
 export type RolloverMode = z.infer<typeof RolloverModeSchema>;
 
 export const CalcMethodSchema = z.enum([
@@ -82,17 +82,6 @@ export type DefaultWeekMode = z.infer<typeof DefaultWeekModeSchema>;
 
 export const EnterKeyModeSchema = z.enum(['editor', 'move_down']);
 export type EnterKeyMode = z.infer<typeof EnterKeyModeSchema>;
-
-export const NtfySourceSchema = z.enum(['db', 'none']);
-export type NtfySource = z.infer<typeof NtfySourceSchema>;
-
-export const NtfyStatusMetaSchema = z.object({
-  ntfy_configured: z.boolean(),
-  ntfy_source: NtfySourceSchema,
-  ntfy_topic_hint: z.string().nullable(),
-  ntfy_has_token: z.boolean(),
-});
-export type NtfyStatusMeta = z.infer<typeof NtfyStatusMetaSchema>;
 
 export const KeyboardShortcutBindingSchema = z
   .object({
@@ -614,7 +603,6 @@ export interface OwnerUserSummary {
   last_seen_at: string | null;
   invited_by_code: string | null;
   web_push_device_count: number;
-  ntfy_configured: boolean;
 }
 
 export interface PushSubscriptionSummary {

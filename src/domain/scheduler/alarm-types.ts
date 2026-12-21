@@ -718,7 +718,7 @@ export interface NativeSchedulerSnapshot {
   generatedAtMs: number;
   horizonDays: number;
   ianaTimezone: string;
-  rolloverMode: 'FAJR' | 'MIDNIGHT';
+  rolloverMode: 'FAJR' | 'MAGHRIB' | 'MIDNIGHT';
   workspaceEpoch: number;
   alarms: ScheduledAlarmEvent[];
   widgetSnapshot: WidgetSnapshot;

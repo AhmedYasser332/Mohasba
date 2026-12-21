@@ -33,7 +33,11 @@ export function renderSettingsNavMeta(
         <span className="settings-nav-badge">{ctx.settings.city_name}</span>
       ) : (
         <span className="settings-nav-badge">
-          {ctx.settings?.rollover_mode === 'MIDNIGHT' ? '00:00' : 'الفجر'}
+          {ctx.settings?.rollover_mode === 'MIDNIGHT'
+            ? '00:00'
+            : ctx.settings?.rollover_mode === 'MAGHRIB'
+              ? 'المغرب'
+              : 'الفجر'}
         </span>
       );
     case 'alarms':
@@ -49,7 +53,7 @@ export function renderSettingsNavMeta(
           }
         />
       );
-    case 'ntfy':
+    case 'notifications':
       return (
         <span
           className={`settings-status-dot ${ctx.notificationsConfigured ? 'is-on' : 'is-off'}`}
@@ -105,7 +109,9 @@ export function renderSettingsPaneMeta(
           <span className="count-chip">
             {ctx.settings?.rollover_mode === 'MIDNIGHT'
               ? 'منتصف الليل'
-              : 'من الفجر'}
+              : ctx.settings?.rollover_mode === 'MAGHRIB'
+                ? 'من المغرب'
+                : 'من الفجر'}
           </span>
           {ctx.settings?.city_name && (
             <span className="count-chip">{ctx.settings.city_name}</span>
@@ -129,7 +135,7 @@ export function renderSettingsPaneMeta(
       return <span className="count-chip">سطح المكتب</span>;
     case 'android':
       return <span className="count-chip">أندرويد</span>;
-    case 'ntfy':
+    case 'notifications':
       return (
         <span
           className={`rate-pill ${ctx.notificationsConfigured ? 'good' : 'warn'}`}
@@ -191,7 +197,9 @@ export function formatSettingsMobileSummary(
       const mode =
         ctx.settings?.rollover_mode === 'MIDNIGHT'
           ? 'منتصف الليل'
-          : 'من الفجر';
+          : ctx.settings?.rollover_mode === 'MAGHRIB'
+            ? 'من المغرب'
+            : 'من الفجر';
       return ctx.settings?.city_name
         ? `${ctx.settings.city_name} · ${mode}`
         : mode;
@@ -224,7 +232,7 @@ export function formatSettingsMobileSummary(
       return ctx.attentionCount > 0
         ? `${ctx.attentionCount} تنبيه مزامنة · JSON`
         : 'تصدير واستيراد JSON والسجلات';
-    case 'ntfy':
+    case 'notifications':
       return ctx.notificationsConfigured
         ? 'إشعارات المتصفح مُفعّلة'
         : 'غير مُهيّأ بعد';

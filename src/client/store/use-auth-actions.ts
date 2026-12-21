@@ -5,6 +5,12 @@ import type { AuthUser } from '@/domain';
 import { apiFetch } from '../api/api-client';
 import { clearDebugEvents } from '../observability/debug-log';
 import {
+  resetAndroidPushSyncMemo,
+  syncAndroidPendingLogoutMirror,
+  unregisterAndroidFcmTokenFromServer,
+} from '../runtime/capacitor/capacitor-push';
+import { clearCapacitorWidgetState } from '../runtime/capacitor/capacitor-scheduler-bridge';
+import {
   getAppClientVersion,
   getClientPlatformTag,
   isNativeRuntime,
@@ -16,6 +22,7 @@ import {
 import { clearDesktopSchedulerState } from '../runtime/tauri/tauri-scheduler-bridge';
 import type { FlushResult, OutboxEngine } from '../sync/outbox-engine';
 import { detectFriendlyDeviceLabel } from '../utils/device-label';
+import { applyAuthenticatedUserToLocalState } from './auth-local-session';
 import {
   clearBrowserAppBadge,
   clearUiLocalStorageKeys,
@@ -137,30 +144,11 @@ export function useAuthActions({
         }
         await abortInFlightSessionWork();
 
-        const existingState = await engine.readHydrationState();
-        const switchingAccount =
-          existingState.currentUser !== null &&
-          existingState.currentUser.id !== data.user.id;
-        const hasStaleUnattributed =
-          existingState.currentUser === null &&
-          (existingState.settings !== null ||
-            existingState.logs.length > 0 ||
-            existingState.outbox.length > 0);
-
-        if (switchingAccount || hasStaleUnattributed) {
-          if (isNativeRuntime()) {
-            await clearDesktopSchedulerState().catch(() => {});
-          }
-          clearDebugEvents();
-          clearUiLocalStorageKeys();
-          resetClientSessionState();
-          await engine.wipeForAccountSwitch({
-            nextUser: data.user,
-            reason: switchingAccount ? 'user_switched' : 'login',
-          });
-        } else {
-          await engine.setCurrentUser(data.user, { broadcast: true });
-        }
+        await applyAuthenticatedUserToLocalState({
+          engine,
+          user: data.user,
+          resetClientSessionState,
+        });
 
         if (mountedRef.current) {
           setCurrentUser(data.user);
@@ -250,6 +238,7 @@ export function useAuthActions({
         await abortInFlightSessionWork();
         if (native) {
           await clearDesktopSchedulerState().catch(() => {});
+          await clearCapacitorWidgetState().catch(() => {});
         }
         clearDebugEvents();
         clearUiLocalStorageKeys();
@@ -258,6 +247,7 @@ export function useAuthActions({
           nextUser: data.user,
           reason: 'login',
         });
+        await syncAndroidPendingLogoutMirror(false).catch(() => {});
 
         if (mountedRef.current) {
           setCurrentUser(data.user);
@@ -298,15 +288,10 @@ export function useAuthActions({
       user: AuthUser,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       await abortInFlightSessionWork();
-      if (isNativeRuntime()) {
-        await clearDesktopSchedulerState().catch(() => {});
-      }
-      clearDebugEvents();
-      clearUiLocalStorageKeys();
-      resetClientSessionState();
-      await engine.wipeForAccountSwitch({
-        nextUser: user,
-        reason: 'login',
+      await applyAuthenticatedUserToLocalState({
+        engine,
+        user,
+        resetClientSessionState,
       });
 
       if (mountedRef.current) {
@@ -315,11 +300,13 @@ export function useAuthActions({
         setAuthStatus('unlocked');
       }
       await refreshBootstrap({ full: true });
+      await flushOutbox();
       return { ok: true, data: { ok: true, user } };
     },
     [
       abortInFlightSessionWork,
       engine,
+      flushOutbox,
       mountedRef,
       refreshBootstrap,
       resetClientSessionState,
@@ -455,30 +442,11 @@ export function useAuthActions({
         }
         await abortInFlightSessionWork();
 
-        const existingState = await engine.readHydrationState();
-        const switchingAccount =
-          existingState.currentUser !== null &&
-          existingState.currentUser.id !== data.user.id;
-        const hasStaleUnattributed =
-          existingState.currentUser === null &&
-          (existingState.settings !== null ||
-            existingState.logs.length > 0 ||
-            existingState.outbox.length > 0);
-
-        if (switchingAccount || hasStaleUnattributed) {
-          if (isNativeRuntime()) {
-            await clearDesktopSchedulerState().catch(() => {});
-          }
-          clearDebugEvents();
-          clearUiLocalStorageKeys();
-          resetClientSessionState();
-          await engine.wipeForAccountSwitch({
-            nextUser: data.user,
-            reason: switchingAccount ? 'user_switched' : 'login',
-          });
-        } else {
-          await engine.setCurrentUser(data.user, { broadcast: true });
-        }
+        await applyAuthenticatedUserToLocalState({
+          engine,
+          user: data.user,
+          resetClientSessionState,
+        });
 
         if (mountedRef.current) {
           setCurrentUser(data.user);
@@ -512,10 +480,13 @@ export function useAuthActions({
   const clearLocalOfflineData = useCallback(async (): Promise<void> => {
     if (isNativeRuntime()) {
       await clearDesktopSchedulerState().catch(() => {});
+      await clearCapacitorWidgetState().catch(() => {});
       await clearStoredDeviceToken().catch(() => {});
     }
     clearBrowserAppBadge();
     setPendingRecoveryCodes(null);
+    resetAndroidPushSyncMemo();
+    await syncAndroidPendingLogoutMirror(false).catch(() => {});
     await engine.wipeForAccountSwitch({
       nextUser: null,
       pendingLogout: false,
@@ -543,6 +514,9 @@ export function useAuthActions({
 
     let logoutSucceeded = false;
     const native = isNativeRuntime();
+    if (native) {
+      await unregisterAndroidFcmTokenFromServer().catch(() => {});
+    }
     try {
       const res = await apiFetch(
         native ? '/api/auth/native/logout' : '/api/logout',
@@ -567,6 +541,7 @@ export function useAuthActions({
     } finally {
       if (native) {
         await clearDesktopSchedulerState().catch(() => {});
+        await clearCapacitorWidgetState().catch(() => {});
       }
       if (native && logoutSucceeded) {
         await clearStoredDeviceToken().catch(() => {});
@@ -581,6 +556,7 @@ export function useAuthActions({
         pendingLogout: !logoutSucceeded,
         reason: 'logout',
       });
+      await syncAndroidPendingLogoutMirror(!logoutSucceeded).catch(() => {});
       clearDebugEvents();
       clearUiLocalStorageKeys();
       resetClientSessionState();

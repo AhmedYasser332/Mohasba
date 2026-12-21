@@ -3,6 +3,8 @@ apply plugin: 'org.jetbrains.kotlin.android'
 apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 apply plugin: 'org.jetbrains.kotlin.plugin.serialization'
 
+def hasGoogleServices = file('google-services.json').exists() && file('google-services.json').length() > 0
+
 android {
     namespace = "me.medolingo.mohasba.android"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -11,8 +13,9 @@ android {
         applicationId "me.medolingo.mohasba.android"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 20402
-        versionName "2.4.2"
+        versionCode 20500
+        versionName "2.5.0"
+        buildConfigField "boolean", "FCM_ENABLED", hasGoogleServices ? "true" : "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
@@ -31,6 +34,20 @@ android {
     buildFeatures {
         buildConfig = true
         compose = true
+    }
+
+    if (hasGoogleServices) {
+        sourceSets {
+            main {
+                java.srcDirs += ['src/fcmEnabled/java']
+            }
+        }
+    } else {
+        sourceSets {
+            main {
+                java.srcDirs += ['src/fcmDisabled/java']
+            }
+        }
     }
 
     flavorDimensions += "distribution"
@@ -109,6 +126,11 @@ dependencies {
     implementation project(':capacitor-android')
     implementation project(':capacitor-cordova-android-plugins')
 
+    if (hasGoogleServices) {
+        implementation platform('com.google.firebase:firebase-bom:33.12.0')
+        implementation 'com.google.firebase:firebase-messaging'
+    }
+
     testImplementation libs.junit
     testImplementation libs.kotlinx.coroutines.test
     testImplementation libs.json.org
@@ -118,11 +140,13 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
+if (hasGoogleServices) {
+    androidComponents {
+        onVariants(selector().all()) { variant ->
+            variant.sources.manifests.addStaticManifestFile('src/fcmEnabled/AndroidManifest.xml')
+        }
     }
-} catch (Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied.")
+    apply plugin: 'com.google.gms.google-services'
+} else {
+    logger.info("google-services.json not found — building FOSS variant without Firebase Messaging.")
 }

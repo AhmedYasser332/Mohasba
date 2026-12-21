@@ -57,6 +57,15 @@ object MohasbaApiClient {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    /** Tight timeouts for user-triggered direct widget refresh (`ForceWidgetSyncAction`) inside `goAsync()`. */
+    val directHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .cache(null)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
+        .build()
+
     fun cancelActiveCall() {
         activeCall.getAndSet(null)?.cancel()
     }
@@ -70,19 +79,28 @@ object MohasbaApiClient {
                 trimmed.startsWith("http://10.0.2.2"))
     }
 
-    private fun executeCancellable(request: Request): okhttp3.Response {
-        val call = httpClient.newCall(request)
-        activeCall.set(call)
-        // Re-check AFTER registering activeCall so MainActivity.onStart() cannot slip through the window
-        if (RuntimeMetaRepository.isWebViewActive()) {
-            activeCall.compareAndSet(call, null)
-            call.cancel()
-            throw IOException("Aborted background HTTP call because WebView became active")
+    private fun executeCancellable(
+        request: Request,
+        allowWhenWebViewActive: Boolean = false,
+        useTightTimeouts: Boolean = false,
+    ): okhttp3.Response {
+        val client = if (useTightTimeouts) directHttpClient else httpClient
+        val call = client.newCall(request)
+        if (!allowWhenWebViewActive) {
+            activeCall.set(call)
+            // Re-check AFTER registering activeCall so MainActivity.onStart() cannot slip through the window
+            if (RuntimeMetaRepository.isWebViewActive()) {
+                activeCall.compareAndSet(call, null)
+                call.cancel()
+                throw IOException("Aborted background HTTP call because WebView became active")
+            }
         }
         return try {
             call.execute()
         } finally {
-            activeCall.compareAndSet(call, null)
+            if (!allowWhenWebViewActive) {
+                activeCall.compareAndSet(call, null)
+            }
         }
     }
 
@@ -131,6 +149,8 @@ object MohasbaApiClient {
         expectedUserId: String,
         expectedWorkspaceEpoch: Int,
         mutations: List<PendingWidgetMutation>,
+        allowWhenWebViewActive: Boolean = false,
+        useTightTimeouts: Boolean = false,
     ): SyncBatchApiResult {
         if (!isOriginAllowed(serverOrigin)) {
             return SyncBatchApiResult.PermanentClientError(0, "Insecure origin rejected")
@@ -153,7 +173,11 @@ object MohasbaApiClient {
             .build()
 
         return try {
-            executeCancellable(request).use { response ->
+            executeCancellable(
+                request = request,
+                allowWhenWebViewActive = allowWhenWebViewActive,
+                useTightTimeouts = useTightTimeouts,
+            ).use { response ->
                 val code = response.code
                 val rawBody = response.body?.string().orEmpty()
                 when (code) {
@@ -234,6 +258,8 @@ object MohasbaApiClient {
         serverOrigin: String,
         bearerToken: String,
         lastEtag: String?,
+        allowWhenWebViewActive: Boolean = false,
+        useTightTimeouts: Boolean = false,
     ): WidgetSnapshotApiResult {
         if (!isOriginAllowed(serverOrigin)) {
             return WidgetSnapshotApiResult.TransientError(0, "Insecure origin rejected")
@@ -252,7 +278,11 @@ object MohasbaApiClient {
         }
 
         return try {
-            executeCancellable(builder.build()).use { response ->
+            executeCancellable(
+                request = builder.build(),
+                allowWhenWebViewActive = allowWhenWebViewActive,
+                useTightTimeouts = useTightTimeouts,
+            ).use { response ->
                 val code = response.code
                 when (code) {
                     304 -> WidgetSnapshotApiResult.NotModified
@@ -284,6 +314,39 @@ object MohasbaApiClient {
             WidgetSnapshotApiResult.TransientError(0, e.message ?: "network_error")
         } catch (e: Exception) {
             WidgetSnapshotApiResult.TransientError(0, e.message ?: "parse_error")
+        }
+    }
+
+    /**
+     * Registers or refreshes the device's FCM push token natively on `onNewToken`
+     * without overwriting `fcm_announcements_enabled` when `announcementsEnabled == null`.
+     */
+    fun postDevicePushToken(
+        serverOrigin: String,
+        bearerToken: String,
+        fcmToken: String,
+        announcementsEnabled: Boolean? = null,
+    ): Boolean {
+        if (!isOriginAllowed(serverOrigin) || fcmToken.isBlank()) return false
+        val bodyJson = JSONObject().apply {
+            put("fcm_token", fcmToken.trim())
+            if (announcementsEnabled != null) {
+                put("announcements_enabled", announcementsEnabled)
+            }
+        }.toString()
+        val url = "${serverOrigin.trimEnd('/')}/api/auth/native/devices/push-token"
+        val request = Request.Builder()
+            .url(url)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", "Bearer $bearerToken")
+            .header("Content-Type", "application/json")
+            .header("X-Mohasba-Client-Version", BuildConfig.VERSION_NAME)
+            .header("X-Mohasba-Platform", "android")
+            .build()
+        return try {
+            httpClient.newCall(request).execute().use { it.isSuccessful }
+        } catch (_: Exception) {
+            false
         }
     }
 }

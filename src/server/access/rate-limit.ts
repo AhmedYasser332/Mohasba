@@ -68,11 +68,6 @@ export const RATE_LIMIT_POLICIES = {
     lockMs: 120_000,
     windowMs: 15 * 60_000,
   },
-  ntfyTestUser: {
-    maxAttempts: 5,
-    lockMs: 120_000,
-    windowMs: 15 * 60_000,
-  },
   pushSubscribeUser: {
     maxAttempts: 15,
     lockMs: 15 * 60_000,
@@ -90,11 +85,6 @@ export const RATE_LIMIT_POLICIES = {
   },
   importContinueUser: {
     maxAttempts: 600,
-    lockMs: 5 * 60_000,
-    windowMs: 15 * 60_000,
-  },
-  settingsNtfyUser: {
-    maxAttempts: 15,
     lockMs: 5 * 60_000,
     windowMs: 15 * 60_000,
   },

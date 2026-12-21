@@ -12,11 +12,200 @@ import {
 import { getClientPlatformTag } from '../platform';
 import { getConfiguredServerOrigin } from '../server-config';
 import { setStoredDeviceToken } from '../token-storage';
-import { isCapacitorNativeRuntime } from './capacitor-plugins';
+import {
+  isCapacitorAndroidRuntime,
+  isCapacitorNativeRuntime,
+} from './capacitor-plugins';
+import {
+  clearNativePendingOAuthPkce,
+  consumeNativePendingOAuthCallbackUrl,
+  getNativePendingOAuthPkce,
+  saveNativePendingOAuthPkce,
+} from './capacitor-push';
 
 export const CAPACITOR_OAUTH_REDIRECT_URI = 'mohasba://oauth/callback';
 const OAUTH_TIMEOUT_MS = 180_000;
-const BROWSER_CLOSE_GRACE_MS = 2_500;
+const BROWSER_CLOSE_GRACE_MS = 6_000;
+const PKCE_PERSIST_TTL_MS = 10 * 60_000;
+
+interface PersistedNativeOAuthPkce {
+  codeVerifier: string;
+  startedOrigin: string;
+  purpose: 'login' | 'link' | 'reauth';
+  createdAtMs: number;
+}
+
+export interface RecoveredNativeGooglePending {
+  pendingToken: string;
+  codeVerifier: string;
+  googleEmail: string;
+  googleName: string | null;
+}
+
+export type ColdBootOAuthRecoveryResult =
+  | { outcome: 'authenticated'; user: AuthUser }
+  | { outcome: 'needs_invite'; pending: RecoveredNativeGooglePending }
+  | { outcome: 'linked_or_reauth'; status: 'linked' | 'reauthenticated' }
+  | { outcome: 'error'; purpose: 'login' | 'link' | 'reauth'; errorMessage: string }
+  | null;
+
+let recoveredPendingInvite: RecoveredNativeGooglePending | null = null;
+let recoveredOAuthError: string | null = null;
+
+export function peekRecoveredNativeGooglePending(): RecoveredNativeGooglePending | null {
+  return recoveredPendingInvite;
+}
+
+export function clearRecoveredNativeGooglePending(): void {
+  recoveredPendingInvite = null;
+}
+
+export function peekRecoveredNativeGoogleError(): string | null {
+  return recoveredOAuthError;
+}
+
+export function clearRecoveredNativeGoogleError(): void {
+  recoveredOAuthError = null;
+}
+
+export function consumeRecoveredNativeGooglePending(): RecoveredNativeGooglePending | null {
+  const value = recoveredPendingInvite;
+  recoveredPendingInvite = null;
+  return value;
+}
+
+/**
+ * Cold-boot / Activity-recreation consumer called once on Android startup strictly
+ * AFTER `hydrateServerOriginFromIdb()`. Drains any `mohasba://oauth/callback` URL
+ * buffered by `MainActivity` along with the 10-minute persisted PKCE record and executes
+ * `/api/auth/native/google/exchange` cleanly across all 3 server outcomes.
+ */
+export async function recoverColdBootCapacitorOAuth(): Promise<ColdBootOAuthRecoveryResult> {
+  if (!isCapacitorAndroidRuntime()) return null;
+  const [rawCallbackUrl, rawPkceJson] = await Promise.all([
+    consumeNativePendingOAuthCallbackUrl(),
+    getNativePendingOAuthPkce(),
+  ]);
+  if (!rawCallbackUrl || !rawPkceJson) {
+    return null;
+  }
+
+  const parsedUrl = parseCapacitorOAuthCallbackUrl(rawCallbackUrl);
+  await clearNativePendingOAuthPkce();
+  if (!parsedUrl.matched) {
+    return null;
+  }
+
+  let pkce: PersistedNativeOAuthPkce | null = null;
+  try {
+    const obj = JSON.parse(rawPkceJson) as Partial<PersistedNativeOAuthPkce>;
+    if (
+      typeof obj.codeVerifier === 'string' &&
+      obj.codeVerifier.length >= 32 &&
+      typeof obj.startedOrigin === 'string' &&
+      (obj.purpose === 'login' ||
+        obj.purpose === 'link' ||
+        obj.purpose === 'reauth') &&
+      typeof obj.createdAtMs === 'number'
+    ) {
+      pkce = obj as PersistedNativeOAuthPkce;
+    }
+  } catch {
+    pkce = null;
+  }
+  if (!pkce) return null;
+
+  const ageMs = Date.now() - pkce.createdAtMs;
+  if (ageMs < -60_000 || ageMs > PKCE_PERSIST_TTL_MS) {
+    return null;
+  }
+  if (getConfiguredServerOrigin() !== pkce.startedOrigin) {
+    return null;
+  }
+
+  if (!parsedUrl.ticket) {
+    const errorMessage = mapOAuthErrorAr(parsedUrl.error);
+    if (pkce.purpose === 'login') {
+      recoveredOAuthError = errorMessage;
+    }
+    return { outcome: 'error', purpose: pkce.purpose, errorMessage };
+  }
+
+  const omitNativeAuth = pkce.purpose === 'login';
+  try {
+    const exchangeRes = await apiFetch('/api/auth/native/google/exchange', {
+      method: 'POST',
+      omitNativeAuth,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ticket: parsedUrl.ticket,
+        code_verifier: pkce.codeVerifier,
+        client_version: APP_VERSION,
+      }),
+    });
+    if (!exchangeRes.ok) {
+      const errJson = (await exchangeRes.json().catch(() => ({}))) as {
+        error?: { message?: string };
+      };
+      const errorMessage =
+        errJson.error?.message ||
+        'تعذر تأكيد تذكرة Google مع الخادم — أعد المحاولة.';
+      if (pkce.purpose === 'login') {
+        recoveredOAuthError = errorMessage;
+      }
+      return { outcome: 'error', purpose: pkce.purpose, errorMessage };
+    }
+
+    const exchangeData = (await exchangeRes.json()) as {
+      status?: 'authenticated' | 'needs_invite' | 'linked' | 'reauthenticated';
+      device_token?: string;
+      device_id?: string;
+      user?: AuthUser;
+      pending_token?: string;
+      google_email?: string;
+      google_name?: string | null;
+    };
+
+    if (
+      exchangeData.status === 'authenticated' &&
+      exchangeData.device_token &&
+      exchangeData.user
+    ) {
+      if (getConfiguredServerOrigin() !== pkce.startedOrigin) {
+        return null;
+      }
+      await setStoredDeviceToken(
+        exchangeData.device_token,
+        exchangeData.device_id ?? null,
+      );
+      return { outcome: 'authenticated', user: exchangeData.user };
+    }
+
+    if (
+      exchangeData.status === 'needs_invite' &&
+      exchangeData.pending_token
+    ) {
+      const pending: RecoveredNativeGooglePending = {
+        pendingToken: exchangeData.pending_token,
+        codeVerifier: pkce.codeVerifier,
+        googleEmail: exchangeData.google_email ?? '',
+        googleName: exchangeData.google_name ?? null,
+      };
+      recoveredPendingInvite = pending;
+      return { outcome: 'needs_invite', pending };
+    }
+
+    if (
+      exchangeData.status === 'linked' ||
+      exchangeData.status === 'reauthenticated'
+    ) {
+      return { outcome: 'linked_or_reauth', status: exchangeData.status };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export interface CapacitorOAuthDeps {
   openBrowser: (url: string) => Promise<void>;
@@ -112,6 +301,7 @@ export function createCapacitorOAuthBridge(
     async cancelGoogleOAuth(): Promise<void> {
       activeFlowGen += 1;
       activeCancel?.();
+      await clearNativePendingOAuthPkce().catch(() => {});
       await deps.closeBrowser().catch(() => {});
     },
 
@@ -265,6 +455,27 @@ export function createCapacitorOAuthBridge(
                 settle({ ok: false, error: 'timeout' });
               }, timeoutMs);
 
+              // Drain any stale buffered callback URL before persisting fresh PKCE & opening Custom Tabs
+              await consumeNativePendingOAuthCallbackUrl().catch(() => null);
+              if (settled || isStale()) {
+                settle({ ok: false, error: 'cancelled' });
+                return;
+              }
+
+              // Persist 10-minute PKCE payload in native Android prefs (survives Activity recreation)
+              await saveNativePendingOAuthPkce(
+                JSON.stringify({
+                  codeVerifier,
+                  startedOrigin,
+                  purpose: params.purpose,
+                  createdAtMs: Date.now(),
+                } satisfies PersistedNativeOAuthPkce),
+              );
+              if (settled || isStale()) {
+                settle({ ok: false, error: 'cancelled' });
+                return;
+              }
+
               // Enable callback acceptance right as Custom Tabs launches (after retained stale events flushed)
               acceptingCallbacks = true;
               await deps.openBrowser(startBody.authorize_url!);
@@ -274,14 +485,37 @@ export function createCapacitorOAuthBridge(
           })();
         });
 
+        // Must check staleness BEFORE touching shared native prefs/callback buffer so a superseded flow
+        // never wipes a newer flow's persisted PKCE or steals its buffered callback URL!
         if (isStale()) {
           return { ok: false, errorMessage: mapOAuthErrorAr('cancelled') };
         }
 
-        if (!callback.ok || !callback.ticket) {
+        // Drain native callback buffer & clear persisted PKCE; rescue valid buffered ticket if appUrlOpen missed
+        const [bufferedUrlRes] = await Promise.allSettled([
+          consumeNativePendingOAuthCallbackUrl(),
+          clearNativePendingOAuthPkce(),
+        ]);
+        const bufferedUrl =
+          bufferedUrlRes.status === 'fulfilled' ? bufferedUrlRes.value : null;
+        let effectiveTicket = callback.ok ? callback.ticket ?? null : null;
+        let effectiveError = callback.error;
+        if (!effectiveTicket && bufferedUrl) {
+          const parsedBuffered = parseCapacitorOAuthCallbackUrl(bufferedUrl);
+          if (parsedBuffered.matched && parsedBuffered.ticket) {
+            effectiveTicket = parsedBuffered.ticket;
+            effectiveError = null;
+          }
+        }
+
+        if (isStale()) {
+          return { ok: false, errorMessage: mapOAuthErrorAr('cancelled') };
+        }
+
+        if (!effectiveTicket) {
           return {
             ok: false,
-            errorMessage: mapOAuthErrorAr(callback.error),
+            errorMessage: mapOAuthErrorAr(effectiveError),
           };
         }
 
@@ -298,7 +532,7 @@ export function createCapacitorOAuthBridge(
           omitNativeAuth,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            ticket: callback.ticket,
+            ticket: effectiveTicket,
             code_verifier: codeVerifier,
             client_version: APP_VERSION,
           }),
@@ -385,6 +619,9 @@ export function createCapacitorOAuthBridge(
         };
       } catch (err) {
         await cleanupListeners();
+        if (!isStale()) {
+          await clearNativePendingOAuthPkce().catch(() => {});
+        }
         return {
           ok: false,
           errorMessage:

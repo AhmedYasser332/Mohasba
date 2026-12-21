@@ -11,7 +11,7 @@ import {
   MAX_TARGET_VERSIONS_PER_USER,
   createAction,
 } from '@/server/services/crud-service';
-import { runCronTick } from '@/server/services/ntfy-dispatcher';
+import { runCronTick } from '@/server/services/cron/cron-runner';
 import { sendTestWebPush } from '@/server/services/web-push-service';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';

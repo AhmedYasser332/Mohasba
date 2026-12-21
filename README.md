@@ -1,6 +1,6 @@
 # Mohasba Tracker v2 (`جدول المحاسبة`)
 
-Mohasba Tracker v2 (`v2.4.0`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app, native desktop application (`Tauri v2`), and native Android application (`Capacitor 8` + `Jetpack Glance` widgets) for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
+Mohasba Tracker v2 (`v2.5.0`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app, native desktop application (`Tauri v2`, including official Linux Nix/NixOS packaging), and native Android application (`Capacitor 8` + `Jetpack Glance` widgets + optional silent FCM wakeups) for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
 
 ## What Mohasba does
 
@@ -12,7 +12,7 @@ On desktop, the weekly ledger (`الجدول الأسبوعي`) switches between
 
 ### Prayer engine, Hijri calendar, and Qadaa
 
-Prayer times are calculated locally with `adhan` so the day engine never depends on third-party prayer APIs, supporting both `FAJR` and `MIDNIGHT` day rollovers, Egypt and global DST gap or overlap transitions, per-prayer minute offsets, and a `2px` Time-Window Horizon Rail. Dates also display the Umm al-Qura Hijri calendar when enabled, adding quiet visual markers for the White Days (13, 14, and 15 Hijri) while automatically excluding Ramadan and 13 Dhul-Hijjah.
+Prayer times are calculated locally with `adhan` so the day engine never depends on third-party prayer APIs, supporting `FAJR`, `MAGHRIB` (night-first Sharia day), and `MIDNIGHT` day rollovers, Egypt and global DST gap or overlap transitions, per-prayer minute offsets, and a `2px` Time-Window Horizon Rail. Dates also display the Umm al-Qura Hijri calendar when enabled, adding quiet visual markers for the White Days (13, 14, and 15 Hijri) while automatically excluding Ramadan and 13 Dhul-Hijjah.
 
 New accounts can start from three progressive onboarding templates (`level_1`, `level_2`, and `level_3`), merge net-new template actions non-destructively without touching existing logs, or reset schedules while keeping location, reminder, and shortcut preferences intact. Missed actions roll into cross-week Qadaa (`القضاء`) queues, and target evolution (`تطوير الهدف`) lets you raise daily targets over time (for example from 10 pages to 20 pages) while keeping historical logs and open Qadaa items pinned to the original day's target snapshot. The analytics view (`التحليلات`) keeps focus on three weakness metrics that guard against cold-start noise, separate `TIME_BOUND` congregation prayers from `DAILY_GROUP` sunan, and track Qadaa catch-up velocity.
 
@@ -24,9 +24,9 @@ Audio stays strictly non-musical across the whole application, bundling 12 CC0 n
 
 ### Multi-user security, owner controls, and notifications
 
-All database traffic stays strictly server-side over HTTPS to Supabase PostgreSQL using `SUPABASE_SERVICE_ROLE_KEY`, with default-deny RLS across all 22 tables, composite tenant foreign keys, 28 `service_role`-only atomic RPCs, and zero `NEXT_PUBLIC_*` database keys in the client bundle. Users sign in with a username and PBKDF2-SHA256 password or optional Sign in with Google (Web OAuth 2.0 and server-mediated native PKCE), backed by 8 single-use account recovery codes, fail-closed 180-day `HttpOnly` HMAC cookies on web, and revocable per-device Bearer tokens (`device_tokens`, capped at 20 per user and manageable from Security settings) for native clients.
+All database traffic stays strictly server-side over HTTPS to Supabase PostgreSQL using `SUPABASE_SERVICE_ROLE_KEY`, with default-deny RLS across all 22 tables, composite tenant foreign keys, 29 `service_role`-only atomic RPCs, and zero `NEXT_PUBLIC_*` database keys in the client bundle. Users sign in with a username and PBKDF2-SHA256 password or optional Sign in with Google (Web OAuth 2.0 and server-mediated native PKCE, with 1-step automatic account creation when `registration_mode = open`), backed by 8 single-use account recovery codes, fail-closed 180-day `HttpOnly` HMAC cookies on web, and revocable per-device Bearer tokens (`device_tokens`, capped at 20 per user and manageable from Security settings) for native clients.
 
-Setting `OWNER_USERNAME` unlocks a privacy-preserving Owner Panel (`إدارة السيرفر`) for managing dynamic invite codes, registration policies, announcements delivered through the in-app Bell Inbox, and user administration without exposing personal worship logs. Server-side reminders support native Web Push (`VAPID`) and per-user `ntfy` topics configured inside Settings, alongside the offline local alarm daemon on desktop.
+Setting `OWNER_USERNAME` unlocks a privacy-preserving Owner Panel (`إدارة السيرفر`) for managing dynamic invite codes, registration policies, announcements delivered instantaneously through the in-app Bell Inbox (via SSE `/api/realtime/stream` and optional silent Android FCM), and user administration without exposing personal worship logs. Server-side reminders use native Web Push (`VAPID`) alongside offline local alarm daemons on desktop and Android (`ntfy` was retired in `v2.5.0`).
 
 ## Desktop app (Tauri v2)
 
@@ -41,6 +41,23 @@ Pre-built signed installers are published on [GitHub Releases](https://github.co
 1. On Windows, if SmartScreen shows "Windows protected your PC", click **More info** and then **Run anyway**.
 2. On macOS, if Gatekeeper blocks the unsigned bundle on first launch, run `xattr -cr /Applications/Mohasba.app` or right-click the app and choose **Open**.
 3. On Linux, use the `.AppImage` bundle if you want automatic in-app updates, because `.deb` installations direct you to GitHub Releases when a newer version is available.
+
+### Installing or developing with Nix / NixOS (Linux)
+
+Mohasba Tracker ships an official source-built Nix flake (`flake.nix`, `nix/package.nix`, `default.nix`, `shell.nix`) for Linux (`x86_64-linux` and `aarch64-linux`):
+
+```bash
+# Run directly with Nix Flakes
+nix run github:AhmedYasser332/Mohasba
+
+# Build locally from a checkout
+nix build .#mohasba-desktop
+
+# Enter a complete Linux Tauri v2 development shell
+nix develop
+```
+
+Non-flake users can run `nix-build` (via `default.nix`) or `nix-shell` (via `shell.nix`).
 
 ### Building the desktop app locally
 
@@ -82,6 +99,7 @@ To sign release APKs in GitHub Actions, generate a permanent release keystore ou
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
+- `ANDROID_GOOGLE_SERVICES_JSON_BASE64` *(optional — base64-encoded `google-services.json` to enable silent FCM wakeups; omit to build a pure FOSS APK without Firebase dependencies)*
 
 ## Architecture and portability
 

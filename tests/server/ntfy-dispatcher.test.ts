@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { WebPushError } from 'web-push';
 import type { RuntimeConfig } from '@/server/config';
-import { runCronTick } from '@/server/services/ntfy-dispatcher';
+import { runCronTick } from '@/server/services/cron/cron-runner';
 import type { DnsLookupFn } from '@/server/services/web-push-service';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -479,21 +479,25 @@ function makeDoneLog(actionId: string, logDate: string) {
   };
 }
 
-describe('server/services/ntfy-dispatcher nightly_digest', () => {
+describe('server/services/cron-runner nightly_digest (Web Push)', () => {
+  const defaultPushSub = {
+    id: 'sub-digest-1',
+    user_id: USER_ID,
+    endpoint: 'https://fcm.googleapis.com/fcm/send/digest-dev',
+    p256dh: 'p256dh-key',
+    auth: 'auth-key',
+    device_label: 'Phone',
+    session_version: 1,
+    failure_count: 0,
+  };
+
   it('dispatches nightly_digest linking to daily wrap-up when only unlogged daily-group actions exist today', async () => {
-    const sent: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
-    const fetchMock: typeof fetch = async (input, init) => {
-      sent.push({
-        url: String(input),
-        headers: (init?.headers ?? {}) as Record<string, string>,
-        body: String(init?.body ?? ''),
-      });
-      return new Response('ok', { status: 200 });
-    };
+    const sent: Array<{ body: string; url: string }> = [];
 
     const { supabase } = makeCronSupabase({
       periods: [FAJR_PERIOD, DAILY_GROUP_PERIOD],
       actions: [FAJR_ACTION, DAILY_ACTION],
+      pushSubscriptions: [defaultPushSub],
       dailyLogs: [
         makeDoneLog(FAJR_ACTION.id, '2026-11-18'),
         makeDoneLog(FAJR_ACTION.id, '2026-11-19'),
@@ -503,9 +507,14 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
       ],
     });
 
-    const summary = await runCronTick(CONFIG, supabase, {
+    const summary = await runCronTick(VAPID_CONFIG, supabase, {
       now: NOW_MS,
-      fetchImpl: fetchMock,
+      dnsLookupImpl: publicDns,
+      sendNotificationImpl: async (_sub, rawPayload) => {
+        const parsed = JSON.parse(String(rawPayload)) as { body: string; url: string };
+        sent.push(parsed);
+        return { statusCode: 201, body: '', headers: {} };
+      },
     });
 
     expect(summary.dispatched_count).toBe(1);
@@ -513,24 +522,18 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
     expect(sent[0]?.body).toBe(
       'متبقي 1 أعمال يومية مرنة غير مسجّلة اليوم — افتح ختام اليوم لإتمامها.',
     );
-    expect(sent[0]?.headers.Click).toBe(
-      'https://mohasba.example/?view=now&period=__daily_wrapup__&date=2026-11-20',
+    expect(sent[0]?.url).toBe(
+      '/?view=now&period=__daily_wrapup__&date=2026-11-20',
     );
   });
 
   it('dispatches combined nightly_digest linking to daily wrap-up when both unlogged daily-group actions and 48h catch-up exist', async () => {
-    const sent: Array<{ headers: Record<string, string>; body: string }> = [];
-    const fetchMock: typeof fetch = async (_input, init) => {
-      sent.push({
-        headers: (init?.headers ?? {}) as Record<string, string>,
-        body: String(init?.body ?? ''),
-      });
-      return new Response('ok', { status: 200 });
-    };
+    const sent: Array<{ body: string; url: string }> = [];
 
     const { supabase } = makeCronSupabase({
       periods: [FAJR_PERIOD, DAILY_GROUP_PERIOD],
       actions: [FAJR_ACTION, DAILY_ACTION],
+      pushSubscriptions: [defaultPushSub],
       dailyLogs: [
         makeDoneLog(FAJR_ACTION.id, '2026-11-18'),
         makeDoneLog(FAJR_ACTION.id, '2026-11-19'),
@@ -539,9 +542,14 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
       ],
     });
 
-    const summary = await runCronTick(CONFIG, supabase, {
+    const summary = await runCronTick(VAPID_CONFIG, supabase, {
       now: NOW_MS,
-      fetchImpl: fetchMock,
+      dnsLookupImpl: publicDns,
+      sendNotificationImpl: async (_sub, rawPayload) => {
+        const parsed = JSON.parse(String(rawPayload)) as { body: string; url: string };
+        sent.push(parsed);
+        return { statusCode: 201, body: '', headers: {} };
+      },
     });
 
     expect(summary.dispatched_count).toBe(1);
@@ -549,24 +557,18 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
     expect(sent[0]?.body).toBe(
       'متبقي 1 أعمال يومية مرنة اليوم و 1 عناصر استدراك — راجع ختام اليوم.',
     );
-    expect(sent[0]?.headers.Click).toBe(
-      'https://mohasba.example/?view=now&period=__daily_wrapup__&date=2026-11-20',
+    expect(sent[0]?.url).toBe(
+      '/?view=now&period=__daily_wrapup__&date=2026-11-20',
     );
   });
 
   it('preserves existing catch-up copy and link when only 48h catch-up items exist', async () => {
-    const sent: Array<{ headers: Record<string, string>; body: string }> = [];
-    const fetchMock: typeof fetch = async (_input, init) => {
-      sent.push({
-        headers: (init?.headers ?? {}) as Record<string, string>,
-        body: String(init?.body ?? ''),
-      });
-      return new Response('ok', { status: 200 });
-    };
+    const sent: Array<{ body: string; url: string }> = [];
 
     const { supabase } = makeCronSupabase({
       periods: [FAJR_PERIOD, DAILY_GROUP_PERIOD],
       actions: [FAJR_ACTION, DAILY_ACTION],
+      pushSubscriptions: [defaultPushSub],
       dailyLogs: [
         makeDoneLog(FAJR_ACTION.id, '2026-11-18'),
         makeDoneLog(FAJR_ACTION.id, '2026-11-19'),
@@ -576,9 +578,14 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
       ],
     });
 
-    const summary = await runCronTick(CONFIG, supabase, {
+    const summary = await runCronTick(VAPID_CONFIG, supabase, {
       now: NOW_MS,
-      fetchImpl: fetchMock,
+      dnsLookupImpl: publicDns,
+      sendNotificationImpl: async (_sub, rawPayload) => {
+        const parsed = JSON.parse(String(rawPayload)) as { body: string; url: string };
+        sent.push(parsed);
+        return { statusCode: 201, body: '', headers: {} };
+      },
     });
 
     expect(summary.dispatched_count).toBe(1);
@@ -586,20 +593,11 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
     expect(sent[0]?.body).toBe(
       'يوجد 1 عناصر منتهية غير مسجّلة في آخر 48 ساعة — راجع الاستدراك متى تيسر.',
     );
-    expect(sent[0]?.headers.Click).toBe(
-      'https://mohasba.example/?view=qadaa&tab=catchup',
-    );
+    expect(sent[0]?.url).toBe('/?view=qadaa&tab=catchup');
   });
 
   it('does not double-count a bound DAILY_GROUP action whose governing prayer period already expired today', async () => {
-    const sent: Array<{ headers: Record<string, string>; body: string }> = [];
-    const fetchMock: typeof fetch = async (_input, init) => {
-      sent.push({
-        headers: (init?.headers ?? {}) as Record<string, string>,
-        body: String(init?.body ?? ''),
-      });
-      return new Response('ok', { status: 200 });
-    };
+    const sent: Array<{ body: string; url: string }> = [];
 
     const boundExpiredDailyAction = {
       ...DAILY_ACTION,
@@ -611,6 +609,7 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
     const { supabase } = makeCronSupabase({
       periods: [FAJR_PERIOD, DAILY_GROUP_PERIOD],
       actions: [FAJR_ACTION, boundExpiredDailyAction],
+      pushSubscriptions: [defaultPushSub],
       dailyLogs: [
         makeDoneLog(FAJR_ACTION.id, '2026-11-18'),
         makeDoneLog(FAJR_ACTION.id, '2026-11-19'),
@@ -620,9 +619,14 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
       ],
     });
 
-    const summary = await runCronTick(CONFIG, supabase, {
+    const summary = await runCronTick(VAPID_CONFIG, supabase, {
       now: NOW_MS,
-      fetchImpl: fetchMock,
+      dnsLookupImpl: publicDns,
+      sendNotificationImpl: async (_sub, rawPayload) => {
+        const parsed = JSON.parse(String(rawPayload)) as { body: string; url: string };
+        sent.push(parsed);
+        return { statusCode: 201, body: '', headers: {} };
+      },
     });
 
     expect(summary.dispatched_count).toBe(1);
@@ -630,21 +634,16 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
     expect(sent[0]?.body).toBe(
       'يوجد 1 عناصر منتهية غير مسجّلة في آخر 48 ساعة — راجع الاستدراك متى تيسر.',
     );
-    expect(sent[0]?.headers.Click).toBe(
-      'https://mohasba.example/?view=qadaa&tab=catchup',
-    );
+    expect(sent[0]?.url).toBe('/?view=qadaa&tab=catchup');
   });
 
   it('skips nightly_digest when neither catch-up nor unlogged daily-group actions remain', async () => {
     const sent: unknown[] = [];
-    const fetchMock: typeof fetch = async () => {
-      sent.push(true);
-      return new Response('ok', { status: 200 });
-    };
 
     const { supabase } = makeCronSupabase({
       periods: [FAJR_PERIOD, DAILY_GROUP_PERIOD],
       actions: [FAJR_ACTION, DAILY_ACTION],
+      pushSubscriptions: [defaultPushSub],
       dailyLogs: [
         makeDoneLog(FAJR_ACTION.id, '2026-11-18'),
         makeDoneLog(FAJR_ACTION.id, '2026-11-19'),
@@ -655,9 +654,13 @@ describe('server/services/ntfy-dispatcher nightly_digest', () => {
       ],
     });
 
-    const summary = await runCronTick(CONFIG, supabase, {
+    const summary = await runCronTick(VAPID_CONFIG, supabase, {
       now: NOW_MS,
-      fetchImpl: fetchMock,
+      dnsLookupImpl: publicDns,
+      sendNotificationImpl: async () => {
+        sent.push(true);
+        return { statusCode: 201, body: '', headers: {} };
+      },
     });
 
     expect(summary.dispatched_count).toBe(0);

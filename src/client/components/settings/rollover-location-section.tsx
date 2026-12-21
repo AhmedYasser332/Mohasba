@@ -377,7 +377,11 @@ export function RolloverLocationSection() {
             <div className="settings-row-info">
               <span className="settings-row-title">بداية اليوم المحاسبي</span>
               <span className="settings-row-desc">
-                في الوضع الافتراضي «من الفجر إلى الفجر» يتبع قيام الليل والوتر يومك الحالي حتى أذان الفجر.
+                {rolloverMode === 'MAGHRIB'
+                  ? 'في الوضع الشرعي «من المغرب إلى المغرب» يبدأ اليوم الجديد عند أذان المغرب (ليلته ثم نهاره حتى المغرب التالي)، متوافقاً مع التاريخ الهجري والأيام البيض. لا يُعدّل التبديل أي سجلات سابقة.'
+                  : rolloverMode === 'MIDNIGHT'
+                    ? 'يبدأ اليوم المحاسبي عند منتصف الليل (00:00) بالتقويم المدني. لا يُعدّل التبديل أي سجلات سابقة.'
+                    : 'في الوضع الافتراضي «من الفجر إلى الفجر» يتبع قيام الليل والوتر يومك الحالي حتى أذان الفجر. لا يُعدّل التبديل أي سجلات سابقة.'}
               </span>
             </div>
             <div className="settings-row-control">
@@ -394,6 +398,9 @@ export function RolloverLocationSection() {
                 }
               >
                 <option value="FAJR">{AR_STRINGS.settings.rolloverFajr}</option>
+                <option value="MAGHRIB">
+                  {AR_STRINGS.settings.rolloverMaghrib}
+                </option>
                 <option value="MIDNIGHT">
                   {AR_STRINGS.settings.rolloverMidnight}
                 </option>

@@ -15,11 +15,9 @@ import {
   type Action,
   type AppSettings,
   type DisabledDaysScheduleEntry,
-  type NtfyStatusMeta,
   type Period,
   type TargetVersion,
 } from '@/domain/types';
-import { formatNtfyTopicHint } from '../security/ntfy-url';
 
 export function normalizeAppSettingsRow(
   row: Record<string, unknown>,
@@ -118,41 +116,6 @@ export function normalizeAppSettingsRow(
       row.created_at === undefined ? undefined : String(row.created_at),
     updated_at:
       row.updated_at === undefined ? undefined : String(row.updated_at),
-  };
-}
-
-export interface AppSettingsWithNtfySecrets {
-  settings: AppSettings;
-  ntfyTopicUrlDb: string | null;
-  ntfyAccessTokenDb: string | null;
-}
-
-export function extractNtfySecretsFromRow(row: Record<string, unknown>): {
-  ntfyTopicUrlDb: string | null;
-  ntfyAccessTokenDb: string | null;
-} {
-  const rawUrl = row.ntfy_topic_url;
-  const rawToken = row.ntfy_access_token;
-  const ntfyTopicUrlDb =
-    typeof rawUrl === 'string' && rawUrl.trim().length > 0
-      ? rawUrl.trim()
-      : null;
-  const ntfyAccessTokenDb =
-    typeof rawToken === 'string' && rawToken.length > 0 ? rawToken : null;
-
-  return { ntfyTopicUrlDb, ntfyAccessTokenDb };
-}
-
-export function buildNtfyStatusMeta(params: {
-  ntfyTopicUrlDb: string | null;
-  ntfyAccessTokenDb: string | null;
-}): NtfyStatusMeta {
-  const ntfy_source = params.ntfyTopicUrlDb ? 'db' : 'none';
-  return {
-    ntfy_configured: Boolean(params.ntfyTopicUrlDb),
-    ntfy_source,
-    ntfy_topic_hint: formatNtfyTopicHint(params.ntfyTopicUrlDb),
-    ntfy_has_token: Boolean(params.ntfyAccessTokenDb),
   };
 }
 
@@ -388,29 +351,4 @@ export async function fetchAppSettings(
     );
   }
   return normalizeAppSettingsRow(data as Record<string, unknown>);
-}
-
-export async function fetchAppSettingsWithNtfySecrets(
-  supabase: SupabaseClient,
-  userId: string,
-): Promise<AppSettingsWithNtfySecrets> {
-  const { data, error } = await supabase
-    .from('app_settings')
-    .select('*')
-    .eq('user_id', userId)
-    .single();
-
-  if (error || !data) {
-    throw new Error(
-      `Failed loading app_settings: ${error?.message ?? 'missing user settings row'}`,
-    );
-  }
-
-  const row = data as Record<string, unknown>;
-  const { ntfyTopicUrlDb, ntfyAccessTokenDb } = extractNtfySecretsFromRow(row);
-  return {
-    settings: normalizeAppSettingsRow(row),
-    ntfyTopicUrlDb,
-    ntfyAccessTokenDb,
-  };
 }

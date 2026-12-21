@@ -223,6 +223,7 @@ export async function loadUnifiedWidgetSnapshot(params: {
     nextTransitionMs,
     completedPeriodKeys: new Set(widgetHorizon.completedPeriodKeys),
     completedExpiresAtMs: nextRolloverMs,
+    rolloverMode: settings.rollover_mode,
   });
 
   return {

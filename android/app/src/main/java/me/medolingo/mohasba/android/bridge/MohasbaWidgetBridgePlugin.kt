@@ -11,8 +11,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import me.medolingo.mohasba.android.alarms.AlarmRingingService
 import me.medolingo.mohasba.android.alarms.AlarmScheduleManager
+import me.medolingo.mohasba.android.sync.WidgetSyncRunner
 import me.medolingo.mohasba.android.sync.WidgetSyncWorker
 import me.medolingo.mohasba.android.widgets.WidgetRefreshCoordinator
 import org.json.JSONObject
@@ -202,9 +204,21 @@ class MohasbaWidgetBridgePlugin : Plugin() {
     fun forceRefreshWidgets(call: PluginCall) {
         scope.launch {
             try {
+                RuntimeMetaRepository.markWidgetRefreshing()
+                WidgetRefreshCoordinator.refreshAllWidgets(context)
+                val deferred = WidgetSyncRunner.launchSingleFlightSync(
+                    context = context,
+                    forceBypassEtag = true,
+                    allowWhenWebViewActive = true,
+                    useTightTimeouts = true,
+                )
+                withTimeoutOrNull(5_500L) { deferred.await() }
+                RuntimeMetaRepository.clearWidgetRefreshing()
                 WidgetRefreshCoordinator.refreshAllWidgets(context)
                 call.resolve(JSObject().apply { put("ok", true) })
             } catch (e: Exception) {
+                RuntimeMetaRepository.clearWidgetRefreshing()
+                runCatching { WidgetRefreshCoordinator.refreshAllWidgets(context) }
                 call.reject("Failed refreshing widgets", "WIDGET_REFRESH_ERROR", e)
             }
         }

@@ -94,8 +94,11 @@ const AndroidSection = lazyView(
     import('../settings/android/android-section').then((m) => m.AndroidSection),
   SectionChunkLoading,
 );
-const NtfySection = lazyView(
-  () => import('../settings/ntfy-section').then((m) => m.NtfySection),
+const NotificationsSection = lazyView(
+  () =>
+    import('../settings/notifications-section').then(
+      (m) => m.NotificationsSection,
+    ),
   SectionChunkLoading,
 );
 const OwnerPanelSection = lazyView(
@@ -147,7 +150,6 @@ export function SettingsView({
     periods,
     actions,
     alarmRules,
-    ntfyConfigured,
     outbox,
   } = useMohasba();
 
@@ -377,7 +379,7 @@ export function SettingsView({
           (sec.key !== 'owner' || isOwner) &&
           (sec.key !== 'desktop' || isDesktopSurface) &&
           (sec.key !== 'android' || isAndroidSurface) &&
-          !(isNative && sec.key === 'ntfy') &&
+          !(isNative && sec.key === 'notifications') &&
           !(hideDesktopOnlyControls && sec.key === 'shortcuts'),
       ),
     [hideDesktopOnlyControls, isAndroidSurface, isDesktopSurface, isNative, isOwner],
@@ -434,9 +436,7 @@ export function SettingsView({
       alarmRules,
       customShortcutsCount,
       attentionCount,
-      notificationsConfigured: Boolean(
-        ntfyConfigured || settings?.web_push_enabled,
-      ),
+      notificationsConfigured: Boolean(settings?.web_push_enabled),
     }),
     [
       activeActionsCount,
@@ -445,7 +445,6 @@ export function SettingsView({
       attentionCount,
       currentUser,
       customShortcutsCount,
-      ntfyConfigured,
       settings,
     ],
   );
@@ -502,11 +501,11 @@ export function SettingsView({
         ) : (
           <GeneralPreferencesSection />
         );
-      case 'ntfy':
+      case 'notifications':
         return isNative ? (
           <AlarmsSection onStatusMessage={onStatusMessage} />
         ) : (
-          <NtfySection />
+          <NotificationsSection />
         );
       case 'shortcuts':
         return hideDesktopOnlyControls ? (

@@ -9,6 +9,8 @@ import {
   checkAlarmAckStatus,
   recordAlarmAck,
 } from '@/server/services/alarm-ack-service';
+import { publishUserRealtimeEvent } from '@/server/services/realtime/event-bus';
+import { sendFcmAlarmAck } from '@/server/services/realtime/fcm-sender';
 import { checkInMemoryRateLimit } from '@/server/services/widget-cache';
 
 export const dynamic = 'force-dynamic';
@@ -96,7 +98,7 @@ export async function POST(req: Request): Promise<Response> {
       allowBearerCache: true,
       affectsWidgetSnapshot: false,
     },
-    async ({ req: request, requestId, supabase, user }) => {
+    async ({ req: request, requestId, config, supabase, user }) => {
       const rl = checkInMemoryRateLimit({
         bucketKey: `alarm_ack_post:${user.deviceTokenId ?? user.id}`,
         limit: ALARM_ACK_POST_RATE_LIMIT.limit,
@@ -132,6 +134,19 @@ export async function POST(req: Request): Promise<Response> {
         alarmKey: parsedBody.data.alarm_key,
         action: parsedBody.data.action,
       });
+
+      publishUserRealtimeEvent(user.id, {
+        kind: 'alarm_ack',
+        alarmKey: parsedBody.data.alarm_key,
+        action: parsedBody.data.action,
+        sourceDeviceId: user.deviceTokenId ?? null,
+        ts: Date.now(),
+      });
+      void sendFcmAlarmAck(supabase, config, user.id, {
+        alarmKey: parsedBody.data.alarm_key,
+        action: parsedBody.data.action,
+        excludeDeviceTokenId: user.deviceTokenId ?? null,
+      }).catch(() => {});
 
       return jsonOk(result, {
         requestId,

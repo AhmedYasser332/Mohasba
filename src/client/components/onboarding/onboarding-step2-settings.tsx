@@ -2,18 +2,8 @@
 
 import React from 'react';
 import type { CalcMethod, RolloverMode } from '@/domain';
-import {
-  CALC_METHODS,
-  CITY_PRESETS,
-  generateSecureNtfyTopicUrl,
-} from '../../utils/presets';
-import {
-  IconBell,
-  IconCheck,
-  IconChevronRight,
-  IconCopy,
-} from '../icons';
-import { validateClientNtfyUrl } from './onboarding-helpers';
+import { CALC_METHODS, CITY_PRESETS } from '../../utils/presets';
+import { IconBell, IconCheck, IconChevronRight } from '../icons';
 
 interface OnboardingStep2SettingsProps {
   busy: boolean;
@@ -21,19 +11,9 @@ interface OnboardingStep2SettingsProps {
   cityPresetId: string;
   calcMethod: CalcMethod;
   rolloverMode: RolloverMode;
-  ntfyGlobalEnabled: boolean;
-  ntfyTopicUrl: string;
-  ntfyToken: string;
-  ntfyUrlError: string | null;
-  copiedUrl: boolean;
   onCityPresetChange: (presetId: string) => void;
   onCalcMethodChange: (method: CalcMethod) => void;
   onRolloverModeChange: (mode: RolloverMode) => void;
-  onNtfyGlobalEnabledChange: (enabled: boolean) => void;
-  onNtfyTopicUrlChange: (url: string) => void;
-  onNtfyTokenChange: (token: string) => void;
-  onNtfyUrlErrorChange: (err: string | null) => void;
-  onCopyNtfyUrl: () => void;
   onBack: () => void;
   onSkipSettings: () => void;
   onFinish: () => void;
@@ -45,19 +25,9 @@ export function OnboardingStep2Settings({
   cityPresetId,
   calcMethod,
   rolloverMode,
-  ntfyGlobalEnabled,
-  ntfyTopicUrl,
-  ntfyToken,
-  ntfyUrlError,
-  copiedUrl,
   onCityPresetChange,
   onCalcMethodChange,
   onRolloverModeChange,
-  onNtfyGlobalEnabledChange,
-  onNtfyTopicUrlChange,
-  onNtfyTokenChange,
-  onNtfyUrlErrorChange,
-  onCopyNtfyUrl,
   onBack,
   onSkipSettings,
   onFinish,
@@ -133,6 +103,17 @@ export function OnboardingStep2Settings({
                 <button
                   type="button"
                   role="radio"
+                  aria-checked={rolloverMode === 'MAGHRIB'}
+                  className={`pref-seg-btn ${rolloverMode === 'MAGHRIB' ? 'is-active' : ''}`}
+                  data-testid="onboarding-rollover-maghrib"
+                  disabled={busy}
+                  onClick={() => onRolloverModeChange('MAGHRIB')}
+                >
+                  المغرب (شرعي)
+                </button>
+                <button
+                  type="button"
+                  role="radio"
                   aria-checked={rolloverMode === 'MIDNIGHT'}
                   className={`pref-seg-btn ${rolloverMode === 'MIDNIGHT' ? 'is-active' : ''}`}
                   data-testid="onboarding-rollover-midnight"
@@ -143,8 +124,11 @@ export function OnboardingStep2Settings({
                 </button>
               </div>
               <span className="panel-meta">
-                يبدأ اليوم المحاسبي عند أذان الفجر بحيث تُحسب أعمال الليل
-                والعشاء ضمن نفس اليوم، ويمكنك تغييره لاحقاً من الإعدادات.
+                {rolloverMode === 'MAGHRIB'
+                  ? 'يبدأ اليوم الشرعي عند أذان المغرب (ليلة اليوم ثم نهاره حتى المغرب التالي)، متوافقاً مع التاريخ الهجري والأيام البيض.'
+                  : rolloverMode === 'MIDNIGHT'
+                    ? 'يبدأ اليوم المحاسبي عند منتصف الليل (00:00) بالتقويم المدني، ويمكنك تغييره لاحقاً من الإعدادات.'
+                    : 'يبدأ اليوم المحاسبي عند أذان الفجر بحيث تُحسب أعمال الليل والعشاء ضمن نفس اليوم، ويمكنك تغييره لاحقاً من الإعدادات.'}
               </span>
             </div>
           </div>
@@ -165,129 +149,10 @@ export function OnboardingStep2Settings({
             <p className="panel-meta m-0 leading-relaxed">
               تم تفعيل تذكيرات الفترات تلقائياً في جدولك — وبعد الدخول يمكنك
               تفعيل <strong>إشعارات الجهاز المباشرة</strong> (
-              <bdi dir="ltr">Web Push</bdi>) بضغطة واحدة من{' '}
+              <bdi dir="ltr">Web Push</bdi>) أو ضبط منبهات تطبيق سطح المكتب
+              والأندرويد بضغطة واحدة من{' '}
               <strong>الإعدادات ← التنبيهات</strong> دون الحاجة لأي تطبيق خارجي.
             </p>
-
-            <details className="pt-1">
-              <summary className="panel-meta cursor-pointer select-none">
-                خيار متقدم: إعداد قناة <bdi dir="ltr">ntfy</bdi> خارجية الآن
-                (اختياري)
-              </summary>
-              <div className="flex flex-col gap-3 pt-2">
-                <label className="onboarding-global-switch">
-                  <input
-                    type="checkbox"
-                    checked={ntfyGlobalEnabled}
-                    data-testid="onboarding-ntfy-global"
-                    disabled={busy}
-                    onChange={(e) => {
-                      onNtfyGlobalEnabledChange(e.target.checked);
-                      if (!e.target.checked) onNtfyUrlErrorChange(null);
-                    }}
-                  />
-                  <span className="flex flex-col gap-0.5">
-                    <strong>
-                      تفعيل قناة <bdi dir="ltr">ntfy</bdi> الإضافية
-                    </strong>
-                    <span className="panel-meta">
-                      للمستخدمين المتقدمين الذين يفضلون تطبيق ntfy بجانب إشعارات المتصفح.
-                    </span>
-                  </span>
-                </label>
-
-                {ntfyGlobalEnabled && (
-                  <div className="flex flex-col gap-3">
-                    <div className="field-label">
-                      <label htmlFor="onb-ntfy-url">
-                        رابط قناة <bdi>ntfy</bdi> الخاصة (اختياري الآن)
-                      </label>
-                      <div className="onboarding-url-row">
-                        <input
-                          id="onb-ntfy-url"
-                          type="url"
-                          dir="ltr"
-                          className="field-input onboarding-ltr-input"
-                          placeholder="https://ntfy.sh/mohasba-..."
-                          value={ntfyTopicUrl}
-                          aria-invalid={Boolean(ntfyUrlError)}
-                          aria-describedby={
-                            ntfyUrlError ? 'onb-ntfy-url-error' : undefined
-                          }
-                          data-testid="onboarding-ntfy-url"
-                          disabled={busy}
-                          onChange={(e) => {
-                            onNtfyTopicUrlChange(e.target.value);
-                            if (ntfyUrlError) {
-                              onNtfyUrlErrorChange(
-                                validateClientNtfyUrl(e.target.value),
-                              );
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="btn"
-                          data-testid="onboarding-ntfy-generate"
-                          disabled={busy}
-                          onClick={() => {
-                            onNtfyTopicUrlChange(generateSecureNtfyTopicUrl());
-                            onNtfyUrlErrorChange(null);
-                          }}
-                        >
-                          توليد رابط خاص
-                        </button>
-                        {ntfyTopicUrl.trim() && (
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={onCopyNtfyUrl}
-                          >
-                            {copiedUrl ? (
-                              <IconCheck size="sm" />
-                            ) : (
-                              <IconCopy size="sm" />
-                            )}
-                            <span>{copiedUrl ? 'نُسخ' : 'نسخ'}</span>
-                          </button>
-                        )}
-                      </div>
-                      {ntfyUrlError && (
-                        <span
-                          id="onb-ntfy-url-error"
-                          className="onboarding-field-error"
-                          role="alert"
-                        >
-                          {ntfyUrlError}
-                        </span>
-                      )}
-                      {!ntfyTopicUrl.trim() && !ntfyUrlError && (
-                        <span className="panel-meta">
-                          ملاحظة: لن تصلك الإشعارات فعلياً حتى تضيف رابط القناة هنا أو لاحقاً من الإعدادات.
-                        </span>
-                      )}
-                    </div>
-
-                    <label className="field-label">
-                      <span>
-                        رمز الوصول (<bdi>Access Token</bdi> — اختياري للخوادم المحمية)
-                      </span>
-                      <input
-                        id="onb-ntfy-token"
-                        type="password"
-                        dir="ltr"
-                        className="field-input onboarding-ltr-input"
-                        placeholder="tk_..."
-                        value={ntfyToken}
-                        data-testid="onboarding-ntfy-token"
-                        disabled={busy}
-                        onChange={(e) => onNtfyTokenChange(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
-            </details>
           </div>
         </div>
       </div>

@@ -31,20 +31,3 @@ export function formatPeriodWindowBrief(period: Period): string {
   const end = ANCHOR_LABELS[period.end_anchor ?? ''] ?? 'الشروق';
   return `من ${start} إلى ${end}`;
 }
-
-export function validateClientNtfyUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:') {
-      return 'يجب أن يبدأ رابط قناة ntfy بـ https://';
-    }
-    if (!parsed.pathname || parsed.pathname === '/') {
-      return 'أضف اسم القناة في نهاية الرابط مثل https://ntfy.sh/mohasba-...';
-    }
-    return null;
-  } catch {
-    return 'رابط القناة غير صالح، مثال: https://ntfy.sh/mohasba-...';
-  }
-}

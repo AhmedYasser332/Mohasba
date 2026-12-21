@@ -19,7 +19,6 @@ import {
   type Action,
   type AppSettings,
   type DailyLog,
-  type NtfySource,
   type Period,
   type TargetVersion,
 } from '@/domain/types';
@@ -29,9 +28,7 @@ import type { AuthenticatedUser } from '../access/guard';
 import { isWebPushConfigured, type RuntimeConfig } from '../config';
 import { chunkArray } from '../db/pagination';
 import {
-  buildNtfyStatusMeta,
   fetchAppSettings,
-  fetchAppSettingsWithNtfySecrets,
   normalizeActionRow,
   normalizeAlarmRuleRow,
   normalizeAppSettingsRow,
@@ -59,10 +56,6 @@ export interface BootstrapResponse {
   min_client_version: string;
   web_push_configured: boolean;
   user: AuthUser;
-  ntfy_configured: boolean;
-  ntfy_source: NtfySource;
-  ntfy_topic_hint: string | null;
-  ntfy_has_token: boolean;
   settings: AppSettings;
   periods: Period[];
   actions: Action[];
@@ -142,9 +135,9 @@ export async function getBootstrap(params: {
 
   const serverNow = new Date().toISOString();
 
-  const [settingsResult, periodsRes, actionsRes, targetsRes, alarmRulesRes] =
+  const [settings, periodsRes, actionsRes, targetsRes, alarmRulesRes] =
     await Promise.all([
-      fetchAppSettingsWithNtfySecrets(supabase, userId),
+      fetchAppSettings(supabase, userId),
       supabase
         .from('periods')
         .select('*')
@@ -170,7 +163,6 @@ export async function getBootstrap(params: {
         .order('sort_order', { ascending: true })
         .order('id', { ascending: true }),
     ]);
-  const { settings, ntfyTopicUrlDb, ntfyAccessTokenDb } = settingsResult;
 
   if (periodsRes.error) {
     throw new Error(`Failed loading periods: ${periodsRes.error.message}`);
@@ -257,11 +249,6 @@ export async function getBootstrap(params: {
     });
   }
 
-  const ntfyMeta = buildNtfyStatusMeta({
-    ntfyTopicUrlDb,
-    ntfyAccessTokenDb,
-  });
-
   const knownLastSeen =
     'lastSeenAt' in user ? user.lastSeenAt : undefined;
   void stampLastSeenThrottled(supabase, userId, serverNow, knownLastSeen);
@@ -272,7 +259,6 @@ export async function getBootstrap(params: {
     min_client_version: config?.minClientVersion ?? MIN_CLIENT_VERSION,
     web_push_configured: config ? isWebPushConfigured(config) : false,
     user: normalizeBootstrapUser(user),
-    ...ntfyMeta,
     settings,
     periods,
     actions,

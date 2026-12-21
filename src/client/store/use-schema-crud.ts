@@ -355,8 +355,6 @@ export function useSchemaCrud({
   const updateSettings = useCallback(
     (patch: Record<string, unknown>, options?: { optimistic?: boolean }) => {
       const requiresStrictDrain =
-        'ntfy_topic_url' in patch ||
-        'ntfy_access_token' in patch ||
         'rollover_mode' in patch ||
         'iana_timezone' in patch ||
         'latitude' in patch ||
@@ -387,22 +385,6 @@ export function useSchemaCrud({
       fetchSchemaJson,
       setSettings,
     ],
-  );
-
-  const testNtfy = useCallback(
-    () => executeOnlineCrud('/api/settings/test-ntfy', 'POST', {}),
-    [executeOnlineCrud],
-  );
-
-  const revealNtfyTopicUrl = useCallback(
-    () =>
-      executeOnlineCrud<{ url: string; source: 'db' }>(
-        '/api/settings/ntfy-reveal',
-        'POST',
-        undefined,
-        { skipDrain: true, skipRefresh: true },
-      ),
-    [executeOnlineCrud],
   );
 
   const createPeriod = useCallback(
@@ -827,8 +809,6 @@ export function useSchemaCrud({
     () => ({
       dismissSchemaSyncNotice,
       updateSettings,
-      testNtfy,
-      revealNtfyTopicUrl,
       createPeriod,
       updatePeriod,
       deletePeriod,
@@ -851,8 +831,6 @@ export function useSchemaCrud({
       deleteTargetVersion,
       dismissSchemaSyncNotice,
       reorderSchema,
-      revealNtfyTopicUrl,
-      testNtfy,
       updateAction,
       updatePeriod,
       updateSettings,

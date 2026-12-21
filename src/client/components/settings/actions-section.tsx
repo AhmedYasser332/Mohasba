@@ -364,6 +364,7 @@ export function ActionsSection({
               type="button"
               className="btn"
               data-testid="actions-discard-all-btn"
+              disabled={editor.saveAllBusy}
               onClick={editor.handleDiscardAllDrafts}
             >
               تجاهل التعديلات
@@ -372,20 +373,40 @@ export function ActionsSection({
               type="button"
               className="btn btn-live nums"
               data-testid="actions-save-all-btn"
-              disabled={!isOnline}
+              aria-busy={editor.saveAllBusy}
+              disabled={!isOnline || editor.saveAllBusy}
               onClick={() => {
                 void editor.handleSaveAllDrafts();
               }}
             >
-              حفظ الكل ({editor.unsavedCount})
+              {editor.saveAllBusy && (
+                <span className="btn-spinner" aria-hidden="true" />
+              )}
+              <span>
+                {editor.saveAllBusy
+                  ? 'جاري الحفظ...'
+                  : `حفظ الكل (${editor.unsavedCount})`}
+              </span>
             </button>
           </div>
         </div>
       )}
 
       {feedback && (
-        <div className={`status-note ${feedback.isError ? 'is-error' : ''}`}>
-          {feedback.text}
+        <div
+          className={`status-note flex flex-wrap items-center justify-between gap-2 ${feedback.isError ? 'is-error' : ''}`}
+        >
+          <span>{feedback.text}</span>
+          {feedback.isError && editor.failedEditRecovery && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="actions-reopen-failed-edit-btn"
+              onClick={editor.reopenFailedEdit}
+            >
+              إعادة الفتح مع التعديلات
+            </button>
+          )}
         </div>
       )}
 
@@ -444,6 +465,7 @@ export function ActionsSection({
         totalNavCount={dndActions.length}
         isOnline={isOnline}
         createBusy={editor.createBusy}
+        saveAllBusy={editor.saveAllBusy}
         unsavedCount={editor.unsavedCount}
         otherUnsavedCount={editor.otherUnsavedCount}
         onClose={editor.closeEditDialog}
@@ -467,6 +489,7 @@ export function ActionsSection({
         totalNavCount={dndActions.length}
         isOnline={isOnline}
         busy={editor.createBusy}
+        saveAllBusy={editor.saveAllBusy}
         unsavedCount={editor.unsavedCount}
         otherUnsavedCount={editor.otherUnsavedCount}
         onClose={editor.closeRenameDialog}

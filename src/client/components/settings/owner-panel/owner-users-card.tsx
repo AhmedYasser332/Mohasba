@@ -285,7 +285,7 @@ export function OwnerUsersCard({
             </h3>
             <p className="settings-group-desc">
               بيانات إدارية فقط — الخصوصية محفوظة 100% ولا تظهر أي عبادات أو
-              ملاحظات أو روابط ntfy.
+              ملاحظات.
             </p>
           </div>
           <div className="settings-group-actions">
@@ -398,10 +398,6 @@ export function OwnerUsersCard({
                     )}
                     <span>
                       أجهزة <bdi dir="ltr">Push</bdi>: {u.web_push_device_count}
-                    </span>
-                    <span>
-                      <bdi dir="ltr">ntfy</bdi>:{' '}
-                      {u.ntfy_configured ? 'مُعدّ' : 'غير مُعدّ'}
                     </span>
                   </div>
 

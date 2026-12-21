@@ -39,6 +39,20 @@ export type ApiFetchResult<T> =
       response: Response | null;
     };
 
+const CLIENT_INSTANCE_ID: string = (() => {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+})();
+
+export function getClientInstanceId(): string {
+  return CLIENT_INSTANCE_ID;
+}
+
 const UNAUTHENTICATED_NATIVE_PATHS = new Set<string>([
   '/api/health',
   '/api/auth/config',
@@ -113,6 +127,8 @@ async function handlePotential426Response(res: Response): Promise<void> {
 export interface ApiFetchInit extends RequestInit {
   /** When true, skips attaching the stored Native Bearer token (e.g. fresh Google login). */
   omitNativeAuth?: boolean;
+  /** When true (SSE streaming), timeout applies only until response headers resolve. */
+  keepExternalSignalAfterHeaders?: boolean;
 }
 
 export async function apiFetch(
@@ -121,13 +137,20 @@ export async function apiFetch(
   timeoutMs: number = DEFAULT_CLIENT_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
   const native = isNativeRuntime();
-  const { omitNativeAuth = false, ...restInit } = init;
+  const {
+    omitNativeAuth = false,
+    keepExternalSignalAfterHeaders = false,
+    ...restInit
+  } = init;
   const url =
     typeof input === 'string' ? resolveApiUrl(input) : input.toString();
 
   const headers = new Headers(restInit.headers);
   if (!headers.has('X-Requested-With')) {
     headers.set('X-Requested-With', 'fetch');
+  }
+  if (!headers.has('X-Mohasba-Client-Id')) {
+    headers.set('X-Mohasba-Client-Id', CLIENT_INSTANCE_ID);
   }
 
   let effectiveInit: RequestInit = {
@@ -166,7 +189,9 @@ export async function apiFetch(
     };
   }
 
-  const res = await fetchWithTimeout(url, effectiveInit, timeoutMs);
+  const res = await fetchWithTimeout(url, effectiveInit, timeoutMs, {
+    keepExternalSignalAfterHeaders,
+  });
   const headerApp = res.headers.get('x-mohasba-app-version');
   if (headerApp) {
     emitServerVersionDetected(headerApp);

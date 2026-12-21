@@ -4,206 +4,68 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
+import me.medolingo.mohasba.android.R
+import me.medolingo.mohasba.android.alarms.AlarmNotificationHelper
 import me.medolingo.mohasba.android.bridge.PendingMutationQueue
 import me.medolingo.mohasba.android.bridge.RuntimeMetaRepository
 import me.medolingo.mohasba.android.bridge.SnapshotStore
-import me.medolingo.mohasba.android.security.SecureTokenRepository
 import me.medolingo.mohasba.android.widgets.WidgetBoundaryReceiver
-import me.medolingo.mohasba.android.widgets.WidgetRefreshCoordinator
 import me.medolingo.mohasba.android.widgets.WidgetStateResolver
 import java.util.concurrent.TimeUnit
 
 /**
- * Background widget sync + offline queue drain worker (`design.md` §3.2):
- * - Uses `ExistingWorkPolicy.KEEP` + post-drain queue re-check (never `APPEND_OR_REPLACE` retry chains).
- * - Step A: bounded 5-round drain with zero-progress break on `race_conflict`.
- * - Step B: unified single-ETag `GET /api/widget/snapshot` guarded strictly by
- *   `sessionEpoch == startEpoch && !webViewActive`.
+ * Background widget sync + offline queue drain worker:
+ * delegates core flush + snapshot fetch cleanly to `WidgetSyncRunner`.
  */
 class WidgetSyncWorker(
     appContext: Context,
     workerParams: WorkerParameters,
 ) : CoroutineWorker(appContext, workerParams) {
 
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        AlarmNotificationHelper.ensureSilentCoreChannels(applicationContext)
+        val notification = NotificationCompat.Builder(
+            applicationContext,
+            AlarmNotificationHelper.GRACE_CHANNEL_ID,
+        )
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("مزامنة جدول المحاسبة")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setSound(null)
+            .setDefaults(0)
+            .setOngoing(true)
+            .build()
+        return ForegroundInfo(SYNC_FOREGROUND_NOTIF_ID, notification)
+    }
+
     override suspend fun doWork(): Result {
-        val ctx = applicationContext
-        if (RuntimeMetaRepository.isWebViewActive()) {
-            return Result.success()
-        }
-
-        val initialMeta = SnapshotStore.getMeta(ctx)
-        if (initialMeta.authRequired || initialMeta.serverOrigin.isEmpty() || initialMeta.userId.isEmpty()) {
-            return Result.success()
-        }
-
-        val tokenResult = try {
-            SecureTokenRepository.getTokenEntry(ctx, initialMeta.serverOrigin)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Transient Keymaster ProviderException: retry with WorkManager backoff instead of failing permanently
-            return Result.retry()
-        }
-        val bearerToken = tokenResult.entry?.token ?: return Result.success()
-
-        return PendingMutationQueue.syncInFlightMutex.withLock {
-            if (RuntimeMetaRepository.isWebViewActive()) {
-                return@withLock Result.success()
-            }
-
-            var currentMeta = SnapshotStore.getMeta(ctx)
-            val origin = currentMeta.serverOrigin
-            val userId = currentMeta.userId
-            if (origin.isEmpty() || userId.isEmpty() || currentMeta.authRequired) {
-                return@withLock Result.success()
-            }
-
-            // Step A: Bounded 5-round drain loop with zero-progress break
-            var forceFreshSnapshot = false
-            var shouldRetryLater = false
-
-            for (round in 1..MAX_DRAIN_ROUNDS) {
-                if (RuntimeMetaRepository.isWebViewActive()) {
-                    return@withLock Result.success()
-                }
-                val batch = PendingMutationQueue.snapshotSendableForScope(ctx, origin, userId)
-                if (batch.isEmpty()) break
-
-                val roundStartEpoch = SnapshotStore.getMeta(ctx).sessionEpoch
-                val expectedEpoch = batch.first().workspaceEpoch
-                val sendSlice = batch.take(MAX_BATCH_SIZE)
-                val envelopeDeviceId = sendSlice.first().deviceId
-
-                when (
-                    val res = MohasbaApiClient.postSyncBatch(
-                        serverOrigin = origin,
-                        bearerToken = bearerToken,
-                        deviceId = envelopeDeviceId,
-                        expectedUserId = userId,
-                        expectedWorkspaceEpoch = expectedEpoch,
-                        mutations = sendSlice,
-                    )
-                ) {
-                    is SyncBatchApiResult.Ok -> {
-                        val summary = PendingMutationQueue.applySyncOutcomes(ctx, origin, userId, res.outcomes)
-                        if (summary.progressedCount > 0 || summary.resolvedCells.isNotEmpty()) {
-                            SnapshotStore.applyConfirmedServerRows(
-                                context = ctx,
-                                startEpoch = roundStartEpoch,
-                                serverOrigin = origin,
-                                userId = userId,
-                                updatedCells = summary.resolvedCells,
-                            )
-                        }
-                        if (summary.progressedCount == 0) {
-                            // Zero-progress break (e.g. only race_conflict items remain)
-                            if (summary.conflictCount > 0) {
-                                shouldRetryLater = true
-                            }
-                            break
-                        }
-                    }
-                    SyncBatchApiResult.EpochMismatch -> {
-                        PendingMutationQueue.clearScope(ctx, origin, userId)
-                        SnapshotStore.clearEtagForEpochRefresh(ctx)
-                        forceFreshSnapshot = true
-                        break
-                    }
-                    SyncBatchApiResult.UserMismatch -> {
-                        SnapshotStore.setAuthRequired(ctx, true)
-                        cancelPeriodicSync(ctx)
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
-                        return@withLock Result.success()
-                    }
-                    SyncBatchApiResult.ClientUpdateRequired -> {
-                        SnapshotStore.setClientUpdateRequired(ctx, true)
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
-                        return@withLock Result.success()
-                    }
-                    SyncBatchApiResult.Unauthorized -> {
-                        SnapshotStore.setAuthRequired(ctx, true)
-                        cancelPeriodicSync(ctx)
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
-                        return@withLock Result.success()
-                    }
-                    is SyncBatchApiResult.PermanentClientError -> {
-                        // Do not infinite-retry non-transient 4xx payload rejections; hand off cleanly on WebView open
-                        break
-                    }
-                    is SyncBatchApiResult.TransientError -> {
-                        return@withLock Result.retry()
-                    }
-                }
-            }
-
-            // Step B: Unified single-ETag snapshot refresh (widgetHorizon + schedulerSnapshot)
-            if (RuntimeMetaRepository.isWebViewActive()) {
-                return@withLock Result.success()
-            }
-            currentMeta = SnapshotStore.getMeta(ctx)
-            val startEpoch = currentMeta.sessionEpoch
-            val etagToSend = if (forceFreshSnapshot) null else currentMeta.lastEtag
-
-            when (val snapRes = MohasbaApiClient.getWidgetSnapshot(origin, bearerToken, etagToSend)) {
-                WidgetSnapshotApiResult.NotModified -> {
-                    scheduleNextBoundaryRedraw(ctx)
-                }
-                is WidgetSnapshotApiResult.Ok -> {
-                    val committed = SnapshotStore.commitFromBackgroundWorker(
-                        context = ctx,
-                        startEpoch = startEpoch,
-                        serverOrigin = origin,
-                        userId = userId,
-                        widgetHorizonJson = snapRes.widgetHorizonJson,
-                        schedulerSnapshotJson = snapRes.schedulerSnapshotJson,
-                        etag = snapRes.etag,
-                        nextTransitionMs = snapRes.nextTransitionMs,
-                    )
-                    if (committed) {
-                        onSnapshotCommittedCallback?.invoke(ctx)
-                        scheduleNextBoundaryRedraw(ctx)
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
-                    }
-                }
-                WidgetSnapshotApiResult.ClientUpdateRequired -> {
-                    SnapshotStore.setClientUpdateRequired(ctx, true)
-                    WidgetRefreshCoordinator.refreshAllWidgets(ctx)
-                    return@withLock Result.success()
-                }
-                WidgetSnapshotApiResult.Unauthorized -> {
-                    SnapshotStore.setAuthRequired(ctx, true)
-                    cancelPeriodicSync(ctx)
-                    WidgetRefreshCoordinator.refreshAllWidgets(ctx)
-                    return@withLock Result.success()
-                }
-                is WidgetSnapshotApiResult.TransientError -> {
-                    shouldRetryLater = true
-                }
-            }
-
-            // Post-drain queue re-check: enqueue under distinct follow-up name so WorkManager
-            // does NOT silently drop KEEP while TAP_FLUSH_WORK_NAME is still RUNNING!
-            val remainingAfterDrain = PendingMutationQueue.snapshotSendableForScope(ctx, origin, userId)
-            if (remainingAfterDrain.isNotEmpty() && !shouldRetryLater && !RuntimeMetaRepository.isWebViewActive()) {
-                enqueuePostDrainFollowUp(ctx)
-            }
-
-            if (shouldRetryLater) Result.retry() else Result.success()
+        val forceBypass = inputData.getBoolean(KEY_FORCE_BYPASS_ETAG, false)
+        val outcome = WidgetSyncRunner.runSyncInternal(
+            context = applicationContext,
+            forceBypassEtag = forceBypass,
+            allowWhenWebViewActive = forceBypass,
+            useTightTimeouts = false,
+        )
+        return when (outcome) {
+            WidgetSyncOutcome.TRANSIENT_ERROR -> Result.retry()
+            else -> Result.success()
         }
     }
 
@@ -211,11 +73,12 @@ class WidgetSyncWorker(
         private const val PERIODIC_WORK_NAME = "mohasba_widget_periodic_sync"
         private const val TAP_FLUSH_WORK_NAME = "mohasba_widget_tap_flush"
         private const val TAP_FLUSH_FOLLOWUP_WORK_NAME = "mohasba_widget_tap_flush_followup"
-        private const val MAX_DRAIN_ROUNDS = 5
-        private const val MAX_BATCH_SIZE = 50
+        private const val FORCE_SYNC_WORK_NAME = "mohasba_widget_force_sync"
+        private const val KEY_FORCE_BYPASS_ETAG = "force_bypass_etag"
         private const val BOUNDARY_ALARM_REQUEST_CODE = 44091
+        private const val SYNC_FOREGROUND_NOTIF_ID = 44092
 
-        /** Optional hook invoked by Phase 4 AlarmScheduleManager after background snapshot commits. */
+        /** Optional hook invoked by AlarmScheduleManager after background snapshot commits. */
         @Volatile
         var onSnapshotCommittedCallback: ((Context) -> Unit)? = null
 
@@ -263,6 +126,7 @@ class WidgetSyncWorker(
         fun enqueueTapFlush(context: Context) {
             val request = OneTimeWorkRequestBuilder<WidgetSyncWorker>()
                 .setConstraints(connectedConstraints)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
@@ -272,9 +136,25 @@ class WidgetSyncWorker(
             )
         }
 
-        private fun enqueuePostDrainFollowUp(context: Context) {
+        fun enqueueExpeditedSyncReplace(context: Context) {
+            val data = androidx.work.workDataOf(KEY_FORCE_BYPASS_ETAG to true)
             val request = OneTimeWorkRequestBuilder<WidgetSyncWorker>()
                 .setConstraints(connectedConstraints)
+                .setInputData(data)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                FORCE_SYNC_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                request,
+            )
+        }
+
+        internal fun enqueuePostDrainFollowUp(context: Context) {
+            val request = OneTimeWorkRequestBuilder<WidgetSyncWorker>()
+                .setConstraints(connectedConstraints)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(

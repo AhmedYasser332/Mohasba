@@ -955,7 +955,12 @@ export function MohasbaAppShell() {
       {cellEditorTarget !== null && (
         <CellEditorDialog
           target={cellEditorTarget}
-          onClose={() => setCellEditorTarget(null)}
+          onClose={() => {
+            setCellEditorTarget(null);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new Event('mohasba:cell-editor-closed'));
+            }
+          }}
           onSaved={(msg) => setUndoLabel(msg)}
         />
       )}

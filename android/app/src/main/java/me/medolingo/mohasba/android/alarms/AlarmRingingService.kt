@@ -123,6 +123,8 @@ class AlarmRingingService : Service() {
         synchronized(playbackLock) {
             myRunId = runIdCounter.incrementAndGet()
             activeRunId = myRunId
+            activeAlarmKey = alarmKey.ifEmpty { null }
+            activeBaseAlarmKey = baseAlarmKey.ifEmpty { null }
             cancelActivePlaybackOnlyLocked()
 
             val nmOnStart = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -448,6 +450,8 @@ class AlarmRingingService : Service() {
     private fun stopEverythingAndFinish(expectedRunId: Long?, startId: Int?) {
         synchronized(playbackLock) {
             if (expectedRunId != null && activeRunId != expectedRunId) return
+            activeAlarmKey = null
+            activeBaseAlarmKey = null
             cancelActivePlaybackOnlyLocked()
             releaseWakeLockLocked()
             _dismissEvents.tryEmit(Unit)
@@ -466,6 +470,8 @@ class AlarmRingingService : Service() {
     override fun onDestroy() {
         synchronized(playbackLock) {
             activeRunId = runIdCounter.incrementAndGet()
+            activeAlarmKey = null
+            activeBaseAlarmKey = null
             cancelActivePlaybackOnlyLocked()
             releaseWakeLockLocked()
         }
@@ -495,16 +501,42 @@ class AlarmRingingService : Service() {
         const val EXTRA_ALARM_VOLUME = "extra_alarm_volume"
         const val EXTRA_ALARM_VIBRATE = "extra_alarm_vibrate"
 
+        @Volatile
+        private var activeAlarmKey: String? = null
+
+        @Volatile
+        private var activeBaseAlarmKey: String? = null
+
         private val _dismissEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val dismissEvents: SharedFlow<Unit> = _dismissEvents
 
         fun stopActiveRinging(context: Context) {
+            activeAlarmKey = null
+            activeBaseAlarmKey = null
             _dismissEvents.tryEmit(Unit)
             runCatching {
                 context.applicationContext.stopService(
                     Intent(context.applicationContext, AlarmRingingService::class.java),
                 )
             }
+        }
+
+        /**
+         * Stops ringing only when `targetAlarmKey` is blank OR matches the currently active
+         * `alarmKey`/`baseAlarmKey`, preventing a delayed FCM `alarm_ack` from silencing a newer alarm.
+         */
+        fun stopIfMatchingAlarmKey(context: Context, targetAlarmKey: String?): Boolean {
+            val clean = targetAlarmKey?.trim().orEmpty()
+            val curKey = activeAlarmKey
+            val curBase = activeBaseAlarmKey
+            if (clean.isNotEmpty() && curKey != null && curKey != clean && curBase != clean) {
+                return false
+            }
+            if (curKey == null && curBase == null) {
+                return false
+            }
+            stopActiveRinging(context)
+            return true
         }
     }
 }

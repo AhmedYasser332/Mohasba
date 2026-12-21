@@ -10,18 +10,36 @@
     android:padding="10dp"
     tools:ignore="HardcodedText">
 
-    <TextView
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:maxLines="1"
-        android:text="&#x2067;٨ رجب ١٤٤٨ هـ&#x2069;"
-        android:textColor="@color/widget_preview_ink_secondary"
-        android:textSize="10sp" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:maxLines="1"
+            android:text="&#x2067;٨ رجب ١٤٤٨ هـ&#x2069;"
+            android:textColor="@color/widget_preview_ink_secondary"
+            android:textSize="10sp" />
+
+        <TextView
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:background="@drawable/widget_preview_subtle_bg"
+            android:gravity="center"
+            android:text="↻"
+            android:textColor="@color/widget_preview_accent_ink"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
+        android:layout_marginTop="4dp"
         android:maxLines="1"
         android:text="الحالة الحالية"
         android:textColor="@color/widget_preview_ink_primary"
@@ -39,9 +57,9 @@
         android:paddingTop="4dp"
         android:paddingEnd="8dp"
         android:paddingBottom="4dp"
-        android:text="&#x2067;متبقي 3&#x2069;"
+        android:text="&#x2067;متبقي 3 · 2/5&#x2069;"
         android:textColor="@color/widget_preview_accent_ink"
-        android:textSize="12sp"
+        android:textSize="11sp"
         android:textStyle="bold" />
 
     <TextView

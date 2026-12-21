@@ -13,7 +13,13 @@ import { loadRuntimeConfig, type RuntimeConfig } from '../config';
 import { createServerSupabaseClient } from '../db/supabase';
 import { ServiceError } from '../errors';
 import { logAccess, writeAuditLog } from '../observability/logger';
-import { bumpUserWidgetRevision } from '../services/widget-cache';
+import { publishUserRealtimeEvent } from '../services/realtime/event-bus';
+import { scheduleFcmSyncPing } from '../services/realtime/fcm-sender';
+import {
+  bumpUserWidgetRevision,
+  getOrCreateUserWidgetEntry,
+  setUserRolloverModeCache,
+} from '../services/widget-cache';
 import { getRequestId, jsonError } from './response';
 
 export interface RouteContext {
@@ -106,9 +112,10 @@ const NON_WIDGET_ROUTE_PREFIXES = [
   '/api/push/',
   '/api/notifications/',
   '/api/owner/',
-  '/api/settings/test-ntfy',
-  '/api/settings/ntfy-reveal',
+  '/api/realtime/',
 ] as const;
+
+const MAGHRIB_MIN_CLIENT_VERSION = '2.5.0';
 
 export function doesRouteAffectWidgetSnapshot(
   route: string,
@@ -260,6 +267,76 @@ export async function handleAppRoute(
 
   const stripSetCookie = guard.user?.authMode === 'bearer';
 
+  // Targeted 426 gate for native clients < 2.5.0 accessing a MAGHRIB-rollover workspace
+  // (covers BOTH GET and mutating routes; 0 extra DB queries for Web, >= 2.5.0 clients,
+  // and cached < 2.5.0 widget 304 polls).
+  if (
+    guard.user &&
+    !options.allowOutdatedClient &&
+    clientVersionHeader &&
+    !isClientVersionSupported(clientVersionHeader, MAGHRIB_MIN_CLIENT_VERSION)
+  ) {
+    try {
+      const cacheEntry = getOrCreateUserWidgetEntry(guard.user.id);
+      let rolloverMode = cacheEntry.rolloverMode;
+      if (!rolloverMode) {
+        const { data: rolloverRow } = await supabase
+          .from('app_settings')
+          .select('rollover_mode')
+          .eq('user_id', guard.user.id)
+          .maybeSingle();
+        if (
+          rolloverRow?.rollover_mode === 'FAJR' ||
+          rolloverRow?.rollover_mode === 'MAGHRIB' ||
+          rolloverRow?.rollover_mode === 'MIDNIGHT'
+        ) {
+          const detectedMode = rolloverRow.rollover_mode;
+          rolloverMode = detectedMode;
+          setUserRolloverModeCache(guard.user.id, detectedMode);
+        }
+      }
+      if (rolloverMode === 'MAGHRIB') {
+        const totalMs = performance.now() - startMs;
+        const dbMs = computeMergedIntervalMs(dbIntervals);
+        const dbCalls = dbIntervals.length;
+        logAccess({
+          requestId,
+          route: options.route,
+          method: req.method,
+          status: 426,
+          ms: totalMs,
+          dbMs,
+          dbCalls,
+          code: 'CLIENT_UPDATE_REQUIRED',
+        });
+        return attachTimingHeaders(
+          jsonError({
+            status: 426,
+            code: 'CLIENT_UPDATE_REQUIRED',
+            message: `Client version ${clientVersionHeader} does not support Maghrib rollover. Please update to ${MAGHRIB_MIN_CLIENT_VERSION} or newer.`,
+            details: {
+              min_client_version: MAGHRIB_MIN_CLIENT_VERSION,
+              app_version: APP_VERSION,
+              reason: 'maghrib_rollover_requires_v25',
+            },
+            requestId,
+          }),
+          {
+            totalMs,
+            dbMs,
+            dbCalls,
+            requestId,
+            minClientVersion: MAGHRIB_MIN_CLIENT_VERSION,
+            stripSetCookie,
+          },
+        );
+      }
+    } catch {
+      // Fail-open on unexpected read error so unrelated routes are not masked;
+      // handler will still surface DB issues normally if Supabase is down.
+    }
+  }
+
   try {
     const response = await handler({
       req,
@@ -275,7 +352,19 @@ export async function handleAppRoute(
       response.status < 300 &&
       doesRouteAffectWidgetSnapshot(options.route, options.affectsWidgetSnapshot)
     ) {
-      bumpUserWidgetRevision(guard.user.id);
+      const nextRev = bumpUserWidgetRevision(guard.user.id);
+      const sourceClientId =
+        req.headers.get('x-mohasba-client-id')?.trim() || null;
+      publishUserRealtimeEvent(guard.user.id, {
+        kind: 'sync',
+        rev: nextRev,
+        sourceId: sourceClientId,
+        ts: Date.now(),
+      });
+      scheduleFcmSyncPing(null, config, guard.user.id, {
+        rev: nextRev,
+        sourceDeviceTokenId: guard.user.deviceTokenId ?? null,
+      });
     }
     const totalMs = performance.now() - startMs;
     const dbMs = computeMergedIntervalMs(dbIntervals);

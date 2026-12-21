@@ -7,12 +7,6 @@ import type { RuntimeConfig } from '../../config';
 import { chunkArray, fetchAllDailyLogsKeyset } from '../../db/pagination';
 import { writeAuditLog } from '../../observability/logger';
 import {
-  scrubNtfyError,
-  scrubNtfySecrets,
-  validateNtfyTopicUrlWithDns,
-} from '../../security/ntfy-url';
-import { pinnedHttpsPost } from '../../security/ssrf';
-import {
   recordPushDeliveryOutcome,
   recordPushDeliveryOutcomesBatch,
   sendPushToSubscription,
@@ -134,12 +128,9 @@ export async function executeMultiChannelDispatches(params: {
   supabase: SupabaseClient;
   userId: string;
   dispatchesToSend: PendingDispatch[];
-  validNtfyUrl: string | null;
-  ntfyAccessTokenDb: string | null;
   activePushSubs: CronPushSubscription[];
   badgeCount: number | undefined;
   nowIso: string;
-  fetchImpl: typeof fetch;
   dnsLookupImpl?: DnsLookupFn;
   sendNotificationImpl?: SendNotificationFn;
   requestId: string | null;
@@ -149,12 +140,9 @@ export async function executeMultiChannelDispatches(params: {
     supabase,
     userId,
     dispatchesToSend,
-    validNtfyUrl,
-    ntfyAccessTokenDb,
     activePushSubs,
     badgeCount,
     nowIso,
-    fetchImpl,
     dnsLookupImpl,
     sendNotificationImpl,
     requestId,
@@ -166,78 +154,6 @@ export async function executeMultiChannelDispatches(params: {
   for (const item of dispatchesToSend) {
     let successCount = 0;
     const failureReasons: string[] = [];
-
-    if (item.viaNtfy && validNtfyUrl) {
-      try {
-        const headers: Record<string, string> = {
-          Title: item.titleAscii,
-          Tags: 'mosque',
-        };
-        if (item.clickUrl) {
-          headers.Click = item.clickUrl;
-        }
-        if (ntfyAccessTokenDb) {
-          headers.Authorization = `Bearer ${ntfyAccessTokenDb}`;
-        }
-
-        if (fetchImpl !== fetch) {
-          const res = await fetchImpl(validNtfyUrl, {
-            method: 'POST',
-            headers,
-            body: item.body,
-            redirect: 'error',
-            signal: AbortSignal.timeout(5000),
-          });
-          if (!res.ok) {
-            throw new Error(`ntfy HTTP ${res.status}`);
-          }
-        } else {
-          const dnsCheck = await validateNtfyTopicUrlWithDns(
-            validNtfyUrl,
-            dnsLookupImpl,
-          );
-          if (!dnsCheck.ok) {
-            throw new Error(dnsCheck.reason);
-          }
-          const res = await pinnedHttpsPost({
-            url: dnsCheck.url,
-            resolved: dnsCheck.resolved,
-            headers,
-            body: item.body,
-            timeoutMs: 5000,
-          });
-          if (!res.ok) {
-            throw new Error(`ntfy HTTP ${res.status}`);
-          }
-        }
-        successCount += 1;
-      } catch (err) {
-        const rawErrMsg = err instanceof Error ? err.message : String(err);
-        const scrubbedErrMsg = scrubNtfySecrets(
-          rawErrMsg,
-          validNtfyUrl,
-          ntfyAccessTokenDb,
-        );
-        failureReasons.push(`ntfy: ${scrubbedErrMsg}`);
-
-        await writeAuditLog(supabase, {
-          user_id: userId,
-          level: 'WARN',
-          category: 'CRON',
-          event_name: 'ntfy_dispatch_failed',
-          request_id: requestId,
-          entity_type: 'reminder_dispatch',
-          entity_id: item.claimId,
-          summary: `ntfy dispatch failed for ${item.reminderKind}.`,
-          context: {
-            reminder_kind: item.reminderKind,
-            period_id: item.periodId,
-            islamic_date: item.islamicDate,
-          },
-          error: scrubNtfyError(err, validNtfyUrl, ntfyAccessTokenDb),
-        });
-      }
-    }
 
     if (item.viaPush && activePushSubs.length > 0) {
       const prunedIds = new Set<string>();
@@ -336,7 +252,7 @@ export async function executeMultiChannelDispatches(params: {
           user_id: userId,
           level: 'ERROR',
           category: 'CRON',
-          event_name: 'ntfy_status_update_failed',
+          event_name: 'reminder_status_update_failed',
           request_id: requestId,
           entity_type: 'reminder_dispatch',
           entity_id: item.claimId,
@@ -365,7 +281,7 @@ export async function executeMultiChannelDispatches(params: {
           user_id: userId,
           level: 'ERROR',
           category: 'CRON',
-          event_name: 'ntfy_status_update_failed',
+          event_name: 'reminder_status_update_failed',
           request_id: requestId,
           entity_type: 'reminder_dispatch',
           entity_id: item.claimId,

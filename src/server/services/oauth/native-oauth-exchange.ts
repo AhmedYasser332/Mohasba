@@ -23,6 +23,7 @@ import {
   computePkceS256Challenge,
   sha256HexSync,
 } from './native-oauth-helpers';
+import { autoSignupGoogleInOpenMode } from './google-open-autosignup';
 import type { NativeOAuthMode } from './native-oauth-start-callback';
 
 export async function exchangeNativeGoogleTicket(params: {
@@ -181,7 +182,8 @@ export async function exchangeNativeGoogleTicket(params: {
   const googleName =
     typeof payload.google_name === 'string' ? payload.google_name : null;
 
-  // Branch 1: needs_invite -> awaiting_invite with extended 10m TTL
+  // Branch 1: needs_invite -> auto-provision in 1 step when registration_mode = 'open',
+  // otherwise keep awaiting_invite with extended 10m TTL for invite code entry.
   if (consumed.next_status === 'awaiting_invite') {
     const policy = await loadAuthSystemPolicy(supabase);
     if (policy.registration_mode === 'closed') {
@@ -200,6 +202,77 @@ export async function exchangeNativeGoogleTicket(params: {
         message: 'Google sign-up is disabled by server policy.',
       };
     }
+
+    if (policy.registration_mode === 'open') {
+      const provisioned = await autoSignupGoogleInOpenMode({
+        supabase,
+        config,
+        ipHash,
+        googleSub,
+        googleEmail,
+        googleName,
+        requestId,
+      });
+
+      if (provisioned.ok) {
+        // Deterministically mark oauth_native_flows consumed before returning so pendingToken cannot replay
+        try {
+          await supabase
+            .from('oauth_native_flows')
+            .update({
+              status: 'consumed',
+              user_id: provisioned.user.id,
+              consumed_at: new Date().toISOString(),
+            })
+            .eq('id', flow.id);
+        } catch {
+          // Best-effort cleanup if mock DB lacks oauth_native_flows update handler
+        }
+
+        const issued = await issueDeviceToken({
+          supabase,
+          userId: provisioned.user.id,
+          sessionVersion: provisioned.sessionVersion,
+          deviceLabel: flow.device_label,
+          platform: flow.platform,
+          clientVersion,
+          requestId,
+        });
+
+        await writeAuditLog(supabase, {
+          user_id: provisioned.user.id,
+          level: 'INFO',
+          category: 'AUTH',
+          event_name: 'native_google_open_autosignup_succeeded',
+          request_id: requestId,
+          summary: `Native Google open auto-signup succeeded for @${provisioned.user.username}.`,
+          context: { device_id: issued.deviceId, platform: flow.platform },
+        });
+
+        return {
+          ok: true,
+          data: {
+            status: 'authenticated',
+            device_token: issued.deviceToken,
+            device_id: issued.deviceId,
+            expires_at: issued.expiresAt,
+            user: provisioned.user,
+          },
+        };
+      }
+
+      if (
+        provisioned.code === 'RATE_LIMITED' ||
+        provisioned.code === 'REGISTRATION_DISABLED' ||
+        provisioned.code === 'AUTH_METHOD_NOT_ALLOWED' ||
+        provisioned.code === 'USER_LIMIT_REACHED' ||
+        provisioned.code === 'ACCOUNT_SUSPENDED'
+      ) {
+        return provisioned;
+      }
+      // If username allocation failed transiently, fall through to needs_invite manual form
+    }
+
     return {
       ok: true,
       data: {

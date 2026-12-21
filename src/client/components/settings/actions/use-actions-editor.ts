@@ -67,6 +67,14 @@ export function useActionsEditor({
   setFeedback,
 }: UseActionsEditorArgs) {
   const [createBusy, setCreateBusy] = useState(false);
+  const [saveAllBusy, setSaveAllBusy] = useState(false);
+  const [savingEntityIds, setSavingEntityIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [failedEditRecovery, setFailedEditRecovery] = useState<{
+    form: ActionFormState;
+    message: string;
+  } | null>(null);
   const [pendingActionDrafts, setPendingActionDrafts] = useState<
     Record<string, ActionFormState>
   >({});
@@ -424,7 +432,7 @@ export function useActionsEditor({
     if (
       !form ||
       !isOnline ||
-      createBusy ||
+      saveAllBusy ||
       !form.title.trim() ||
       !form.period_id
     ) {
@@ -439,7 +447,29 @@ export function useActionsEditor({
         : [];
 
     if (form.id) {
+      if (savingEntityIds.has(form.id)) return;
       const saved = actionsById.get(form.id);
+      const normDraftDays = normalizeDisabledDaysList(
+        form.default_disabled_days,
+      );
+      const normSavedDays = saved
+        ? normalizeDisabledDaysList(saved.default_disabled_days)
+        : [];
+      const needsDisabledEffectiveDate =
+        (form.disabled_days_touched ||
+          !areNumberArraysEqual(normDraftDays, normSavedDays)) &&
+        !form.apply_disabled_days_from_start;
+      if (
+        needsDisabledEffectiveDate &&
+        !isValidCalendarIsoDate(form.disabled_days_effective_from)
+      ) {
+        setFeedback({
+          text: 'يرجى تحديد تاريخ سريان صحيح لأيام التعطيل قبل الحفظ.',
+          isError: true,
+        });
+        return;
+      }
+
       const patch = saved
         ? buildActionPatchFromDraft(
             form,
@@ -452,9 +482,7 @@ export function useActionsEditor({
             period_id: form.period_id,
             bound_time_period_ids: boundIds,
             bound_time_period_id: boundIds[0] ?? null,
-            default_disabled_days: normalizeDisabledDaysList(
-              form.default_disabled_days,
-            ),
+            default_disabled_days: normDraftDays,
             include_in_normal_day_preset: form.include_in_normal_day_preset,
             is_mosque_action: form.is_mosque_action,
             is_qadaa_eligible: form.is_qadaa_eligible,
@@ -462,54 +490,98 @@ export function useActionsEditor({
             analytics_role: form.analytics_role,
           };
 
-      const savedTitle = form.title.trim();
-      const savedId = form.id;
-      setCreateBusy(true);
+      const submittedForm: ActionFormState = { ...form };
+      const savedTitle = submittedForm.title.trim();
+      const savedId = submittedForm.id!;
+
+      // QF-021: Close modal immediately after sync validation & save in background
+      setFailedEditRecovery(null);
+      setEditDialogOpen(false);
+      setForm(null);
+      setSavingEntityIds((prev) => {
+        const next = new Set(prev);
+        next.add(savedId);
+        return next;
+      });
       try {
         const res = await updateAction(savedId, patch, { optimistic: false });
         if (res.ok) {
           clearDraftForActionId(savedId);
-          setEditDialogOpen(false);
-          setForm(null);
           setFeedback({ text: `تم تحديث العمل: ${savedTitle}`, isError: false });
         } else {
-          setFeedback({
-            text: res.errorMessage ?? 'تعذر تحديث العمل.',
-            isError: true,
-          });
+          const msg = res.errorMessage ?? 'تعذر تحديث العمل.';
+          setFailedEditRecovery({ form: submittedForm, message: msg });
+          setFeedback({ text: msg, isError: true });
         }
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'تعذر تحديث العمل.';
+        setFailedEditRecovery({ form: submittedForm, message: msg });
+        setFeedback({ text: msg, isError: true });
       } finally {
-        setCreateBusy(false);
+        setSavingEntityIds((prev) => {
+          const next = new Set(prev);
+          next.delete(savedId);
+          return next;
+        });
       }
       return;
     }
 
+    if (createBusy) return;
+    const submittedCreateForm: ActionFormState = { ...form };
+    const createTitle = submittedCreateForm.title.trim();
+    const createPeriodId = submittedCreateForm.period_id;
+    const initialTargetLabel = submittedCreateForm.initial_target_label.trim();
+    const normDisabled = normalizeDisabledDaysList(
+      submittedCreateForm.default_disabled_days,
+    );
+    if (
+      normDisabled.length > 0 &&
+      !submittedCreateForm.apply_disabled_days_from_start &&
+      !isValidCalendarIsoDate(submittedCreateForm.disabled_days_effective_from)
+    ) {
+      setFeedback({
+        text: 'يرجى تحديد تاريخ سريان صحيح لأيام التعطيل قبل الإضافة.',
+        isError: true,
+      });
+      return;
+    }
+
+    // QF-021: Close modal immediately after sync validation & create in background
+    setFailedEditRecovery(null);
+    setEditDialogOpen(false);
+    setForm(null);
     setCreateBusy(true);
     try {
-      const siblings = actions.filter((a) => a.period_id === form.period_id);
+      const siblings = actions.filter((a) => a.period_id === createPeriodId);
       const maxSort = siblings.reduce(
         (acc, a) => Math.max(acc, a.sort_order),
         0,
       );
-      const initialTargetLabel = form.initial_target_label.trim();
-      const normDisabled = normalizeDisabledDaysList(form.default_disabled_days);
       const res = await createAction({
-        title: form.title.trim(),
-        period_id: form.period_id,
+        title: createTitle,
+        period_id: createPeriodId,
         bound_time_period_ids: boundIds,
         bound_time_period_id: boundIds[0] ?? null,
         sort_order: maxSort + 1,
         default_disabled_days: normDisabled,
         ...(normDisabled.length > 0
-          ? form.apply_disabled_days_from_start
+          ? submittedCreateForm.apply_disabled_days_from_start
             ? { apply_disabled_days_from_start: true }
-            : { disabled_days_effective_from: form.disabled_days_effective_from }
+            : {
+                disabled_days_effective_from:
+                  submittedCreateForm.disabled_days_effective_from,
+              }
           : {}),
-        include_in_normal_day_preset: form.include_in_normal_day_preset,
-        is_mosque_action: form.is_mosque_action,
-        is_qadaa_eligible: form.is_qadaa_eligible,
-        supports_percentage: form.supports_percentage,
-        analytics_role: form.analytics_role,
+        include_in_normal_day_preset:
+          submittedCreateForm.include_in_normal_day_preset,
+        is_mosque_action: submittedCreateForm.is_mosque_action,
+        is_qadaa_eligible: submittedCreateForm.is_qadaa_eligible,
+        supports_percentage: submittedCreateForm.supports_percentage,
+        analytics_role: submittedCreateForm.analytics_role,
         ...(initialTargetLabel
           ? {
               initial_target: {
@@ -522,21 +594,23 @@ export function useActionsEditor({
       if (res.ok) {
         setExpandedPeriodIds((prev) => {
           const next = new Set(prev);
-          next.add(form.period_id);
+          next.add(createPeriodId);
           return next;
         });
-        setEditDialogOpen(false);
-        setForm(null);
         setFeedback({
-          text: `تمت إضافة العمل: ${form.title.trim()}`,
+          text: `تمت إضافة العمل: ${createTitle}`,
           isError: false,
         });
       } else {
-        setFeedback({
-          text: res.errorMessage ?? 'تعذر إنشاء العمل.',
-          isError: true,
-        });
+        const msg = res.errorMessage ?? 'تعذر إنشاء العمل.';
+        setFailedEditRecovery({ form: submittedCreateForm, message: msg });
+        setFeedback({ text: msg, isError: true });
       }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message ? err.message : 'تعذر إنشاء العمل.';
+      setFailedEditRecovery({ form: submittedCreateForm, message: msg });
+      setFeedback({ text: msg, isError: true });
     } finally {
       setCreateBusy(false);
     }
@@ -544,11 +618,27 @@ export function useActionsEditor({
 
   const handleSimpleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!renameTarget || !isOnline || createBusy || !renameTitle.trim()) return;
+    if (
+      !renameTarget ||
+      !isOnline ||
+      saveAllBusy ||
+      !renameTitle.trim()
+    ) {
+      return;
+    }
+    if (savingEntityIds.has(renameTarget.id)) return;
     setFeedback(null);
     const trimmed = renameTitle.trim();
     const targetId = renameTarget.id;
-    setCreateBusy(true);
+
+    // QF-021: Close rename modal immediately after sync validation & save in background
+    setRenameTarget(null);
+    setRenameTitle('');
+    setSavingEntityIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetId);
+      return next;
+    });
     try {
       const res = await updateAction(
         targetId,
@@ -577,8 +667,6 @@ export function useActionsEditor({
           delete next[targetId];
           return next;
         });
-        setRenameTarget(null);
-        setRenameTitle('');
         setFeedback({ text: `تم تعديل الاسم إلى: ${trimmed}`, isError: false });
       } else {
         setFeedback({
@@ -586,13 +674,35 @@ export function useActionsEditor({
           isError: true,
         });
       }
+    } catch (err) {
+      setFeedback({
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'تعذر تعديل الاسم.',
+        isError: true,
+      });
     } finally {
-      setCreateBusy(false);
+      setSavingEntityIds((prev) => {
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
     }
   };
 
+  const reopenFailedEdit = useCallback(() => {
+    if (!failedEditRecovery) return;
+    setForm(failedEditRecovery.form);
+    setEditDialogOpen(true);
+    setFailedEditRecovery(null);
+    setFeedback(null);
+  }, [failedEditRecovery, setFeedback]);
+
   const handleSaveAllDrafts = async () => {
-    if (!isOnline) return;
+    if (!isOnline || saveAllBusy || createBusy || savingEntityIds.size > 0) {
+      return;
+    }
     const entries = Object.entries(effectiveDrafts);
     if (entries.length === 0) return;
 
@@ -645,26 +755,40 @@ export function useActionsEditor({
       return;
     }
 
-    const res = await batchUpdateActions(updates);
-    if (res.ok) {
-      setPendingActionDrafts({});
-      setEditDialogOpen(false);
-      setForm(null);
-      setRenameTarget(null);
-      setRenameTitle('');
+    setSaveAllBusy(true);
+    try {
+      const res = await batchUpdateActions(updates);
+      if (res.ok) {
+        setPendingActionDrafts({});
+        setEditDialogOpen(false);
+        setForm(null);
+        setRenameTarget(null);
+        setRenameTitle('');
+        setFeedback({
+          text: `تم حفظ تعديلات ${updates.length} أعمال بنجاح.`,
+          isError: false,
+        });
+      } else {
+        setFeedback({
+          text: res.errorMessage ?? 'تعذر حفظ بعض التعديلات.',
+          isError: true,
+        });
+      }
+    } catch (err) {
       setFeedback({
-        text: `تم حفظ تعديلات ${updates.length} أعمال بنجاح.`,
-        isError: false,
-      });
-    } else {
-      setFeedback({
-        text: res.errorMessage ?? 'تعذر حفظ بعض التعديلات.',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'تعذر حفظ بعض التعديلات.',
         isError: true,
       });
+    } finally {
+      setSaveAllBusy(false);
     }
   };
 
   const handleDiscardAllDrafts = () => {
+    if (saveAllBusy || createBusy || savingEntityIds.size > 0) return;
     setPendingActionDrafts({});
     setEditDialogOpen(false);
     setForm(null);
@@ -695,6 +819,9 @@ export function useActionsEditor({
 
   return {
     createBusy,
+    saveAllBusy,
+    failedEditRecovery,
+    reopenFailedEdit,
     editDialogOpen,
     form,
     setForm,

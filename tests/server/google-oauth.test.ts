@@ -466,7 +466,7 @@ describe('Google OAuth callback security invariants', () => {
     });
     expect(existingRes.status).toBe(302);
     expect(existingRes.headers.get('location')).toBe(
-      'https://mohasba.example.com/',
+      'https://mohasba.example.com/?google_login=1',
     );
     const existingCookies = getSetCookies(existingRes);
     expect(

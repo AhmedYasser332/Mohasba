@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { extractClientIp } from '@/server/access/guard';
 import { readBodyTextWithLimit } from '@/server/http/response';
-import { validateNtfyTopicUrlWithDns } from '@/server/security/ntfy-url';
 import { isAllowedPushGatewayHost } from '@/server/security/ssrf';
 
 describe('v2.1.2 Batch A Security Hardening', () => {
@@ -71,35 +70,6 @@ describe('v2.1.2 Batch A Security Hardening', () => {
       ok: false,
       code: 'PAYLOAD_TOO_LARGE',
     });
-  });
-
-  it('validateNtfyTopicUrlWithDns blocks DNS rebinding to loopback, IMDS, and ULA IPv6', async () => {
-    const loopbackRes = await validateNtfyTopicUrlWithDns(
-      'https://rebind.example.com/mohasba-topic',
-      async () => [{ address: '127.0.0.1', family: 4 }],
-    );
-    expect(loopbackRes.ok).toBe(false);
-
-    const imdsRes = await validateNtfyTopicUrlWithDns(
-      'https://rebind.example.com/mohasba-topic',
-      async () => [{ address: '169.254.169.254', family: 4 }],
-    );
-    expect(imdsRes.ok).toBe(false);
-
-    const ulaRes = await validateNtfyTopicUrlWithDns(
-      'https://rebind.example.com/mohasba-topic',
-      async () => [{ address: 'fd12:3456:789a::1', family: 6 }],
-    );
-    expect(ulaRes.ok).toBe(false);
-
-    const publicRes = await validateNtfyTopicUrlWithDns(
-      'https://ntfy.sh/mohasba-topic-ok',
-      async () => [{ address: '142.250.190.78', family: 4 }],
-    );
-    expect(publicRes.ok).toBe(true);
-    if (publicRes.ok) {
-      expect(publicRes.resolved).toEqual([{ address: '142.250.190.78', family: 4 }]);
-    }
   });
 
   it('isAllowedPushGatewayHost allows official browser push gateways and rejects arbitrary hosts', () => {

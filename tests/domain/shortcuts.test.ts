@@ -191,21 +191,22 @@ describe('domain/shortcuts & AppSettings UX preferences', () => {
     ).toBe(true);
   });
 
-  it('formats Arabic-101 / Latin dual legend keycaps, formatShortcutText, and matches KeyboardEvent.code layout-independently', () => {
-    expect(formatCodeDualLegend('KeyI')).toBe('I / ه');
-    expect(formatCodeDualLegend('KeyO')).toBe('O / خ');
+  it('formats Latin-only keycaps, formatShortcutText, and matches KeyboardEvent.code layout-independently on Arabic keyboards', () => {
+    expect(formatCodeDualLegend('KeyI')).toBe('I');
+    expect(formatCodeDualLegend('KeyO')).toBe('O');
+    expect(formatCodeDualLegend('KeyS')).toBe('S');
     expect(formatCodeDualLegend('Digit2')).toBe('2');
 
     expect(formatShortcutKeycaps({ code: 'KeyI', ctrl: true })).toEqual([
       'Ctrl',
-      'I / ه',
+      'I',
     ]);
     expect(formatShortcutText({ code: 'KeyI', ctrl: true })).toBe(
-      'Ctrl + I / ه',
+      'Ctrl + I',
     );
     expect(
       formatShortcutText({ code: 'KeyZ', ctrl: true, shift: true }),
-    ).toBe('Ctrl + Shift + Z / ئ');
+    ).toBe('Ctrl + Shift + Z');
     expect(formatShortcutKeycaps({ code: 'Slash', shift: true })).toEqual(['?']);
     expect(formatShortcutText({ code: 'Slash', shift: true })).toBe('?');
 

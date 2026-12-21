@@ -22,7 +22,6 @@ function makeBootstrapPayload(
       google_linked: false,
       google_email: null,
     },
-    ntfy_configured: false,
     settings: AppSettingsSchema.parse({
       id: 1,
       last_pruned_date: '2026-11-20',

@@ -689,12 +689,7 @@ describe('Task 4: Owner Panel, Privacy & Bell Notifications', () => {
       const appSettingsSelects = mock.selectCalls.filter(
         (c) => c.table === 'app_settings',
       );
-      expect(appSettingsSelects.length).toBeGreaterThan(0);
-      for (const s of appSettingsSelects) {
-        expect(s.columns).toBe('user_id');
-        expect(s.columns).not.toContain('ntfy_topic_url');
-        expect(s.columns).not.toContain('ntfy_access_token');
-      }
+      expect(appSettingsSelects).toHaveLength(0);
 
       expect(overview.health).toMatchObject({
         total_users: 3,
@@ -722,7 +717,6 @@ describe('Task 4: Owner Panel, Privacy & Bell Notifications', () => {
         is_owner: true,
         has_password: true,
         google_linked: true,
-        ntfy_configured: true,
         web_push_device_count: 0,
       });
 
@@ -733,7 +727,6 @@ describe('Task 4: Owner Panel, Privacy & Bell Notifications', () => {
         has_password: false,
         google_linked: true,
         invited_by_code: 'FRIEND-2026',
-        ntfy_configured: false,
         web_push_device_count: 2,
       });
     });

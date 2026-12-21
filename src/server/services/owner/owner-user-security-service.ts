@@ -211,7 +211,11 @@ export async function ownerSignoutAllUser(params: {
 
   const { error: deviceRevokeErr } = await supabase
     .from('device_tokens')
-    .update({ revoked_at: new Date().toISOString() })
+    .update({
+      revoked_at: new Date().toISOString(),
+      fcm_token: null,
+      fcm_token_updated_at: null,
+    })
     .eq('user_id', targetUserId)
     .is('revoked_at', null);
 

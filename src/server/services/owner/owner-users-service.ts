@@ -80,7 +80,7 @@ export async function listOwnerUsers(params: {
     ),
   );
 
-  const [invitesRes, pushRows, ntfyRes] = await Promise.all([
+  const [invitesRes, pushRows] = await Promise.all([
     inviteIds.length > 0
       ? supabase.from('invite_codes').select('id, code').in('id', inviteIds)
       : Promise.resolve({ data: [], error: null }),
@@ -113,23 +113,11 @@ export async function listOwnerUsers(params: {
           { pageSize: 500, label: 'listOwnerUsers.pushSubscriptions' },
         )
       : Promise.resolve([]),
-    pageUserIds.length > 0
-      ? supabase
-          .from('app_settings')
-          .select('user_id')
-          .in('user_id', pageUserIds)
-          .not('ntfy_topic_url', 'is', null)
-      : Promise.resolve({ data: [], error: null }),
   ]);
 
   if (invitesRes.error) {
     throw new Error(
       `Failed to load invite codes for users: ${invitesRes.error.message}`,
-    );
-  }
-  if (ntfyRes.error) {
-    throw new Error(
-      `Failed to load ntfy configuration flags: ${ntfyRes.error.message}`,
     );
   }
 
@@ -144,11 +132,6 @@ export async function listOwnerUsers(params: {
     pushCountByUser.set(uid, (pushCountByUser.get(uid) ?? 0) + 1);
   }
 
-  const ntfyUserIds = new Set<string>();
-  for (const row of ntfyRes.data ?? []) {
-    ntfyUserIds.add(String(row.user_id));
-  }
-
   const users: OwnerUserSummary[] = pageRows.map((row) => {
     const id = String(row.id);
     const invId = row.invited_by_code_id
@@ -159,7 +142,6 @@ export async function listOwnerUsers(params: {
       config,
       invitedByCode: invId ? (codeById.get(invId) ?? null) : null,
       webPushDeviceCount: pushCountByUser.get(id) ?? 0,
-      ntfyConfigured: ntfyUserIds.has(id),
     });
   });
 
@@ -274,7 +256,11 @@ export async function updateOwnerUser(params: {
     invalidateBearerCacheForUser(targetUserId);
     const { error: deviceRevokeErr } = await supabase
       .from('device_tokens')
-      .update({ revoked_at: new Date().toISOString() })
+      .update({
+        revoked_at: new Date().toISOString(),
+        fcm_token: null,
+        fcm_token_updated_at: null,
+      })
       .eq('user_id', targetUserId)
       .is('revoked_at', null);
 
@@ -302,7 +288,7 @@ export async function updateOwnerUser(params: {
       .is('used_at', null);
   }
 
-  const [invRes, pushRes, ntfyRes] = await Promise.all([
+  const [invRes, pushRes] = await Promise.all([
     updated.invited_by_code_id
       ? supabase
           .from('invite_codes')
@@ -314,12 +300,6 @@ export async function updateOwnerUser(params: {
       .from('push_subscriptions')
       .select('id')
       .eq('user_id', targetUserId),
-    supabase
-      .from('app_settings')
-      .select('user_id')
-      .eq('user_id', targetUserId)
-      .not('ntfy_topic_url', 'is', null)
-      .maybeSingle(),
   ]);
 
   await writeAuditLog(supabase, {
@@ -344,7 +324,6 @@ export async function updateOwnerUser(params: {
       config,
       invitedByCode: invRes.data?.code ? String(invRes.data.code) : null,
       webPushDeviceCount: (pushRes.data ?? []).length,
-      ntfyConfigured: Boolean(ntfyRes.data?.user_id),
     }),
   };
 }

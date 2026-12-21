@@ -4,16 +4,6 @@ import {
 } from '@/domain/badge';
 import type { AppSettings, ReminderKind } from '@/domain/types';
 
-export interface NtfyTestResult {
-  ok: boolean;
-  status: number;
-}
-
-export interface NtfyRevealResult {
-  url: string;
-  source: 'db';
-}
-
 export interface CronTickSummary {
   ok: true;
   utc_date: string;
@@ -47,7 +37,6 @@ export interface PendingDispatch {
   clickUrl?: string;
   relativeUrl: string;
   pushTag: string;
-  viaNtfy: boolean;
   viaPush: boolean;
 }
 

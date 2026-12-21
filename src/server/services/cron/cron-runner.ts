@@ -1,13 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { addDaysIso, isTimeInQuietHours } from '@/domain/prayer-engine';
 import { isWebPushConfigured, type RuntimeConfig } from '../../config';
-import {
-  extractNtfySecretsFromRow,
-  normalizeAppSettingsRow,
-} from '../../db/normalizers';
+import { normalizeAppSettingsRow } from '../../db/normalizers';
 import { chunkArray } from '../../db/pagination';
 import { writeAuditLog } from '../../observability/logger';
-import { validateNtfyTopicUrl } from '../../security/ntfy-url';
 import type { DnsLookupFn, SendNotificationFn } from '../web-push-service';
 import {
   acquireCronLease,
@@ -15,7 +11,6 @@ import {
   runDailyMaintenanceIfNeeded,
 } from './cron-maintenance';
 import {
-  fetchPaginatedNtfyCandidates,
   fetchPaginatedPushSubs,
   prefetchBatchPeriods,
   prefetchBatchRecentBackupDispatches,
@@ -47,7 +42,6 @@ export async function runCronTick(
         ? options.now
         : options.now.getTime()
       : Date.now();
-  const fetchImpl = options?.fetchImpl ?? fetch;
   const requestId = options?.requestId ?? null;
   const nowIso = new Date(nowMs).toISOString();
   const todayUtcDate = nowIso.slice(0, 10);
@@ -115,11 +109,8 @@ export async function runCronTick(
       requestId,
     });
 
-    // 3. Load ALL active candidates with pagination & chunked `.in('user_id', ...)`
-    const [ntfyCandRows, pushSubRows] = await Promise.all([
-      fetchPaginatedNtfyCandidates(supabase),
-      fetchPaginatedPushSubs(config, supabase),
-    ]);
+    // 3. Load ALL active Web Push candidates with pagination & chunked `.in('user_id', ...)`
+    const pushSubRows = await fetchPaginatedPushSubs(config, supabase);
 
     const pushSubsByUserId = new Map<string, CronPushSubscription[]>();
     for (const rawSub of pushSubRows) {
@@ -143,15 +134,9 @@ export async function runCronTick(
     }
 
     const candidateMap = new Map<string, Record<string, unknown>>();
-    for (const row of ntfyCandRows) {
-      candidateMap.set(String(row.user_id), row);
-    }
+    const pushUserIds = Array.from(pushSubsByUserId.keys());
 
-    const missingPushUserIds = Array.from(pushSubsByUserId.keys()).filter(
-      (uid) => !candidateMap.has(uid),
-    );
-
-    for (const idChunk of chunkArray(missingPushUserIds, 100)) {
+    for (const idChunk of chunkArray(pushUserIds, 100)) {
       const { data: pushSettingsRows, error: pushSettingsErr } = await supabase
         .from('app_settings')
         .select('*, users!inner(id, is_active, session_version)')
@@ -181,8 +166,6 @@ export async function runCronTick(
     const preparedCandidates = candidates.map((row) => {
       const userId = String(row.user_id);
       const userSessionVersion = resolveUserSessionVersion(row);
-      const { ntfyTopicUrlDb, ntfyAccessTokenDb } =
-        extractNtfySecretsFromRow(row);
       const settings = normalizeAppSettingsRow(row);
       const webPushEnabled = resolveWebPushEnabled(settings, row);
       const appBadgeMode = resolveAppBadgeMode(settings, row);
@@ -193,17 +176,10 @@ export async function runCronTick(
         pushSubscriptions.some(
           (sub) => Number(sub.session_version) === userSessionVersion,
         );
-      const hasValidNtfy = Boolean(
-        ntfyTopicUrlDb && validateNtfyTopicUrl(ntfyTopicUrlDb).ok,
-      );
       const inQuiet = isTimeInQuietHours(nowMs, settings);
-      const needsPeriods =
-        !inQuiet &&
-        ((hasValidNtfy && settings.ntfy_master_enabled) || hasActivePush);
+      const needsPeriods = !inQuiet && hasActivePush;
       const needsBackup =
-        !inQuiet &&
-        settings.backup_reminder_enabled &&
-        (hasValidNtfy || hasActivePush);
+        !inQuiet && settings.backup_reminder_enabled && hasActivePush;
       return {
         row,
         userId,
@@ -211,8 +187,6 @@ export async function runCronTick(
         settings,
         webPushEnabled,
         appBadgeMode,
-        ntfyTopicUrlDb,
-        ntfyAccessTokenDb,
         pushSubscriptions,
         needsPeriods,
         needsBackup,
@@ -297,14 +271,11 @@ export async function runCronTick(
             settings: item.settings,
             webPushEnabled: item.webPushEnabled,
             appBadgeMode: item.appBadgeMode,
-            ntfyTopicUrlDb: item.ntfyTopicUrlDb,
-            ntfyAccessTokenDb: item.ntfyAccessTokenDb,
             pushSubscriptions: item.pushSubscriptions,
             appBaseUrl,
             supabase,
             nowMs,
             nowIso,
-            fetchImpl,
             dnsLookupImpl: options?.dnsLookupImpl,
             sendNotificationImpl: options?.sendNotificationImpl,
             requestId,

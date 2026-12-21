@@ -6,11 +6,15 @@ import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.updateAll
+import kotlinx.coroutines.withTimeoutOrNull
 import me.medolingo.mohasba.android.MainActivity
 import me.medolingo.mohasba.android.bridge.DeepLinkSanitizer
 import me.medolingo.mohasba.android.bridge.PendingMutationQueue
+import me.medolingo.mohasba.android.bridge.RuntimeMetaRepository
 import me.medolingo.mohasba.android.bridge.SnapshotStore
 import me.medolingo.mohasba.android.bridge.makeWidgetCellKey
+import me.medolingo.mohasba.android.sync.WidgetSyncOutcome
+import me.medolingo.mohasba.android.sync.WidgetSyncRunner
 import me.medolingo.mohasba.android.sync.WidgetSyncWorker
 
 object WidgetActionParams {
@@ -36,6 +40,7 @@ class LogSingleDoneAction : ActionCallback {
     ) {
         val actionId = parameters[WidgetActionParams.ACTION_ID] ?: return
         val logDate = parameters[WidgetActionParams.LOG_DATE] ?: return
+        if (RuntimeMetaRepository.isPendingLogout(context)) return
         val meta = SnapshotStore.getMeta(context)
         if (meta.serverOrigin.isEmpty() || meta.userId.isEmpty()) return
         val horizon = SnapshotStore.getHorizonForScope(context, meta.serverOrigin, meta.userId) ?: return
@@ -78,6 +83,7 @@ class BulkPeriodDoneAction : ActionCallback {
 }
 
 private suspend fun enqueueActiveBulkSubset(context: Context, mosqueOnly: Boolean) {
+    if (RuntimeMetaRepository.isPendingLogout(context)) return
     val meta = SnapshotStore.getMeta(context)
     if (meta.serverOrigin.isEmpty() || meta.userId.isEmpty()) return
     val horizon = SnapshotStore.getHorizonForScope(context, meta.serverOrigin, meta.userId) ?: return
@@ -117,8 +123,25 @@ class ForceWidgetSyncAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        WidgetSyncWorker.enqueueTapFlush(context)
-        WidgetRefreshCoordinator.refreshAllWidgets(context)
+        val appCtx = context.applicationContext
+        if (RuntimeMetaRepository.isPendingLogout(appCtx)) return
+        RuntimeMetaRepository.markWidgetRefreshing()
+        WidgetRefreshCoordinator.refreshAllWidgets(appCtx)
+        try {
+            val deferred = WidgetSyncRunner.launchSingleFlightSync(
+                context = appCtx,
+                forceBypassEtag = true,
+                allowWhenWebViewActive = true,
+                useTightTimeouts = true,
+            )
+            val outcome = withTimeoutOrNull(5_500L) { deferred.await() }
+            if (outcome == null || outcome == WidgetSyncOutcome.TRANSIENT_ERROR) {
+                WidgetSyncWorker.enqueueExpeditedSyncReplace(appCtx)
+            }
+        } finally {
+            RuntimeMetaRepository.clearWidgetRefreshing()
+            WidgetRefreshCoordinator.refreshAllWidgets(appCtx)
+        }
     }
 }
 

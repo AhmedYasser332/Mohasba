@@ -20,7 +20,6 @@ import {
 } from '@/app/api/periods/[id]/route';
 import { POST as reorderPost } from '@/app/api/schema/reorder/route';
 import { PATCH as settingsPatch } from '@/app/api/settings/route';
-import { POST as ntfyRevealPost } from '@/app/api/settings/ntfy-reveal/route';
 import { POST as syncPost } from '@/app/api/sync/route';
 import { POST as targetVersionsPost } from '@/app/api/target-versions/route';
 import {
@@ -36,7 +35,7 @@ import type {
   TargetVersion,
 } from '@/domain/types';
 import { loadRuntimeConfig } from '@/server/config';
-import { runCronTick } from '@/server/services/ntfy-dispatcher';
+import { runCronTick } from '@/server/services/cron/cron-runner';
 import {
   configureMultiUserTestEnv,
   extractCookiePair,
@@ -570,12 +569,6 @@ describe('Multi-User Accounts: Registration Gate, Session Revocation, IDOR Matri
     ).text();
     expect(bExportText).not.toContain('ملاحظة خاصة بالمستخدم أ فقط');
     expect(bExportText).not.toContain('tenant-a-secret-9999');
-
-    const bRevealRes = await ntfyRevealPost(
-      makeAuthedJsonRequest('/api/settings/ntfy-reveal', 'POST', userB.cookie, {}),
-    );
-    const bRevealText = await bRevealRes.text();
-    expect(bRevealText).not.toContain('tenant-a-secret-9999');
 
     const bAuditText = await (
       await auditLogsGet(

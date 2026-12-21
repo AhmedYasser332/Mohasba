@@ -860,7 +860,7 @@ test.describe('Stage 10 UX Polish: Concurrent Live Periods, Inline Rename/Quick 
     await expect(portalTooltip).toBeVisible();
     await expect(portalTooltip.locator('.portal-tooltip-kbd')).toHaveText([
       'Alt',
-      'A / ش',
+      'A',
     ]);
     await expect(
       portalTooltip.locator('.portal-tooltip-custom-tag'),

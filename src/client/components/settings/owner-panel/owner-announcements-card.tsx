@@ -283,7 +283,7 @@ export function OwnerAnnouncementsCard({
                   className="field-input nums"
                   dir="ltr"
                   maxLength={256}
-                  placeholder="/?view=settings&section=ntfy"
+                  placeholder="/?view=settings&section=notifications"
                   value={annCtaHref}
                   onChange={(e) => setAnnCtaHref(e.target.value)}
                 />

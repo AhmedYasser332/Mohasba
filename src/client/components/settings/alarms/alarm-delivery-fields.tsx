@@ -82,8 +82,7 @@ export function AlarmDeliveryFields({
 
       <p className="m-0 text-[11px] leading-relaxed text-[var(--ink-secondary)]">
         ينطبق تحديد الأجهزة على تطبيقات المحاسبة المثبّتة (سطح المكتب وأندرويد)
-        فقط؛ إشعارات <bdi dir="ltr">ntfy</bdi> و<bdi dir="ltr">Web Push</bdi>{' '}
-        الحالية تبقى كما هي حتى التحديث <bdi dir="ltr">v2.5</bdi>.
+        فقط؛ إشعارات <bdi dir="ltr">Web Push</bdi> في المتصفح تعمل بشكل مستقل.
       </p>
 
       {alertStyle === 'alarm' && (

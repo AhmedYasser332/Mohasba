@@ -142,8 +142,11 @@ export function PeriodCountdown({
         aria-label={`الوقت المتبقي ${clock}، اضغط ${showSeconds ? 'لإخفاء' : 'لإظهار'} الثواني`}
         onClick={toggleSeconds}
       >
-        <span>باقي</span>{' '}
-        <span dir="ltr" className="nums">
+        <span>باقي</span>
+        <span
+          dir="ltr"
+          className={`nums window-countdown-clock ${showSeconds ? 'is-seconds' : 'is-minutes'}`}
+        >
           {clock}
         </span>
       </button>

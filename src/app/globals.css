@@ -1124,6 +1124,8 @@ button.window-countdown.is-live-countdown {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
   margin: -4px -6px;
   padding: 4px 6px;
   border: 0;
@@ -1133,6 +1135,23 @@ button.window-countdown.is-live-countdown {
   font-weight: 600;
   cursor: pointer;
   transition: background-color var(--t-fast);
+}
+
+.window-countdown-clock {
+  display: inline-block;
+  flex-shrink: 0;
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  text-align: center;
+}
+
+.window-countdown-clock.is-minutes {
+  min-width: 5.2ch;
+}
+
+.window-countdown-clock.is-seconds {
+  min-width: 8.2ch;
 }
 
 button.window-countdown.is-live-countdown:hover {

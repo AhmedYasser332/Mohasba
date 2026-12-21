@@ -23,7 +23,6 @@ import {
   type AppSettings,
   type AuthUser,
   type KeyboardShortcutsMap,
-  type NtfySource,
   type Period,
   type TargetVersion,
 } from '@/domain';
@@ -60,6 +59,7 @@ import { useBellNotifications } from './use-bell-notifications';
 import { useBootstrapSync } from './use-bootstrap-sync';
 import { useLogMutations } from './use-log-mutations';
 import { useProviderLifecycle } from './use-provider-lifecycle';
+import { useRealtimeSync } from './use-realtime-sync';
 import { useSchemaCrud } from './use-schema-crud';
 import { useWorkspaceLifecycle } from './use-workspace-lifecycle';
 
@@ -105,10 +105,6 @@ export function MohasbaProvider({
   } | null>(null);
   const [isOnline, setIsOnline] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [ntfyConfigured, setNtfyConfigured] = useState(false);
-  const [ntfySource, setNtfySource] = useState<NtfySource>('none');
-  const [ntfyTopicHint, setNtfyTopicHint] = useState<string | null>(null);
-  const [ntfyHasToken, setNtfyHasToken] = useState(false);
   const [isIosA2hsPromptVisible, setIsIosA2hsPromptVisible] = useState(false);
   const [swRegistration, setSwRegistration] =
     useState<ServiceWorkerRegistration | null>(null);
@@ -307,10 +303,6 @@ export function MohasbaProvider({
     setHasAuthError(false);
     lastUndoTargetRef.current = null;
     setActiveUndoToast(null);
-    setNtfyConfigured(false);
-    setNtfySource('none');
-    setNtfyTopicHint(null);
-    setNtfyHasToken(false);
   }, [resetBellState, resetOptimisticSchemaQueueState]);
 
   const { flushOutbox, refreshBootstrap } = useBootstrapSync({
@@ -326,10 +318,6 @@ export function MohasbaProvider({
     setWebPushConfigured,
     setEpochMismatch,
     setIsSyncing,
-    setNtfyConfigured,
-    setNtfySource,
-    setNtfyTopicHint,
-    setNtfyHasToken,
     setActiveUndoToast,
     setNowMs,
     syncStateFromIdb,
@@ -355,6 +343,13 @@ export function MohasbaProvider({
     resetOptimisticSchemaQueueState,
     flushOutbox,
     refreshBootstrap,
+  });
+
+  useRealtimeSync({
+    authStatus,
+    isOnline,
+    refreshBootstrap,
+    refreshBell,
   });
 
   const logsByKey = useMemo(() => {
@@ -682,10 +677,6 @@ export function MohasbaProvider({
       markChangelogSeen,
       isOnline,
       isSyncing,
-      ntfyConfigured,
-      ntfySource,
-      ntfyTopicHint,
-      ntfyHasToken,
       isIosA2hsPromptVisible,
       swUpdateAvailable,
       settings,
@@ -745,8 +736,6 @@ export function MohasbaProvider({
       schemaSyncNotice,
       dismissSchemaSyncNotice: schemaCrud.dismissSchemaSyncNotice,
       updateSettings: schemaCrud.updateSettings,
-      testNtfy: schemaCrud.testNtfy,
-      revealNtfyTopicUrl: schemaCrud.revealNtfyTopicUrl,
       createPeriod: schemaCrud.createPeriod,
       updatePeriod: schemaCrud.updatePeriod,
       deletePeriod: schemaCrud.deletePeriod,
@@ -795,10 +784,6 @@ export function MohasbaProvider({
       logsByKey,
       markBellRead,
       markChangelogSeen,
-      ntfyConfigured,
-      ntfyHasToken,
-      ntfySource,
-      ntfyTopicHint,
       openQadaaQueue,
       outbox,
       pendingRecoveryCodes,

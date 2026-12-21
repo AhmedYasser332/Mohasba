@@ -23,7 +23,7 @@ export async function PATCH(
       requireCsrf: true,
       requireJsonContentType: true,
     },
-    async ({ req: request, requestId, supabase, user }) => {
+    async ({ req: request, requestId, config, supabase, user }) => {
       const { id } = await context.params;
       if (!UuidSchema.safeParse(id).success) {
         throw new ServiceError(
@@ -44,6 +44,7 @@ export async function PATCH(
 
       const result = await updateOwnerAnnouncement({
         supabase,
+        config,
         ownerUserId: user.id,
         announcementId: id,
         patch: body.data,

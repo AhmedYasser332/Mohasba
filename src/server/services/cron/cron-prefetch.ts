@@ -7,44 +7,6 @@ import { makeDispatchDedupeKey } from './cron-types';
 
 const PAGE_SIZE = 500;
 
-export async function fetchPaginatedNtfyCandidates(
-  supabase: SupabaseClient,
-): Promise<Array<Record<string, unknown>>> {
-  const all: Array<Record<string, unknown>> = [];
-  let offset = 0;
-  while (true) {
-    const baseQuery = supabase
-      .from('app_settings')
-      .select('*, users!inner(id, is_active, session_version)')
-      .eq('users.is_active', true)
-      .not('ntfy_topic_url', 'is', null)
-      .or('ntfy_master_enabled.eq.true,backup_reminder_enabled.eq.true');
-
-    const hasRange =
-      typeof (baseQuery as { order?: unknown }).order === 'function' &&
-      typeof (baseQuery as { range?: unknown }).range === 'function';
-    const query = hasRange
-      ? baseQuery
-          .order('user_id', { ascending: true })
-          .range(offset, offset + PAGE_SIZE - 1)
-      : baseQuery;
-
-    const res = await query;
-    if (res.error) {
-      throw new Error(
-        `Cron failed loading ntfy candidates: ${res.error.message}`,
-      );
-    }
-    const rows = (res.data ?? []) as Array<Record<string, unknown>>;
-    all.push(...rows);
-    if (!hasRange || rows.length < PAGE_SIZE) {
-      break;
-    }
-    offset += PAGE_SIZE;
-  }
-  return all;
-}
-
 export async function fetchPaginatedPushSubs(
   config: RuntimeConfig,
   supabase: SupabaseClient,

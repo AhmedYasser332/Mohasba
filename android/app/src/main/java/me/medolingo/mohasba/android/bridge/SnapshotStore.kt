@@ -130,8 +130,9 @@ object SnapshotStore {
         schedulerSnapshotJson: String?,
         etag: String?,
         nextTransitionMs: Long,
+        allowWhenWebViewActive: Boolean = false,
     ): Boolean = storeMutex.withLock {
-        if (RuntimeMetaRepository.isWebViewActive()) return@withLock false
+        if (!allowWhenWebViewActive && RuntimeMetaRepository.isWebViewActive()) return@withLock false
         val prev = readMetaUnlocked(context)
         val normOrigin = normalizeOrigin(serverOrigin)
         val cleanUser = userId.trim()
