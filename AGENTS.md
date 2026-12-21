@@ -6,7 +6,7 @@ Engineering, governance, release pipeline, and Git workflow rules for AI coding 
 
 ## 1. Project Identity & Authoritative Specs
 
-Mohasba Tracker v2 (`جدول المحاسبة`) is an **Open-Source, Self-Hostable, Offline-First Arabic RTL PWA & Native Desktop App (`Tauri v2`)** — with a shared Vite 7 static native bundle ready for `Capacitor 8` Android (`v2.4`) — built with **Next.js 16 (App Router, React 19, TypeScript)** + **Supabase PostgreSQL 17 (Server-Only HTTP)**, designed for `<3s` street logging after prayer and a high-density desktop weekly accountability ledger.
+Mohasba Tracker v2 (`جدول المحاسبة`) is an **Open-Source, Self-Hostable, Offline-First Arabic RTL PWA, Native Desktop App (`Tauri v2` + Linux Nix packaging), and Native Android App (`Capacitor 8` + `Jetpack Glance` Widgets + Optional Silent FCM)** — sharing one Vite 7 static native bundle — built with **Next.js 16 (App Router, React 19, TypeScript)** + **Supabase PostgreSQL 17 (Server-Only HTTP)**, designed for `<3s` street logging after prayer and a high-density desktop weekly accountability ledger.
 
 Always read the **live Post-MVP baseline docs** first before making architectural, schema, native, or UI decisions:
 1. `docs/baseline/system-map.md` — Verified current runtime topology, layered modules, and persistence inventory (`v2.5.0` baseline: 22 tables, 29 atomic RPCs, SSE + optional FCM realtime, Tauri v2 Desktop + Nix, Capacitor 8 Android).
@@ -38,7 +38,7 @@ Foundational product & design specs (original MVP reference):
   - `src/client/*` MUST NEVER import `src/server/*` or `next/*` (ESLint-enforced for Vite static native builds).
 - **Unified Transport & Auth Isolation:**
   - All client HTTP requests MUST go through `apiFetch` / `apiFetchJson` (`src/client/api/api-client.ts`) — never raw `fetchWithTimeout`.
-  - Native Bearer tokens MUST NEVER be stored in `localStorage` or `IndexedDB` (OS Keyring on Desktop; in-memory fallback only).
+  - Native Bearer tokens MUST NEVER be stored in `localStorage` or `IndexedDB` (OS Keyring on Desktop; hardware `AndroidKeyStore` AES-256-GCM on Android; fail-closed in-memory fallback only).
   - Browser & native clients NEVER talk directly to Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys; all 22 Postgres tables keep default-deny RLS and all 29 atomic RPCs stay `service_role`-only (`SECURITY INVOKER` + `SET search_path = ''`).
 - **Tauri v2 Desktop Security & Offline Scheduler (`src-tauri/` + `nix/`):**
   - Keep least-privilege split capabilities (`main` vs `alarm-popup`), per-origin OS Keyring isolation, Rust-authoritative offline alarm daemon + `rodio` natural audio, Ed25519 signed updater overlay strictly in `src-tauri/tauri.release.conf.json`, and pure-source Linux Nix packaging in `flake.nix` / `nix/package.nix`.
@@ -47,7 +47,7 @@ Foundational product & design specs (original MVP reference):
 - **UI, Accessibility & Audio:**
   - Enforce `docs/02b-anti-ai-slop-guide.md`, `docs/02-ux-design-system.md` §6, Dual Desktop (`1440px @ 125% DPI`) + Mobile (`360px @ 130%` font scale, `>= 44px` tap targets, `0px` horizontal overflow) parity, and **zero music / melodic audio**.
 - **Anti-Monolith & Modularity Guardrail:**
-  - Keep cohesive source modules around **200–450 LOC** (**soft cap: `600` LOC**, **hard cap: `900` LOC** for new/refactored `.ts`/`.tsx` files, excluding static i18n/template dictionaries, immutable SQL migrations, and frozen `ntfy-section.tsx`).
+  - Keep cohesive source modules around **200–450 LOC** (**soft cap: `600` LOC**, **hard cap: `900` LOC** for new/refactored `.ts`/`.tsx` files, excluding static i18n/template dictionaries and immutable SQL migrations).
   - Never append a new section, modal, workflow, or state domain into an existing file already over `600` LOC — extract a focused sub-component, hook, or service module instead.
   - Keep all business formulas, score weights, eligibility predicates, and adaptation rules **single-source-of-truth in `src/domain/*`** — never duplicate domain math in `src/client/*`, `src/server/*`, or Rust wrappers.
 - **Safe Verification Commands (Never Wipe Live Staging DB):**
@@ -68,12 +68,12 @@ Foundational product & design specs (original MVP reference):
   ```
   *(Uses the local `~/.ssh/config` `Host github-ahmedyasser332` entry — never store tokens, private keys, or personal server IPs in repo files.)*
 
-### Standard Release Commit, Push & Automatic Desktop GitHub Actions Tagging
+### Standard Release Commit, Push & Automatic Unified Release Tagging
 Whenever a versioned release (`vX.Y.Z`) is finalized and merged to `main`, execute the full release handoff automatically — **do NOT pause to ask permission before tagging and triggering GitHub Actions**:
 1. **5-Way Version Parity:** Verify exact identical `X.Y.Z` across `package.json`, `src/domain/changelog.ts` (`APP_VERSION`), `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` (+ `Cargo.lock`), and `android/app/build.gradle` (`versionName` + `versionCode = major*10000 + minor*100 + patch`).
 2. **Baseline & Repo Hygiene:** Sync `docs/baseline/*` (and `README.md` if user-facing) and verify `git status` has **ZERO** private/ignored files or secrets staged.
 3. **Commit & Push `main`:** Create a clear, scoped commit and push to `origin main`.
-4. **Auto-Tag & Trigger Desktop CI:** Immediately create and push the matching SemVer tag (`git tag vX.Y.Z` -> `git push origin vX.Y.Z`) to trigger `.github/workflows/desktop-release.yml` (builds signed Windows NSIS, Linux AppImage/deb, and macOS DMG/app artifacts into a Draft GitHub Release, then automatically verifies required signed assets + `latest.json` and publishes the release as `latest` once Windows and Linux succeed).
+4. **Auto-Tag & Trigger Unified Release CI:** Immediately create and push the matching SemVer tag (`git tag vX.Y.Z` -> `git push origin vX.Y.Z`) to trigger `.github/workflows/desktop-release.yml` (builds signed Windows NSIS, Linux AppImage/deb, and dual-flavor Android APKs into a Draft GitHub Release, then automatically verifies required signed assets, `latest.json`, `android-latest.json`, and the `aapt2` permission matrix before publishing as `latest`).
    - Never force-move or overwrite an already published release tag — always bump the patch version (`vX.Y.(Z+1)`) for subsequent fixes.
 
 ### Dual-Environment Deployment & Staging Data Protection
@@ -86,7 +86,7 @@ Whenever a versioned release (`vX.Y.Z`) is finalized and merged to `main`, execu
   - `*.rar`, `*.zip`, `*.xlsx`, or personal backup files,
   - `.env` or `.env.local` (only `.env.example` with placeholder values may be tracked),
   - Generated Service Worker outputs (`public/sw.js`, `public/sw-manifest.json`),
-  - Real `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, `CRON_SECRET`, `INVITE_CODE`, user passwords, `NTFY_TOPIC_URL`, signing private keys, personal server IPs, or SSH keys.
+  - Real `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, `CRON_SECRET`, `INVITE_CODE`, `FCM_PRIVATE_KEY`, `google-services.json`, `firebase-adminsdk.json`, `*.jks`, user passwords, signing private keys, personal server IPs, or SSH keys.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

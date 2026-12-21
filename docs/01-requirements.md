@@ -1,9 +1,11 @@
 # Stage 2: Requirements & Business Rules Specification — Mohasba Tracker v2
 
+> **Historical MVP Reference:** Original Gate 2 spec from `2026-11-20`. For live **`v2.5.0`** behaviour (including `MAGHRIB` rollover, `ntfy` retirement, Real-Time SSE/FCM, and Native Desktop/Android), see [docs/baseline/system-map.md](baseline/system-map.md) and [docs/baseline/invariants.md](baseline/invariants.md).
+
 **Status:** **GATE 2 APPROVED (2026-11-20)** — Transitioned to Stage 3 (UX / Interface Discovery)  
 **Governance Mode:** Strict (No Stage 4/5 Architecture/SQL or Production Code before Stage 3 UX Gate Sign-Off)  
 **Last Updated:** 2026-11-20  
-**Upstream Reference:** [docs/00-discovery-qa.md](file:///d:/Ahmed/Projects/mohasba/docs/00-discovery-qa.md) *(Gate 1 Approved 2026-11-20)*
+**Upstream Reference:** [docs/00-discovery-qa.md](00-discovery-qa.md) *(Gate 1 Approved 2026-11-20)*
 
 ---
 

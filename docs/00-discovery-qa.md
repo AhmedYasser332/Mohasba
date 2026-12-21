@@ -1,5 +1,7 @@
 # Phase 0 & Stage 1 — Discovery, 3-Dimensional Classification & Lifecycle Path
 
+> **Historical MVP Reference:** Original Gate 1 discovery spec from `2026-11-20`. For the live **`v2.5.0`** architecture, invariants, and decisions (including Docker-only VPS hosting, Native Desktop/Android, Real-Time SSE/FCM, Maghrib rollover, and `ntfy` retirement), see [docs/baseline/system-map.md](baseline/system-map.md), [docs/baseline/invariants.md](baseline/invariants.md), and [ADR-009](baseline/adrs/ADR-009-v25-realtime-maghrib-ntfy-retire-nix.md).
+
 **Status:** **GATE 1 APPROVED (2026-11-20)** — Transitioned to Stage 2 (Requirements & Business Rules)  
 **Governance Mode:** Strict  
 **Last Updated:** 2026-11-20  

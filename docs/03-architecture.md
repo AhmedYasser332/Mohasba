@@ -1,13 +1,15 @@
 # Stage 4: System Architecture & Design — Mohasba Tracker v2
 
+> **Historical MVP Reference:** Original Gate 4 architecture spec from `2026-11-21`. Superseded for live runtime topology (`v2.5.0` Node.js 22 Docker-only VPS, Tauri v2 + Nix, Capacitor 8 Android, SSE/FCM, and `ntfy` retirement) by [docs/baseline/system-map.md](baseline/system-map.md), [docs/baseline/invariants.md](baseline/invariants.md), and `docs/baseline/adrs/ADR-001..009`.
+
 **Status:** **GATE 4 APPROVED (2026-11-21)** — Transitioned to Stage 5 (Data, Interfaces & Security)  
 **Governance Mode:** Strict (Architecture & ADRs only; Stage 5 covers SQL DDL, RPC & API contracts; zero production code until Stage 7)  
 **Architecture Style:** **Right-Sized Personal Open-Source Modular Monolith** (Next.js App Router + Server-Only Supabase Postgres + Offline-First Client PWA)  
 **Last Updated:** 2026-11-21  
 **Upstream References:**
-- [docs/00-discovery-qa.md](file:///d:/Ahmed/Projects/mohasba/docs/00-discovery-qa.md) *(Gate 1 Approved)*
-- [docs/01-requirements.md](file:///d:/Ahmed/Projects/mohasba/docs/01-requirements.md) *(Gate 2 Approved — see Section 8 for bounded §7.1 simplification)*
-- [docs/02-ux-design-system.md](file:///d:/Ahmed/Projects/mohasba/docs/02-ux-design-system.md) *(Gate 3 Approved)*
+- [docs/00-discovery-qa.md](00-discovery-qa.md) *(Gate 1 Approved)*
+- [docs/01-requirements.md](01-requirements.md) *(Gate 2 Approved — see Section 8 for bounded §7.1 simplification)*
+- [docs/02-ux-design-system.md](02-ux-design-system.md) *(Gate 3 Approved)*
 
 ---
 

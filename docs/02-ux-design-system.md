@@ -1,11 +1,13 @@
 # Stage 3: UX & Design System Specification — Mohasba Tracker v2
 
+> **Historical MVP Reference:** Original Gate 3 design spec from `2026-11-20`. Core *Al-Mizan Al-Ma'dani* tokens and Section 6 polish rules remain active; for live **`v2.5.0`** UI surfaces (`notifications-section.tsx`, CompactNow, Android Glance widgets), see [docs/baseline/system-map.md](baseline/system-map.md).
+
 **Status:** **GATE 3 APPROVED (2026-11-20)** — Transitioned to Stage 4 (System Architecture), with Section 6 polish conditions locked for Stage 7 Production UI  
 **Governance Mode:** Strict (Exploratory static HTML mock only; zero production Next.js/Supabase code until Gate 3–6 approval)  
 **Design Mode:** **Operate Mode** (`/impeccable` `operate.md` + `/frontend-design` anti-slop discipline)  
 **Last Updated:** 2026-11-20  
-**Upstream Reference:** [docs/01-requirements.md](file:///d:/Ahmed/Projects/mohasba/docs/01-requirements.md) *(Gate 2 Approved 2026-11-20)*  
-**Anti-AI-Slop Standards & Checklist:** [docs/02b-anti-ai-slop-guide.md](file:///d:/Ahmed/Projects/mohasba/docs/02b-anti-ai-slop-guide.md)
+**Upstream Reference:** [docs/01-requirements.md](01-requirements.md) *(Gate 2 Approved 2026-11-20)*  
+**Anti-AI-Slop Standards & Checklist:** [docs/02b-anti-ai-slop-guide.md](02b-anti-ai-slop-guide.md)
 
 ---
 

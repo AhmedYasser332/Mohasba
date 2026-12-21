@@ -1,13 +1,15 @@
 # Stage 5: Data Model, Interfaces & Security Specification — Mohasba Tracker v2
 
+> **Historical MVP Reference:** Original Gate 5 spec from `2026-11-21`. For the live **`v2.5.0`** persistence inventory (22 default-deny RLS tables, 29 `service_role`-only atomic RPCs across `0001`–`0018`), see [docs/baseline/system-map.md](baseline/system-map.md) and [docs/baseline/invariants.md](baseline/invariants.md).
+
 **Status:** **GATE 5 APPROVED (2026-11-21)** — Transitioned to Stage 6 (Implementation Planning)  
 **Governance Mode:** Strict (SQL Schema Spec, RPC & API Contracts, Security Checklist only; zero production code files created until Stage 7 after Gate 6 approval)  
 **Last Updated:** 2026-11-21  
 **Upstream References:**
-- [docs/01-requirements.md](file:///d:/Ahmed/Projects/mohasba/docs/01-requirements.md) *(Gate 2 Approved)*
-- [docs/02-ux-design-system.md](file:///d:/Ahmed/Projects/mohasba/docs/02-ux-design-system.md) *(Gate 3 Approved)*
-- [docs/03-architecture.md](file:///d:/Ahmed/Projects/mohasba/docs/03-architecture.md) *(Gate 4 Approved)*
-- [docs/04b-sql-vs-app-best-practices.md](file:///d:/Ahmed/Projects/mohasba/docs/04b-sql-vs-app-best-practices.md) *(SQL vs. App Boundary Guide)*
+- [docs/01-requirements.md](01-requirements.md) *(Gate 2 Approved)*
+- [docs/02-ux-design-system.md](02-ux-design-system.md) *(Gate 3 Approved)*
+- [docs/03-architecture.md](03-architecture.md) *(Gate 4 Approved)*
+- [docs/04b-sql-vs-app-best-practices.md](04b-sql-vs-app-best-practices.md) *(SQL vs. App Boundary Guide)*
 
 ---
 

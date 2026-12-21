@@ -8,7 +8,7 @@ Mohasba Tracker v2 (`v2.5.0`) is an open-source, self-hostable, offline-first Ar
 
 The `الآن` (Now) screen writes directly to local IndexedDB (`idb`) in under `50ms` with a 5-second undo bar, then drains changes through an offline outbox that uses frozen-on-send `mutation_id` and causal `parent_mutation_id` fields so edits survive flaky connections and cross-tab activity. A template-stamped Service Worker caches the application shell, self-hosted `Readex Pro` fonts, and bundled natural alert sounds so reloads and deep links continue working without network access.
 
-On desktop, the weekly ledger (`الجدول الأسبوعي`) switches between Standard Mode (`العرض المريح`) and zero-scroll side-by-side One-Glance Mode (`نظرة واحدة`), paired with a collapsible RTL sidebar (`Ctrl+I` / `Ctrl+ه`) and per-device crosshair customisation covering mode, opacity (`20%` to `220%`), motion, and period-column highlights. Inside the Now screen, you can navigate actions with the arrow keys, log states directly via `1`, `Space`, `2`, `3`, `4`, `X`, and `Enter`, or trigger customisable bulk shortcuts (`Alt+M` for mosque completion and `Alt+A` for finishing the entire period, which includes percentage-tracked actions by default unless you opt into excluding them in Settings). On mobile viewports down to `360px`, the weekly view switches to compact 7-day cards with touch-sized controls, while Settings switches to a vertical drill-down home list paired with Arabic setting-level search and contextual advanced drawers.
+On desktop, the weekly ledger (`الجدول الأسبوعي`) switches between Standard Mode (`العرض المريح`) and zero-scroll side-by-side One-Glance Mode (`نظرة واحدة`), paired with a collapsible RTL sidebar (`Ctrl+I`, matched by physical key across Arabic and English layouts) and per-device crosshair customisation covering mode, opacity (`20%` to `220%`), motion, and period-column highlights. Inside the Now screen, you can navigate actions with the arrow keys, log states directly via `1`, `Space`, `2`, `3`, `4`, `X`, and `Enter`, or trigger customisable bulk shortcuts (`Alt+M` for mosque completion and `Alt+A` for finishing the entire period, which includes percentage-tracked actions by default unless you opt into excluding them in Settings). On mobile viewports down to `360px`, the weekly view switches to compact 7-day cards with touch-sized controls, while Settings switches to a vertical drill-down home list paired with Arabic setting-level search and contextual advanced drawers.
 
 ### Prayer engine, Hijri calendar, and Qadaa
 
@@ -30,7 +30,7 @@ Setting `OWNER_USERNAME` unlocks a privacy-preserving Owner Panel (`إدارة �
 
 ## Desktop app (Tauri v2)
 
-Mohasba Tracker ships a standalone native desktop app (`src-tauri/`) for Windows, Linux, and macOS built on top of the shared Vite native bundle (`dist-native/`) and a Rust background daemon, packaged with the unified Al-Mizan icon and bilingual Windows Start Menu shortcuts (`Mohasba` and `جدول المحاسبة`). It stores session credentials per server origin in the OS Keyring (falling back to fail-closed RAM storage with a visible notice if the keyring is unavailable), handles Google sign-in via a local loopback PKCE listener, and keeps running quietly in the System Tray with a privacy-first neutral status tooltip (showing only remaining task counts and time left, never deed or period titles), quick timers, and customisable global hotkeys (`Ctrl+Alt+M` to toggle or expand the app, `Ctrl+Alt+N` for the Now view, and `Ctrl+Alt+G` for One-Glance mode).
+Mohasba Tracker ships a standalone native desktop app (`src-tauri/`) for Windows, Linux, and macOS built on top of the shared Vite native bundle (`dist-native/`) and a Rust background daemon, packaged with the unified Al-Mizan icon and bilingual Windows Start Menu shortcuts (`Mohasba` and `جدول المحاسبة`). It stores session credentials per server origin in the OS Keyring (falling back to fail-closed RAM storage with a visible notice if the keyring is unavailable), handles Google sign-in via a local loopback PKCE listener, and keeps running quietly in the System Tray with a privacy-first neutral status tooltip (showing only remaining task counts and time left, never deed or period titles), quick timers, and four customisable toggle global hotkeys (`Ctrl+Alt+M` to toggle or restore the app, `Ctrl+Alt+N` for the Now view, `Ctrl+Alt+G` for fullscreen One-Glance mode, and `Ctrl+Alt+,` for Qadaa).
 
 For fast street-style logging on desktop, the Now view supports a stateful Compact Floating overlay (`440x660` default, Always on Top, optional auto-hide on blur, independent saved window position) that remembers whether you prefer compact or full mode on your next `Ctrl+Alt+N`, alongside persisted UI zoom (`70%` to `175%` via `Ctrl + / - / 0` or `Ctrl+Wheel`), `F11` fullscreen, smart `Esc` precedence, and automatic first-unlogged keyboard focus. Its offline Rust scheduler evaluates the 14-day alarm snapshot every second in UTC, detects OS idle and lock state to suppress or downgrade alerts when you are away, plays natural audio via `rodio`, and opens a non-activating mini alarm popup (`420x340`) without stealing focus from whatever you are typing. Signed background updates verify Ed25519 signatures from GitHub Releases before staging and installing cleanly.
 
@@ -79,15 +79,15 @@ If you fork this repository and want to publish signed releases from your own Gi
    ```
 2. Paste the contents of `mohasba.key.pub` into `plugins.updater.pubkey` inside [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json), update the `endpoints` URL to point to your fork, and commit the change to `main`.
 3. Add `TAURI_SIGNING_PRIVATE_KEY` (the full contents of `mohasba.key`) and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (only if you set a password) under your repository's **Settings -> Secrets and variables -> Actions**.
-4. Tag and push a release matching the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `android/app/build.gradle` (plus exact `versionCode = major * 10000 + minor * 100 + patch`), and `src/domain/changelog.ts` (for example `git tag v2.4.0 && git push origin v2.4.0`) to trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds Desktop + Android bundles, verifies signed assets, `latest.json`, `android-latest.json`, and the `aapt2` per-flavor APK permission matrix, and publishes the GitHub Release automatically.
-5. For rollback, keep in mind that Tauri's updater only installs versions strictly newer than the installed build (`installed < latest`). Reverting or editing `latest.json` stops new clients from downloading a faulty build, whereas rolling back machines that already upgraded requires publishing a higher patch release (for example `v2.4.1`) containing the fix or revert.
+4. Tag and push a release matching the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `android/app/build.gradle` (plus exact `versionCode = major * 10000 + minor * 100 + patch`), and `src/domain/changelog.ts` (for example `git tag v2.5.0 && git push origin v2.5.0`) to trigger [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds Desktop + Android bundles, verifies signed assets, `latest.json`, `android-latest.json`, and the `aapt2` per-flavor APK permission matrix, and publishes the GitHub Release automatically.
+5. For rollback, keep in mind that Tauri's updater only installs versions strictly newer than the installed build (`installed < latest`). Reverting or editing `latest.json` stops new clients from downloading a faulty build, whereas rolling back machines that already upgraded requires publishing a higher patch release (for example `v2.5.1`) containing the fix or revert.
 
 ## Android app (Capacitor 8 + Jetpack Glance)
 
 Mohasba Tracker also ships a native Android app (`android/`, `minSdk 24`, `targetSdk 36`) sharing the exact Vite static bundle (`dist-native/`) with native Kotlin security, widgets, and alarms:
 
 - **Hardware security & sign-in:** Encrypts per-origin Bearer tokens in hardware-backed `AndroidKeyStore` AES-256-GCM + DataStore (fail-closed to RAM if invalidated, excluded from Android cloud backup and device transfer), supports Chrome Custom Tabs PKCE Google OAuth (`mohasba://oauth/callback`), Edge-to-Edge safe areas, hardware back-button LIFO navigation, and optional tactile haptics.
-- **Interactive home-screen widgets (`Jetpack Glance`):** Ships a resizable `4×2` Quick-Log widget (one-tap offline `✓`, `🕌 تم المسجد`, `✓ تم الكل`, percentage deep-link into `الآن`, and Anti-Riyaa privacy toggle) and a privacy-first `2×2` Compact Status widget with a native `<Chronometer>` countdown, backed by `WorkManager` background sync and a `0`-DB-hit `304` `ETag` snapshot cache (`/api/widget/snapshot`).
+- **Interactive home-screen widgets (`Jetpack Glance`) & real-time sync:** Ships a resizable `4×2` Quick-Log widget (with `X / Y` progress bar, one-tap offline `✓`, `🕌 تم المسجد`, `✓ تم الكل`, direct single-flight `↻` refresh, percentage deep-link into `الآن`, and Anti-Riyaa privacy toggle) and a privacy-first `2×2` Compact Status widget with a native `<Chronometer>` countdown, backed by `WidgetSyncRunner`, `WorkManager` background sync, a `0`-DB-hit `304` `ETag` snapshot cache (`/api/widget/snapshot`), live SSE updates inside the app, and optional silent FCM wakeups (`sync`, `alarm_ack`, and quiet zero-music announcements).
 - **Doze-resistant & Direct-Boot offline alarms:** Arms exact alarms (`setAlarmClock` for ringing alarms, `setExactAndAllowWhileIdle` for gentle chimes) from a zero-PII Device-Encrypted mirror after overnight reboots, strictly enforces zero music across every notification channel and `MediaPlayer`, downgrades to vibrate during phone calls, ramps volume gently over 15 seconds, and coordinates across Desktop and Android via **Desktop-First Priority Grace Delay** (default `15s` online, `0s` offline) and **`Synced Dismiss`** (`/api/alarms/ack`).
 - **Dual distribution flavours & SHA-256 self-updater:** The `github` flavour includes `USE_EXACT_ALARM`, battery-optimisation request shortcut, and an in-app SHA-256 verified APK updater (validating HTTPS and GitHub hosts on every redirect hop). The `play` flavour omits all restricted permissions (`SCHEDULE_EXACT_ALARM` only, no-op updater) and is verified automatically in CI via `aapt2 dump permissions`.
 
@@ -103,7 +103,7 @@ To sign release APKs in GitHub Actions, generate a permanent release keystore ou
 
 ## Architecture and portability
 
-The codebase is organised as a layered modular monolith with strict one-way boundaries so the same pure TypeScript domain logic drives web, desktop, and future mobile targets:
+The codebase is organised as a layered modular monolith with strict one-way boundaries so the same pure TypeScript domain logic drives web, desktop, and Android targets:
 
 - `src/domain/*` contains 100% pure TypeScript with zero imports from `react`, `next/*`, `@supabase/*`, the DOM, or Node-only APIs, covering the prayer engine, Hijri calendar, 5-state lifecycle, conflict resolution, Qadaa, target evolution, analytics, and the 14-day alarm/quiet-window scheduler.
 - `src/server/*` and `src/app/api/*` target standard **Node.js 22 Docker** (`Next.js 16` App Router with `output: 'standalone'`) talking to Supabase PostgreSQL over HTTP, with zero Vercel or edge-runtime lock-in.
@@ -117,7 +117,7 @@ For a deeper technical inventory of tables, RPCs, modules, and invariants, see [
 
 ### 1. Create a Supabase project and run migrations
 
-When creating your free Supabase project, set **Enable Data API** to `ON`, **Grant API access to new tables automatically** to `OFF`, and **Enable Row Level Security (RLS) on new tables automatically** to `ON`. Then open the **SQL Editor** and execute all 17 migrations in exact numerical order:
+When creating your free Supabase project, set **Enable Data API** to `ON`, **Grant API access to new tables automatically** to `OFF`, and **Enable Row Level Security (RLS) on new tables automatically** to `ON`. Then open the **SQL Editor** and execute all 18 migrations in exact numerical order:
 
 1. [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) (core workspace tables, `commit_sync_batch`, `trim_audit_logs_if_needed`, default-deny RLS, and privilege lockdown)
 2. [`supabase/migrations/0002_ux_preferences.sql`](supabase/migrations/0002_ux_preferences.sql) (UX preferences, `enter_key_mode`, `keyboard_shortcuts`, and per-user `ntfy` columns)
@@ -136,8 +136,9 @@ When creating your free Supabase project, set **Enable Data API** to `ON`, **Gra
 15. [`supabase/migrations/0015_v23_alarm_controls.sql`](supabase/migrations/0015_v23_alarm_controls.sql) (additive `target_devices`, `max_snoozes`, and `follow_up_check_min` columns and single-overload RPC updates)
 16. [`supabase/migrations/0016_v231_bulk_done_percentage_setting.sql`](supabase/migrations/0016_v231_bulk_done_percentage_setting.sql) (additive `exclude_percentage_from_bulk_done` preference on `app_settings`)
 17. [`supabase/migrations/0017_v24_android_widget_and_alarm_acks.sql`](supabase/migrations/0017_v24_android_widget_and_alarm_acks.sql) (`alarm_acks` default-deny RLS table + `upsert_alarm_ack_atomic` and `cleanup_expired_alarm_acks_atomic` RPCs for cross-device `Synced Dismiss`)
+18. [`supabase/migrations/0018_v25_maghrib_ntfy_retire_fcm.sql`](supabase/migrations/0018_v25_maghrib_ntfy_retire_fcm.sql) (`MAGHRIB` day-rollover check constraint, permanent drop of legacy `ntfy` columns/index, `device_tokens` FCM columns & partial unique index, `announcements.fcm_broadcasted_at`, and atomic `register_device_push_token_atomic` RPC)
 
-After applying all 17 files, check **Database -> Advisors** in the Supabase Dashboard to confirm there are zero exposed-table warnings.
+After applying all 18 files, check **Database -> Advisors** in the Supabase Dashboard to confirm there are zero exposed-table warnings.
 
 ### 2. Configure environment variables
 
@@ -164,6 +165,8 @@ Optional feature variables:
 - `OWNER_USERNAME`: lowercase username granted access to the Owner Panel (`إدارة السيرفر`).
 - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: enable optional Sign in with Google for web and native clients (register `${APP_URL}/api/auth/google/callback` in Google Cloud Console).
 - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` (`mailto:...` or `https://...`): enable native Web Push reminders (generate keys with `npm run generate:vapid`).
+- `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, and `FCM_PRIVATE_KEY`: enable optional zero-dependency Firebase Cloud Messaging HTTP v1 silent wakeups (`sync`, `alarm_ack`) and quiet announcements for Android devices (omit all three to run completely Firebase-free).
+- `SUPPORT_URL`: optional support/contact link shown in the app footer and legal modal.
 - `NATIVE_EXTRA_CORS_ORIGINS`: optional comma-separated extra origins for custom Vite or Tauri dev hosts (standard Tauri and Capacitor origins are allowed automatically).
 - `MIN_CLIENT_VERSION`: optional runtime override for the minimum native client SemVer allowed on mutating API calls (defaults to `2.2.0`).
 - `CLOUDFLARE_TUNNEL_TOKEN`: optional tunnel token used when deploying with the `tunnel` Docker Compose profile.
@@ -224,13 +227,14 @@ The single official hosting target is Docker (`node:22-alpine`) bound to `127.0.
    AGE_RECIPIENT="age1..."
    RCLONE_REMOTE="mohasba-crypt:mohasba-backups"
    ```
-3. Install the cron entries from [`deploy/crontab.example`](deploy/crontab.example) (`sudo crontab -e`) to run `POST http://127.0.0.1:3000/api/cron/tick` every 10 minutes (Web Push and `ntfy` reminders, DB-leased cron coordination, and daily maintenance pruning) and [`scripts/backup-supabase.sh`](scripts/backup-supabase.sh) daily at `03:15 UTC` with `gzip -t` integrity checks and encrypted off-VPS rotation.
+3. Install the cron entries from [`deploy/crontab.example`](deploy/crontab.example) (`sudo crontab -e`) to run `POST http://127.0.0.1:3000/api/cron/tick` every 10 minutes (Web Push reminders, DB-leased cron coordination, and daily maintenance pruning) and [`scripts/backup-supabase.sh`](scripts/backup-supabase.sh) daily at `03:15 UTC` with `gzip -t` integrity checks and encrypted off-VPS rotation.
 
 ## Roadmap
 
 - `v2.3.x` (shipped): Web PWA, Shared Native Foundation (`v2.2`), and standalone Tauri v2 Desktop App with offline Rust alarms, Compact Floating overlay, System Tray, global hotkeys, and signed Ed25519 updates.
-- `v2.4.0` (shipped): Capacitor 8 Android app with `Jetpack Glance` interactive widgets, Doze & Direct-Boot offline alarms, cross-device `Synced Dismiss`, hardware Keystore auth, and dual-flavour signed APK releases.
-- `v2.5` (next): Retire legacy `ntfy` reminder plumbing once both desktop and Android native alarm daemons have settled in daily use.
+- `v2.4.x` (shipped): Capacitor 8 Android app with `Jetpack Glance` interactive widgets, Doze & Direct-Boot offline alarms, cross-device `Synced Dismiss`, hardware Keystore auth, interactive guided tour, 4-hotkey desktop toggles, and dual-flavour signed APK releases.
+- `v2.5.0` (shipped): Real-Time Sync engine (SSE + optional silent FCM wakeups), `MAGHRIB` night-first day rollover, permanent `ntfy` retirement, Android widget UI overhaul with direct `↻` refresh, mobile Google OAuth stability & open-mode auto-signup, and official Linux Nix/NixOS packaging.
+- `v2.6` (next): Analytics v2 (week-over-week deltas, 30–90 day activity heatmap, notes journal) and guided Weekly Muhasabah (`المراجعة الأسبوعية`).
 
 ## Licence
 
