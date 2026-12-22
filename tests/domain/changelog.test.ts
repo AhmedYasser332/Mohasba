@@ -10,13 +10,13 @@ import {
 } from '@/domain';
 
 describe('domain/changelog', () => {
-  it('defines APP_VERSION 2.5.0 and structured 2.5.x..2.0.0 releases', () => {
-    expect(APP_VERSION).toBe('2.5.0');
-    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(20);
+  it('defines APP_VERSION 2.5.1 and structured 2.5.x..2.0.0 releases', () => {
+    expect(APP_VERSION).toBe('2.5.1');
+    expect(CHANGELOG_RELEASES.length).toBeGreaterThanOrEqual(21);
 
     const latest = CHANGELOG_RELEASES[0];
-    expect(latest?.version).toBe('2.5.0');
-    expect(latest?.kind).toBe('minor');
+    expect(latest?.version).toBe('2.5.1');
+    expect(latest?.kind).toBe('patch');
     expect(latest?.highlights.length).toBeGreaterThan(0);
 
     const v210 = CHANGELOG_RELEASES.find((r) => r.version === '2.1.0');
@@ -81,13 +81,24 @@ describe('domain/changelog', () => {
     ).toBe(false);
 
     const minorRelease = CHANGELOG_RELEASES.find((r) => r.version === '2.1.0');
+    const v250Minor = CHANGELOG_RELEASES.find((r) => r.version === '2.5.0');
 
-    // Current latest release (2.5.0) is a minor release -> auto-pops What's New modal once per user
+    // Current latest release (2.5.1) is a patch release -> never auto-pops What's New modal
+    expect(
+      shouldShowWhatsNewModal({
+        lastSeenVersion: '2.5.0',
+        onboardingCompleted: true,
+        tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
+      }),
+    ).toBe(false);
+
+    // Minor release (2.5.0) auto-pops What's New modal once per user
     expect(
       shouldShowWhatsNewModal({
         lastSeenVersion: '2.4.2',
         onboardingCompleted: true,
         tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
+        latestRelease: v250Minor,
       }),
     ).toBe(true);
 
@@ -96,6 +107,7 @@ describe('domain/changelog', () => {
         lastSeenVersion: '2.5.0',
         onboardingCompleted: true,
         tutorialCompletedAt: '2026-11-20T10:00:00.000Z',
+        latestRelease: v250Minor,
       }),
     ).toBe(false);
 
@@ -177,6 +189,7 @@ describe('domain/changelog', () => {
     expect(hasUnreadChangelog('2.4.0')).toBe(true);
     expect(hasUnreadChangelog('2.4.1')).toBe(true);
     expect(hasUnreadChangelog('2.4.2')).toBe(true);
-    expect(hasUnreadChangelog('2.5.0')).toBe(false);
+    expect(hasUnreadChangelog('2.5.0')).toBe(true);
+    expect(hasUnreadChangelog('2.5.1')).toBe(false);
   });
 });

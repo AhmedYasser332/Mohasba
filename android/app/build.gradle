@@ -13,8 +13,8 @@ android {
         applicationId "me.medolingo.mohasba.android"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 20500
-        versionName "2.5.0"
+        versionCode 20501
+        versionName "2.5.1"
         buildConfigField "boolean", "FCM_ENABLED", hasGoogleServices ? "true" : "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -40,6 +40,12 @@ android {
         sourceSets {
             main {
                 java.srcDirs += ['src/fcmEnabled/java']
+            }
+            debug {
+                manifest.srcFile 'src/fcmEnabled/debug/AndroidManifest.xml'
+            }
+            release {
+                manifest.srcFile 'src/fcmEnabled/release/AndroidManifest.xml'
             }
         }
     } else {
@@ -141,11 +147,6 @@ dependencies {
 apply from: 'capacitor.build.gradle'
 
 if (hasGoogleServices) {
-    androidComponents {
-        onVariants(selector().all()) { variant ->
-            variant.sources.manifests.addStaticManifestFile('src/fcmEnabled/AndroidManifest.xml')
-        }
-    }
     apply plugin: 'com.google.gms.google-services'
 } else {
     logger.info("google-services.json not found — building FOSS variant without Firebase Messaging.")

@@ -1,6 +1,6 @@
 # Mohasba Tracker v2 (`جدول المحاسبة`)
 
-Mohasba Tracker v2 (`v2.5.0`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app, native desktop application (`Tauri v2`, including official Linux Nix/NixOS packaging), and native Android application (`Capacitor 8` + `Jetpack Glance` widgets + optional silent FCM wakeups) for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
+Mohasba Tracker v2 (`v2.5.1`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app, native desktop application (`Tauri v2`, including official Linux Nix/NixOS packaging), and native Android application (`Capacitor 8` + `Jetpack Glance` widgets + optional silent FCM wakeups) for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
 
 ## What Mohasba does
 
@@ -233,7 +233,7 @@ The single official hosting target is Docker (`node:22-alpine`) bound to `127.0.
 
 - `v2.3.x` (shipped): Web PWA, Shared Native Foundation (`v2.2`), and standalone Tauri v2 Desktop App with offline Rust alarms, Compact Floating overlay, System Tray, global hotkeys, and signed Ed25519 updates.
 - `v2.4.x` (shipped): Capacitor 8 Android app with `Jetpack Glance` interactive widgets, Doze & Direct-Boot offline alarms, cross-device `Synced Dismiss`, hardware Keystore auth, interactive guided tour, 4-hotkey desktop toggles, and dual-flavour signed APK releases.
-- `v2.5.0` (shipped): Real-Time Sync engine (SSE + optional silent FCM wakeups), `MAGHRIB` night-first day rollover, permanent `ntfy` retirement, Android widget UI overhaul with direct `↻` refresh, mobile Google OAuth stability & open-mode auto-signup, and official Linux Nix/NixOS packaging.
+- `v2.5.x` (shipped): Real-Time Sync engine (SSE + optional silent FCM wakeups), `MAGHRIB` night-first day rollover, permanent `ntfy` retirement, Android widget UI overhaul with direct `↻` refresh, mobile Google OAuth stability & open-mode auto-signup, and official Linux Nix/NixOS packaging.
 - `v2.6` (next): Analytics v2 (week-over-week deltas, 30–90 day activity heatmap, notes journal) and guided Weekly Muhasabah (`المراجعة الأسبوعية`).
 
 ## Licence

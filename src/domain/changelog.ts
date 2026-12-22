@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.5.0' as const;
+export const APP_VERSION = '2.5.1' as const;
 
 /**
  * Minimum native client semver allowed to send mutating requests (`/api/sync`, CRUD, import).
@@ -72,6 +72,28 @@ export interface ChangelogRelease {
 }
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: '2.5.1',
+    date: '2026-12-22',
+    kind: 'patch',
+    title: 'إصلاح دمج ملف AndroidManifest لحزم FCM الموقّعة في خط إصدار أندرويد',
+    summary:
+      'إصدار صيانة سريع يُصلح تعارض Android Lint في AGP 8.13 عند بناء حزم أندرويد الموقّعة مع تفعيل إشعارات FCM الصامتة (باستبدال addStaticManifestFile القياسي بـ sourceSets منفصلة لـ debug وrelease)، ليكتمل النشر الموحّد لإصدار 2.5 على سطح المكتب وأندرويد.',
+    highlights: [
+      'استبدال حقن addStaticManifestFile بمسارات sourceSets قياسية منفصلة (fcmEnabled/debug وfcmEnabled/release) لضمان نجاح Android Lint مع الحفاظ على بناء FOSS النظيف دون Firebase',
+      'نشر الحزم الموقّعة الرسمية لسطح المكتب وأندرويد (مع تفعيل تحديثات الويدجت الفورية عبر FCM) كأحدث إصدار (Latest)',
+    ],
+    sections: {
+      new: [],
+      improved: [],
+      fixed: [
+        {
+          area: 'بناء وفحص حزم أندرويد الموقّعة (FCM)',
+          text: 'إصلاح خطأ Android Lint في AGP 8.13 (ForegroundServiceType shadowing) عند تفعيل google-services.json عبر نقل تسجيل MohasbaFirebaseMessagingService إلى sourceSets القياسية لـ debug وrelease دون التأثير على حزمة FOSS.',
+        },
+      ],
+    },
+  },
   {
     version: '2.5.0',
     date: '2026-12-21',
