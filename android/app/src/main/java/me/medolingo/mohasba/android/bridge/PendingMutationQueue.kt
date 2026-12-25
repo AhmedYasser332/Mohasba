@@ -268,6 +268,31 @@ object PendingMutationQueue {
         summary
     }
 
+    suspend fun markAttentionNeeded(
+        context: Context,
+        serverOrigin: String,
+        userId: String,
+        mutationIds: Set<String>,
+    ) = queueMutex.withLock {
+        if (mutationIds.isEmpty()) return@withLock
+        val normOrigin = normalizeOrigin(serverOrigin)
+        val cleanUser = userId.trim()
+        val file = queueFile(context)
+        val items = readQueueFromFile(file)
+        var changed = false
+        val iterator = items.listIterator()
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            if (item.serverOrigin == normOrigin && item.userId == cleanUser && item.mutationId in mutationIds && !item.attentionNeeded) {
+                iterator.set(item.copy(attentionNeeded = true))
+                changed = true
+            }
+        }
+        if (changed) {
+            writeQueueToFile(file, items)
+        }
+    }
+
     suspend fun clearScope(
         context: Context,
         serverOrigin: String,

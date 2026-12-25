@@ -12,6 +12,7 @@ interface DesktopSidebarRailProps {
   currentUser: AuthUser | null;
   signingOut: boolean;
   feedbackEnabled?: boolean;
+  feedbackUnreadCount?: number;
   onCollapseSidebar: () => void;
   onNavigate: (view: AppView) => void;
   onOpenShortcutsHelp: () => void;
@@ -25,6 +26,7 @@ export function DesktopSidebarRail({
   currentUser,
   signingOut,
   feedbackEnabled = false,
+  feedbackUnreadCount = 0,
   onCollapseSidebar,
   onNavigate,
   onOpenShortcutsHelp,
@@ -108,11 +110,14 @@ export function DesktopSidebarRail({
         {feedbackEnabled && onOpenFeedback && (
           <button
             type="button"
-            className="btn min-h-[44px]"
+            className="btn min-h-[44px] flex items-center justify-between gap-2"
             data-testid="sidebar-feedback-btn"
             onClick={onOpenFeedback}
           >
             <span>إبلاغ / اقتراح</span>
+            {feedbackUnreadCount > 0 && (
+              <span className="count-chip alert nums">{feedbackUnreadCount}</span>
+            )}
           </button>
         )}
         <button

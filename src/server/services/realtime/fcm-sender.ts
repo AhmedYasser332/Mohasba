@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { isFcmConfigured, type RuntimeConfig } from '../../config';
 import { fetchAllRangePages } from '../../db/pagination';
 import { createServerSupabaseClient } from '../../db/supabase';
+import { getLiveRuntimeLimits } from '../runtime-policy-cache';
 import type { AlarmAckAction } from '../widget-cache';
 
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -12,8 +13,8 @@ const SYNC_DEBOUNCE_MS = 2_000;
 const NO_FCM_CACHE_TTL_MS = 5 * 60_000;
 const NO_FCM_CACHE_MAX = 5_000;
 const HOURLY_WINDOW_MS = 60 * 60_000;
-const HOURLY_SOFT_HIGH_CAP = 15;
-const HOURLY_HARD_CAP = 30;
+const DEFAULT_HOURLY_SOFT_HIGH_CAP = 40;
+const DEFAULT_HOURLY_HARD_CAP = 100;
 const MAX_PENDING_SYNC_USERS = 2_000;
 const MAX_HOURLY_BUCKETS = 5_000;
 const FCM_REQUEST_TIMEOUT_MS = 5_000;
@@ -195,8 +196,11 @@ async function fetchGoogleAccessToken(
 
 function consumeHourlyFcmQuota(
   userId: string,
+  caps?: { softHighCap?: number; hardCap?: number },
   nowMs: number = Date.now(),
 ): { allowed: boolean; priority: 'high' | 'normal' } {
+  const softCap = Math.max(1, caps?.softHighCap ?? DEFAULT_HOURLY_SOFT_HIGH_CAP);
+  const hardCap = Math.max(softCap, caps?.hardCap ?? DEFAULT_HOURLY_HARD_CAP);
   const state = getFcmState();
   const existing = state.hourlyCounters.get(userId);
   if (!existing || existing.resetAtMs <= nowMs) {
@@ -208,14 +212,14 @@ function consumeHourlyFcmQuota(
     );
     return { allowed: true, priority: 'high' };
   }
-  if (existing.count >= HOURLY_HARD_CAP) {
+  if (existing.count >= hardCap) {
     return { allowed: false, priority: 'normal' };
   }
   existing.count += 1;
   setBoundedMap(state.hourlyCounters, userId, existing, MAX_HOURLY_BUCKETS);
   return {
     allowed: true,
-    priority: existing.count > HOURLY_SOFT_HIGH_CAP ? 'normal' : 'high',
+    priority: existing.count > softCap ? 'normal' : 'high',
   };
 }
 
@@ -310,6 +314,11 @@ async function sendSingleFcmMessage(params: {
   }
 
   const errText = await res.text().catch(() => '');
+  console.warn('[Mohasba] FCM send failed:', {
+    status: res.status,
+    deviceIdPrefix: params.deviceTokenId.slice(0, 8),
+    permanentInvalid: isTokenPermanentlyInvalid(res.status, errText),
+  });
   if (isTokenPermanentlyInvalid(res.status, errText)) {
     await pruneStaleFcmToken(
       params.supabase,
@@ -391,7 +400,14 @@ async function executeUserSyncPing(
   if (targets.length === 0) return 0;
 
   // Consume hourly quota ONLY when at least one non-source device will actually be woken
-  const quota = consumeHourlyFcmQuota(pending.userId);
+  const { limits } = await getLiveRuntimeLimits({
+    supabase,
+    config: pending.config,
+  });
+  const quota = consumeHourlyFcmQuota(pending.userId, {
+    softHighCap: limits.fcm_hourly_soft_high_cap,
+    hardCap: limits.fcm_hourly_hard_cap,
+  });
   if (!quota.allowed) return 0;
 
   let sent = 0;

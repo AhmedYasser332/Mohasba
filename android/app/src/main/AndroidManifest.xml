@@ -56,6 +56,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Dedicated FileProvider for CSV / JSON Export Sharing (shared across github & play flavors) -->
+        <provider
+            android:name=".ExportFileProvider"
+            android:authorities="${applicationId}.exports.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/export_file_paths" />
+        </provider>
+
         <!-- Jetpack Glance Interactive 4x2 Quick-Log Home Widget -->
         <receiver
             android:name=".widgets.QuickLogWidgetReceiver"

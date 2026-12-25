@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { APP_VERSION } from '@/domain/changelog';
+import { getLiveRuntimeLimits } from '../runtime-policy-cache';
 import {
   buildSignupQuotaBuckets,
   checkRateLimitBucket,
@@ -196,11 +197,13 @@ async function createAccountWithPolicy(params: {
 
   // Atomically reserve channel-isolated signup velocity slots BEFORE 600k PBKDF2
   // so parallel signup bursts cannot bypass fixed-window caps or burn sibling buckets.
+  const { limits: liveLimits } = await getLiveRuntimeLimits({ supabase, config });
   const quotaBuckets = buildSignupQuotaBuckets({
     config,
     ipHash,
     channel,
     isOpenMode: policy.registration_mode === 'open',
+    liveLimits,
   });
   const quotaRes = await reserveRateLimitQuotas(supabase, quotaBuckets);
   if (!quotaRes.allowed) {

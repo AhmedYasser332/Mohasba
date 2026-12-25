@@ -94,10 +94,20 @@ export const ImportRemapModeSchema = z.enum([
 ]);
 export type ImportRemapMode = z.infer<typeof ImportRemapModeSchema>;
 
+export const ImportWeeklyReflectionSchema = z.object({
+  week_start_date: IsoDateSchema,
+  reflection_text: z.string().max(2000).default(''),
+  next_week_intention: z.string().max(500).default(''),
+  version: z.number().int().min(1).optional(),
+  created_at: z.string().optional(),
+  updated_at: z.string().optional(),
+});
+
 export const ImportChunkInputSchema = z.object({
   schema_version: z.literal(1),
   remap_mode: ImportRemapModeSchema.optional(),
   replace_existing: z.boolean().optional(),
+  replace_weekly_reflections: z.boolean().optional(),
   bump_workspace_epoch: z.boolean().optional(),
   target_id_remap: z.record(z.string().uuid(), z.string().uuid()).optional(),
   probe_action_ids: z.array(z.string().uuid()).max(MAX_ACTIONS_PER_USER).optional(),
@@ -116,6 +126,7 @@ export const ImportChunkInputSchema = z.object({
     .array(AlarmRuleSchema)
     .max(MAX_ALARM_RULES_PER_USER)
     .optional(),
+  weekly_reflections: z.array(ImportWeeklyReflectionSchema).max(50).optional(),
   daily_logs: z.array(ImportDailyLogSchema).max(200).optional(),
 });
 

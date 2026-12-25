@@ -18,35 +18,47 @@ export async function buildFullExport(params: {
 }): Promise<ExportSnapshot> {
   const { supabase, userId } = params;
 
-  const [settings, periodsRes, actionsRes, targetsRes, alarmRulesRes, daily_logs] =
-    await Promise.all([
-      fetchAppSettings(supabase, userId),
-      supabase
-        .from('periods')
-        .select('*')
-        .eq('user_id', userId)
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true }),
-      supabase
-        .from('actions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true }),
-      supabase
-        .from('target_versions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('effective_from', { ascending: true })
-        .order('id', { ascending: true }),
-      supabase
-        .from('alarm_rules')
-        .select('*')
-        .eq('user_id', userId)
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true }),
-      fetchAllDailyLogsKeyset(supabase, userId),
-    ]);
+  const [
+    settings,
+    periodsRes,
+    actionsRes,
+    targetsRes,
+    alarmRulesRes,
+    reflectionsRes,
+    daily_logs,
+  ] = await Promise.all([
+    fetchAppSettings(supabase, userId),
+    supabase
+      .from('periods')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('actions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('target_versions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('effective_from', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('alarm_rules')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('weekly_reflections')
+      .select('week_start_date, reflection_text, next_week_intention, version, created_at, updated_at')
+      .eq('user_id', userId)
+      .order('week_start_date', { ascending: true }),
+    fetchAllDailyLogsKeyset(supabase, userId),
+  ]);
 
   if (periodsRes.error) {
     throw new Error(`Export failed loading periods: ${periodsRes.error.message}`);
@@ -77,6 +89,16 @@ export async function buildFullExport(params: {
   const alarm_rules = (alarmRulesRes.data ?? []).map((r) =>
     normalizeAlarmRuleRow(r as Record<string, unknown>),
   );
+  const weekly_reflections = !reflectionsRes.error
+    ? ((reflectionsRes.data ?? []) as Array<Record<string, unknown>>).map((r) => ({
+        week_start_date: String(r.week_start_date),
+        reflection_text: String(r.reflection_text ?? ''),
+        next_week_intention: String(r.next_week_intention ?? ''),
+        version: Math.max(1, Number(r.version ?? 1)),
+        created_at: r.created_at ? String(r.created_at) : undefined,
+        updated_at: r.updated_at ? String(r.updated_at) : undefined,
+      }))
+    : [];
 
   return {
     schema_version: 1,
@@ -86,6 +108,7 @@ export async function buildFullExport(params: {
     actions,
     target_versions,
     alarm_rules,
+    weekly_reflections,
     daily_logs,
     counts: {
       periods: periods.length,
@@ -93,6 +116,7 @@ export async function buildFullExport(params: {
       target_versions: target_versions.length,
       alarm_rules: alarm_rules.length,
       daily_logs: daily_logs.length,
+      weekly_reflections: weekly_reflections.length,
     },
   };
 }
@@ -108,34 +132,45 @@ export async function buildStreamingExportStream(params: {
   const { supabase, userId } = params;
   const exportedAt = new Date().toISOString();
 
-  const [settings, periodsRes, actionsRes, targetsRes, alarmRulesRes] =
-    await Promise.all([
-      fetchAppSettings(supabase, userId),
-      supabase
-        .from('periods')
-        .select('*')
-        .eq('user_id', userId)
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true }),
-      supabase
-        .from('actions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true }),
-      supabase
-        .from('target_versions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('effective_from', { ascending: true })
-        .order('id', { ascending: true }),
-      supabase
-        .from('alarm_rules')
-        .select('*')
-        .eq('user_id', userId)
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true }),
-    ]);
+  const [
+    settings,
+    periodsRes,
+    actionsRes,
+    targetsRes,
+    alarmRulesRes,
+    reflectionsRes,
+  ] = await Promise.all([
+    fetchAppSettings(supabase, userId),
+    supabase
+      .from('periods')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('actions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('target_versions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('effective_from', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('alarm_rules')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase
+      .from('weekly_reflections')
+      .select('week_start_date, reflection_text, next_week_intention, version, created_at, updated_at')
+      .eq('user_id', userId)
+      .order('week_start_date', { ascending: true }),
+  ]);
 
   if (periodsRes.error) {
     throw new Error(`Export failed loading periods: ${periodsRes.error.message}`);
@@ -166,6 +201,16 @@ export async function buildStreamingExportStream(params: {
   const alarm_rules = (alarmRulesRes.data ?? []).map((r) =>
     normalizeAlarmRuleRow(r as Record<string, unknown>),
   );
+  const weekly_reflections = !reflectionsRes.error
+    ? ((reflectionsRes.data ?? []) as Array<Record<string, unknown>>).map((r) => ({
+        week_start_date: String(r.week_start_date),
+        reflection_text: String(r.reflection_text ?? ''),
+        next_week_intention: String(r.next_week_intention ?? ''),
+        version: Math.max(1, Number(r.version ?? 1)),
+        created_at: r.created_at ? String(r.created_at) : undefined,
+        updated_at: r.updated_at ? String(r.updated_at) : undefined,
+      }))
+    : [];
 
   const encoder = new TextEncoder();
   const iterator = streamDailyLogsKeyset(supabase, userId);
@@ -185,6 +230,7 @@ export async function buildStreamingExportStream(params: {
             `,"actions":${JSON.stringify(actions)}` +
             `,"target_versions":${JSON.stringify(target_versions)}` +
             `,"alarm_rules":${JSON.stringify(alarm_rules)}` +
+            `,"weekly_reflections":${JSON.stringify(weekly_reflections)}` +
             `,"daily_logs":[`;
           controller.enqueue(encoder.encode(prefix));
           return;
@@ -198,6 +244,7 @@ export async function buildStreamingExportStream(params: {
             target_versions: target_versions.length,
             alarm_rules: alarm_rules.length,
             daily_logs: totalLogs,
+            weekly_reflections: weekly_reflections.length,
           };
           controller.enqueue(
             encoder.encode(`],"counts":${JSON.stringify(counts)}}`),

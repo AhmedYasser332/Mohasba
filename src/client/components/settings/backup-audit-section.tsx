@@ -10,6 +10,7 @@ import { runChunkedBackupImport } from '../../sync/import-runner';
 import { apiFetch } from '../../api/api-client';
 import { downloadBlobFile, downloadJsonBlob } from '../../utils/download';
 import { IconDownload, IconPlus, IconTrash, IconUpload } from '../icons';
+import { AiSheetImportModal } from '../import/ai-sheet-import-modal';
 import { SettingsAdvancedDrawer } from './settings-advanced-drawer';
 import { BackupAuditLogsPanel } from './backup/backup-audit-logs-panel';
 import { BackupDiagnosticsPanel } from './backup/backup-diagnostics-panel';
@@ -70,6 +71,7 @@ export function BackupAuditSection({
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [aiImportOpen, setAiImportOpen] = useState(false);
 
   const attentionItems = useMemo(
     () => outbox.filter((item) => item.state === 'attention_needed'),
@@ -349,6 +351,29 @@ export function BackupAuditSection({
             </div>
           </div>
 
+          <div className="settings-row" data-setting-id="backup-ai-import">
+            <div className="settings-row-info">
+              <span className="settings-row-title">
+                استيراد ذكي من Excel / Google Sheets (عبر AI)
+              </span>
+              <span className="settings-row-desc">
+                انسخ برومبت تفاعلي لـ ChatGPT / Gemini لتحويل جدولك القديم إلى ملف JSON آمن مع معاينة كاملة قبل الدمج.
+              </span>
+            </div>
+            <div className="settings-row-control">
+              <button
+                type="button"
+                className="btn btn-live min-h-[44px]"
+                data-testid="open-ai-sheet-import-btn"
+                disabled={!isOnline}
+                onClick={() => setAiImportOpen(true)}
+              >
+                <IconUpload size="sm" />
+                <span>بدء الاستيراد الذكي</span>
+              </button>
+            </div>
+          </div>
+
           <div className="settings-row" data-setting-id="backup-import">
             <div className="settings-row-info">
               <span className="settings-row-title">
@@ -561,6 +586,17 @@ export function BackupAuditSection({
         onDownloadBackup={handleFullOnlineExport}
         onConfirmReset={handleConfirmWorkspaceReset}
       />
+
+      {aiImportOpen && (
+        <AiSheetImportModal
+          open
+          onClose={() => setAiImportOpen(false)}
+          onImportedSuccess={(msg) => {
+            setBackupFeedback({ text: msg, isError: false });
+            onStatusMessage?.(msg);
+          }}
+        />
+      )}
     </div>
   );
 }

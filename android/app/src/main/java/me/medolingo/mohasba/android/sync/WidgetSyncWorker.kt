@@ -57,12 +57,12 @@ class WidgetSyncWorker(
 
     override suspend fun doWork(): Result {
         val forceBypass = inputData.getBoolean(KEY_FORCE_BYPASS_ETAG, false)
-        val outcome = WidgetSyncRunner.runSyncInternal(
+        val outcome = WidgetSyncRunner.launchSingleFlightSync(
             context = applicationContext,
             forceBypassEtag = forceBypass,
             allowWhenWebViewActive = forceBypass,
             useTightTimeouts = false,
-        )
+        ).await()
         return when (outcome) {
             WidgetSyncOutcome.TRANSIENT_ERROR -> Result.retry()
             else -> Result.success()

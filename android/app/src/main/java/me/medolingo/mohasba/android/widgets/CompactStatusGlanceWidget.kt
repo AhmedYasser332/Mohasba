@@ -2,6 +2,8 @@ package me.medolingo.mohasba.android.widgets
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,9 +31,6 @@ import androidx.glance.layout.size
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
-import me.medolingo.mohasba.android.bridge.PendingMutationQueue
-import me.medolingo.mohasba.android.bridge.RuntimeMetaRepository
-import me.medolingo.mohasba.android.bridge.SnapshotStore
 import me.medolingo.mohasba.android.bridge.SnapshotStoreMeta
 import me.medolingo.mohasba.android.bridge.WidgetHorizonSnapshotDto
 import me.medolingo.mohasba.android.sync.WidgetSyncWorker
@@ -39,36 +38,27 @@ import me.medolingo.mohasba.android.sync.WidgetSyncWorker
 /**
  * 2x2 / 4x1 Compact Privacy-First Status Widget (Anti-Riyaa default ON).
  * Shows Hijri date, neutral/period status, remaining badge, native `<Chronometer>` countdown,
- * and 1-tap open into `الآن`.
+ * reactive `StateFlow` composition, and 1-tap open into `الآن`.
  */
 class CompactStatusGlanceWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val meta = SnapshotStore.getMeta(context)
-        val horizon = if (meta.serverOrigin.isNotEmpty() && meta.userId.isNotEmpty()) {
-            SnapshotStore.getHorizonForScope(context, meta.serverOrigin, meta.userId)
-        } else {
-            null
-        }
-        val pending = if (meta.serverOrigin.isNotEmpty() && meta.userId.isNotEmpty()) {
-            PendingMutationQueue.snapshotAllForScope(context, meta.serverOrigin, meta.userId)
-        } else {
-            emptyList()
-        }
-        val nowMs = System.currentTimeMillis()
-        val resolved = horizon?.let { WidgetStateResolver.resolve(it, nowMs, pending) }
-        val isRefreshing = RuntimeMetaRepository.isWidgetRefreshing(nowMs)
-        if (horizon != null) {
-            runCatching { WidgetSyncWorker.scheduleNextBoundaryRedraw(context) }
+        val appCtx = context.applicationContext
+        val initialSnapshot = WidgetUiStateHub.hydrateFromDiskAndPublish(appCtx)
+        if (initialSnapshot.horizon != null) {
+            runCatching { WidgetSyncWorker.scheduleNextBoundaryRedraw(appCtx) }
         }
 
         provideContent {
+            val liveSnapshot by WidgetUiStateHub.stateFlow.collectAsState()
+            val snapshot = liveSnapshot ?: initialSnapshot
             CompactStatusContent(
-                context = context,
-                meta = meta,
-                horizon = horizon,
-                resolved = resolved,
-                nowMs = nowMs,
-                isRefreshing = isRefreshing,
+                context = appCtx,
+                meta = snapshot.meta,
+                horizon = snapshot.horizon,
+                resolved = snapshot.resolved,
+                nowMs = snapshot.evaluatedAtMs,
+                isRefreshing = snapshot.isRefreshing,
+                lastError = snapshot.lastError,
             )
         }
     }
@@ -80,6 +70,7 @@ private val CompactPillBg = ColorProvider(day = Color(0xFFE3F0F1), night = Color
 private val CompactInkPrimary = ColorProvider(day = Color(0xFF11161A), night = Color(0xFFE8ECEC))
 private val CompactInkSecondary = ColorProvider(day = Color(0xFF526068), night = Color(0xFF9EA6AA))
 private val CompactAccentInk = ColorProvider(day = Color(0xFF0F5257), night = Color(0xFF5BB5AB))
+private val CompactWarnInk = ColorProvider(day = Color(0xFF9A5B13), night = Color(0xFFE5B567))
 
 private fun rtlCompact(text: String): String = "\u2067$text\u2069"
 
@@ -91,6 +82,7 @@ private fun CompactStatusContent(
     resolved: ResolvedWidgetState?,
     nowMs: Long,
     isRefreshing: Boolean,
+    lastError: String?,
 ) {
     val openNowAction = actionStartActivity(
         WidgetDeepLinkIntents.buildOpenAppIntent(context, view = "now"),
@@ -228,6 +220,14 @@ private fun CompactStatusContent(
                         targetInstantMs = countdownTarget,
                         nowMs = nowMs,
                     ),
+                )
+            }
+            if (!lastError.isNullOrBlank()) {
+                Spacer(modifier = GlanceModifier.height(3.dp))
+                Text(
+                    text = rtlCompact("تعذر التحديث — اضغط ↻"),
+                    style = TextStyle(color = CompactWarnInk, fontSize = 9.sp),
+                    maxLines = 1,
                 )
             }
         }

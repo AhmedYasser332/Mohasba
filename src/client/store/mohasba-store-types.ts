@@ -14,6 +14,7 @@ import type {
   ResolvedPeriodWindow,
   TargetVersion,
   TemplateLevelId,
+  UserProfilePatchInput,
 } from '@/domain';
 import type { LocalDailyLog, OutboxItem } from '../db/idb';
 import type {
@@ -157,7 +158,9 @@ export interface MohasbaContextValue {
   serverVersion: string | null;
   webPushConfigured: boolean;
   feedbackEnabled: boolean;
-  feedbackChannels: { telegram: boolean; github: boolean };
+  feedbackChannels: { telegram: boolean; github: boolean; max_images: number };
+  feedbackUnreadCount: number;
+  setFeedbackUnreadCount: React.Dispatch<React.SetStateAction<number>>;
   epochMismatch: { serverWorkspaceEpoch: number } | null;
   resolveEpochMismatch: (
     exportFirst: boolean,
@@ -282,7 +285,7 @@ export interface MohasbaContextValue {
     confirm_username?: string;
   }) => Promise<CrudResponse<{ ok: true }>>;
   updateProfile: (
-    displayName: string | null,
+    patch: UserProfilePatchInput | string | null,
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   signOutAllDevices: () => Promise<CrudResponse<{ ok: true }>>;
   startGoogleLink: (

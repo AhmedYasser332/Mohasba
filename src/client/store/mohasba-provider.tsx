@@ -59,7 +59,11 @@ import { useBellNotifications } from './use-bell-notifications';
 import { useBootstrapSync } from './use-bootstrap-sync';
 import { useLogMutations } from './use-log-mutations';
 import { useProviderLifecycle } from './use-provider-lifecycle';
-import { useRealtimeSync } from './use-realtime-sync';
+import {
+  REALTIME_FEEDBACK_UPDATE_EVENT,
+  useRealtimeSync,
+} from './use-realtime-sync';
+import { apiFetchJson } from '../api/api-client';
 import { useSchemaCrud } from './use-schema-crud';
 import { useWorkspaceLifecycle } from './use-workspace-lifecycle';
 
@@ -104,7 +108,9 @@ export function MohasbaProvider({
   const [feedbackChannels, setFeedbackChannels] = useState<{
     telegram: boolean;
     github: boolean;
-  }>({ telegram: false, github: false });
+    max_images: number;
+  }>({ telegram: false, github: false, max_images: 3 });
+  const [feedbackUnreadCount, setFeedbackUnreadCount] = useState(0);
   const [epochMismatch, setEpochMismatch] = useState<{
     serverWorkspaceEpoch: number;
   } | null>(null);
@@ -294,7 +300,8 @@ export function MohasbaProvider({
     setCurrentUser(null);
     setWebPushConfigured(false);
     setFeedbackEnabled(false);
-    setFeedbackChannels({ telegram: false, github: false });
+    setFeedbackChannels({ telegram: false, github: false, max_images: 3 });
+    setFeedbackUnreadCount(0);
     setEpochMismatch(null);
     resetBellState();
     setSettings(null);
@@ -325,6 +332,7 @@ export function MohasbaProvider({
     setWebPushConfigured,
     setFeedbackEnabled,
     setFeedbackChannels,
+    setFeedbackUnreadCount,
     setEpochMismatch,
     setIsSyncing,
     setActiveUndoToast,
@@ -360,6 +368,31 @@ export function MohasbaProvider({
     refreshBootstrap,
     refreshBell,
   });
+
+  // Live SSE unread count refresh when owner replies or updates feedback status
+  useEffect(() => {
+    if (authStatus !== 'unlocked' || typeof window === 'undefined') return;
+    const onFeedbackRealtime = () => {
+      void apiFetchJson<{ unread_total?: number }>('/api/feedback?limit=1', {
+        method: 'GET',
+      }).then((res) => {
+        if (
+          res.ok &&
+          mountedRef.current &&
+          typeof res.data.unread_total === 'number'
+        ) {
+          setFeedbackUnreadCount(res.data.unread_total);
+        }
+      });
+    };
+    window.addEventListener(REALTIME_FEEDBACK_UPDATE_EVENT, onFeedbackRealtime);
+    return () => {
+      window.removeEventListener(
+        REALTIME_FEEDBACK_UPDATE_EVENT,
+        onFeedbackRealtime,
+      );
+    };
+  }, [authStatus]);
 
   const logsByKey = useMemo(() => {
     const map = new Map<string, LocalDailyLog>();
@@ -677,6 +710,8 @@ export function MohasbaProvider({
       webPushConfigured,
       feedbackEnabled,
       feedbackChannels,
+      feedbackUnreadCount,
+      setFeedbackUnreadCount,
       epochMismatch,
       resolveEpochMismatch: lifecycle.resolveEpochMismatch,
       bellNotifications,
@@ -816,6 +851,7 @@ export function MohasbaProvider({
       webPushConfigured,
       feedbackEnabled,
       feedbackChannels,
+      feedbackUnreadCount,
       windowBoundaryNowMs,
     ],
   );

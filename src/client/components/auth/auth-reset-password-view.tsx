@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { openExternalUrl } from '../../runtime/external-url';
 import { IconEye, IconEyeOff, IconLock } from '../icons';
 import {
   AuthEmergencyExportSection,
@@ -226,6 +227,12 @@ export function AuthResetPasswordView({
             target="_blank"
             rel="noopener noreferrer"
             className="panel-meta text-center underline text-xs"
+            onClick={(e) => {
+              e.preventDefault();
+              if (authConfig.support_url) {
+                void openExternalUrl(authConfig.support_url);
+              }
+            }}
           >
             تحتاج مساعدة إضافية؟ تواصل مع الدعم
           </a>

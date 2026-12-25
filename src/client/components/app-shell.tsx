@@ -50,6 +50,7 @@ import { CelebrationLayer } from './celebration-layer';
 import type { CellEditorTarget } from './cell-editor-dialog';
 import { EpochMismatchDialog } from './epoch-mismatch-dialog';
 import { FeedbackModal } from './feedback/feedback-modal';
+import { ProfileOnboardingModal } from './onboarding/profile-onboarding-modal';
 import { ShellHeaderBar } from './shell/shell-header-bar';
 import { CapacitorRuntimeBridge } from './shell/capacitor-runtime-bridge';
 import { DesktopRuntimeBridge } from './shell/desktop-runtime-bridge';
@@ -68,6 +69,7 @@ import { ShortcutsHelpDialog } from './shell/shortcuts-help-dialog';
 import { SignupRecoveryCodesDialog } from './shell/signup-recovery-codes-dialog';
 import { FloatingStatusToast, UndoToast } from './shell/undo-toast';
 import { useDesktopWindowControls } from './shell/use-desktop-window-controls';
+import { usePullToRefresh } from '../hooks/use-pull-to-refresh';
 import { useGlobalShortcuts } from './shell/use-global-shortcuts';
 import { isTauriDesktopRuntime } from '../runtime/tauri/tauri-invoke';
 import { hideMainToTray } from '../runtime/tauri/tauri-desktop-prefs';
@@ -116,6 +118,8 @@ export function MohasbaAppShell() {
     serverVersion,
     feedbackEnabled,
     feedbackChannels,
+    feedbackUnreadCount,
+    setFeedbackUnreadCount,
     isOnline,
     isSyncing,
     isIosA2hsPromptVisible,
@@ -132,6 +136,7 @@ export function MohasbaAppShell() {
     openQadaaQueue,
     pendingRecoveryCodes,
     dismissPendingRecoveryCodes,
+    updateProfile,
     undoMutation,
     undoBatch,
     undoLastAction,
@@ -572,6 +577,28 @@ export function MohasbaAppShell() {
     setShortcutsHelpOpen(true);
   }, []);
 
+  const ptr = usePullToRefresh({
+    enabled: authStatus === 'unlocked' && isOnline,
+    onRefresh: () => triggerManualSync(true),
+  });
+
+  // Intercept Ctrl+R / Cmd+R / F5 (non-Shift) for clean in-app sync without jarring WebView reload
+  useEffect(() => {
+    if (authStatus !== 'unlocked') return;
+    const onRefreshShortcut = (e: KeyboardEvent) => {
+      if (e.shiftKey || e.altKey) return;
+      const isF5 = e.key === 'F5';
+      const isModR =
+        (e.ctrlKey || e.metaKey) &&
+        (e.code === 'KeyR' || e.key.toLowerCase() === 'r');
+      if (!isF5 && !isModR) return;
+      e.preventDefault();
+      void triggerManualSync(true);
+    };
+    window.addEventListener('keydown', onRefreshShortcut);
+    return () => window.removeEventListener('keydown', onRefreshShortcut);
+  }, [authStatus, triggerManualSync]);
+
   useGlobalShortcuts({
     showWorkspaceViews,
     effectiveShortcuts,
@@ -756,6 +783,7 @@ export function MohasbaAppShell() {
           currentUser={currentUser}
           signingOut={signingOut}
           feedbackEnabled={feedbackEnabled}
+          feedbackUnreadCount={feedbackUnreadCount}
           onCollapseSidebar={() => setSidebarCollapsed(true)}
           onNavigate={desktopWin.handleShellNavigate}
           onOpenShortcutsHelp={() => setShortcutsHelpOpen(true)}
@@ -823,6 +851,34 @@ export function MohasbaAppShell() {
         <main
           className={`workspace ${isOverviewActive ? 'overview-wide' : ''}`}
         >
+          {(ptr.isPulling || ptr.isRefreshing) && (
+            <div
+              className="ptr-indicator"
+              data-testid="pull-to-refresh-indicator"
+              role="status"
+              aria-live="polite"
+              style={{
+                height: `${Math.max(36, ptr.pullDistance)}px`,
+              }}
+            >
+              <span
+                className={
+                  ptr.isRefreshing ? 'btn-spinner' : 'ptr-arrow'
+                }
+                aria-hidden="true"
+              >
+                {ptr.isRefreshing ? null : ptr.thresholdReached ? '↑' : '↓'}
+              </span>
+              <span>
+                {ptr.isRefreshing
+                  ? 'جاري التحديث والمزامنة...'
+                  : ptr.thresholdReached
+                    ? 'اترك للتحديث الآن'
+                    : 'اسحب للأسفل للتحديث'}
+              </span>
+            </div>
+          )}
+
           <WorkspaceBanners
             swUpdateAvailable={swUpdateAvailable || hasWebServerAheadUpdate}
             onApplySwUpdate={handleApplyWebUpdate}
@@ -942,6 +998,18 @@ export function MohasbaAppShell() {
         onDismiss={dismissPendingRecoveryCodes}
       />
 
+      {authStatus === 'unlocked' &&
+        currentUser &&
+        !currentUser.profile_onboarding_completed &&
+        !pendingRecoveryCodes && (
+          <ProfileOnboardingModal
+            open
+            user={currentUser}
+            isOnline={isOnline}
+            onSaveProfile={updateProfile}
+          />
+        )}
+
       {!isEpochModalActive && (
         <OnboardingTutorial
           activeView={nav.effectiveUrlState.view}
@@ -1026,6 +1094,8 @@ export function MohasbaAppShell() {
           open
           isOnline={isOnline}
           feedbackChannels={feedbackChannels}
+          unreadCount={feedbackUnreadCount}
+          onUnreadTotalChange={setFeedbackUnreadCount}
           onClose={handleCloseFeedback}
         />
       )}

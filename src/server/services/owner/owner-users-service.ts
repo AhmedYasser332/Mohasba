@@ -38,7 +38,7 @@ export async function listOwnerUsers(params: {
   let usersQuery = supabase
     .from('users')
     .select(
-      'id, username, display_name, is_active, password_hash, google_sub, created_at, last_seen_at, invited_by_code_id',
+      'id, username, display_name, birth_year, gender, telegram_handle, whatsapp_phone, is_active, password_hash, google_sub, created_at, last_seen_at, invited_by_code_id',
       { count: 'exact' },
     )
     .order('created_at', { ascending: false });

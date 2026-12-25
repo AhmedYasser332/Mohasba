@@ -466,6 +466,18 @@ export const ExportSnapshotSchema = z.object({
   target_versions: z.array(TargetVersionSchema),
   alarm_rules: z.array(AlarmRuleSchema).optional(),
   daily_logs: z.array(DailyLogSchema),
+  weekly_reflections: z
+    .array(
+      z.object({
+        week_start_date: IsoDateSchema,
+        reflection_text: z.string().max(2000).default(''),
+        next_week_intention: z.string().max(500).default(''),
+        version: z.number().int().min(1).optional(),
+        created_at: z.string().optional(),
+        updated_at: z.string().optional(),
+      }),
+    )
+    .optional(),
   counts: z
     .object({
       periods: z.number().int().nonnegative(),
@@ -473,6 +485,7 @@ export const ExportSnapshotSchema = z.object({
       target_versions: z.number().int().nonnegative(),
       alarm_rules: z.number().int().nonnegative().optional(),
       daily_logs: z.number().int().nonnegative(),
+      weekly_reflections: z.number().int().nonnegative().optional(),
     })
     .optional(),
 });
@@ -552,6 +565,15 @@ export interface AnnouncementItem {
   dismissed_at?: string | null;
 }
 
+export interface WeeklyReflection {
+  week_start_date: string;
+  reflection_text: string;
+  next_week_intention: string;
+  version: number;
+  created_at?: string;
+  updated_at: string;
+}
+
 export interface OwnerOverview {
   health: {
     total_users: number;
@@ -562,6 +584,8 @@ export interface OwnerOverview {
     last_cron_failed_count?: number;
     errors_24h?: number;
     active_rate_lockouts?: number;
+    open_feedback_count?: number;
+    unread_feedback_count?: number;
   };
   system: {
     registration_mode: RegistrationMode;
@@ -569,7 +593,13 @@ export interface OwnerOverview {
     max_users: number | null;
     google_oauth_configured: boolean;
     web_push_configured: boolean;
+    turnstile_configured?: boolean;
+    github_feedback_configured?: boolean;
+    telegram_feedback_configured?: boolean;
+    fcm_configured?: boolean;
     using_env_invite_fallback: boolean;
+    runtime_limits?: import('./owner-policy').OwnerRuntimeLimits;
+    runtime_limit_overrides?: import('./owner-policy').OwnerRuntimeLimitOverrides;
   };
 }
 
@@ -595,6 +625,10 @@ export interface OwnerUserSummary {
   id: string;
   username: string;
   display_name: string | null;
+  birth_year?: number | null;
+  gender?: 'male' | 'female' | null;
+  telegram_handle?: string | null;
+  whatsapp_phone?: string | null;
   is_active: boolean;
   is_owner: boolean;
   google_linked: boolean;

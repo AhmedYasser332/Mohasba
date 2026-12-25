@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useMemo } from 'react';
-import type { AuthUser } from '@/domain';
+import type { AuthUser, UserProfilePatchInput } from '@/domain';
 import { apiFetch } from '../api/api-client';
 import { clearDebugEvents } from '../observability/debug-log';
 import { clearStoredDeviceToken } from '../runtime/token-storage';
@@ -60,9 +60,13 @@ export function useAccountActions({
   } = refs;
   const updateProfile = useCallback(
     async (
-      displayName: string | null,
+      patch: UserProfilePatchInput | string | null,
     ): Promise<CrudResponse<{ ok: true; user: AuthUser }>> => {
       try {
+        const bodyPayload: UserProfilePatchInput =
+          typeof patch === 'string' || patch === null
+            ? { display_name: patch }
+            : patch;
         const res = await apiFetch('/api/auth/profile', {
           method: 'PATCH',
           headers: {
@@ -70,7 +74,7 @@ export function useAccountActions({
             'X-Requested-With': 'fetch',
           },
           credentials: 'same-origin',
-          body: JSON.stringify({ display_name: displayName }),
+          body: JSON.stringify(bodyPayload),
         });
         if (!res.ok) {
           const err = await parseApiError(res);

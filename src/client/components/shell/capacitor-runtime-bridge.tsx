@@ -11,6 +11,7 @@ import {
   isCapacitorNativeRuntime,
   type NativeDeepLinkPayload,
 } from '../../runtime/capacitor/capacitor-plugins';
+import { syncAndroidFcmTokenToServer } from '../../runtime/capacitor/capacitor-push';
 import {
   clearCapacitorWidgetState,
   syncCapacitorWidgetSnapshot,
@@ -71,6 +72,7 @@ export function CapacitorRuntimeBridge({
   const lifecycleChainRef = useRef<Promise<void>>(Promise.resolve());
   const activeViewRef = useRef<AppView>(activeView);
   const workspaceReadyRef = useRef<boolean>(workspaceReady);
+  const currentUserIdRef = useRef<string | null>(currentUserId);
   const bufferedDeepLinkRef = useRef<NativeDeepLinkPayload | null>(null);
   const handleDeepLinkRef = useRef<(link: NativeDeepLinkPayload) => void>(() => {});
   const runReconcileRef = useRef<() => Promise<void>>(async () => {});
@@ -78,6 +80,10 @@ export function CapacitorRuntimeBridge({
   useEffect(() => {
     activeViewRef.current = activeView;
   }, [activeView]);
+
+  useEffect(() => {
+    currentUserIdRef.current = currentUserId;
+  }, [currentUserId]);
 
   useEffect(() => {
     workspaceReadyRef.current = workspaceReady;
@@ -181,6 +187,11 @@ export function CapacitorRuntimeBridge({
           () => runReconcileRef.current(),
           () => runReconcileRef.current(),
         );
+        if (workspaceReadyRef.current && currentUserIdRef.current) {
+          void syncAndroidFcmTokenToServer({
+            userId: currentUserIdRef.current,
+          });
+        }
         if (workspaceReadyRef.current) {
           void bridge
             .consumePendingDeepLink()
@@ -207,11 +218,20 @@ export function CapacitorRuntimeBridge({
         );
       }
     };
+    const onOnline = () => {
+      if (active && workspaceReadyRef.current && currentUserIdRef.current) {
+        void syncAndroidFcmTokenToServer({
+          userId: currentUserIdRef.current,
+        });
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
 
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
       if (appStateHandle) {
         void appStateHandle.remove().catch(() => {});
       }

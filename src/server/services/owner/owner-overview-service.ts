@@ -1,17 +1,32 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { z } from 'zod';
+import {
+  resolveEffectiveRuntimeLimits,
+  validateCrossFieldRuntimeLimits,
+  type OwnerRuntimeLimitOverrides,
+  type OwnerRuntimeLimits,
+} from '@/domain/owner-policy';
 import type {
   AllowedAuthMethods,
   OwnerOverview,
   RegistrationMode,
 } from '@/domain/types';
 import {
+  isFcmConfigured,
+  isFeedbackGitHubConfigured,
+  isFeedbackTelegramConfigured,
   isGoogleOAuthConfigured,
+  isTurnstileConfigured,
   isWebPushConfigured,
   type RuntimeConfig,
 } from '../../config';
 import { ServiceError } from '../../errors';
 import { writeAuditLog } from '../../observability/logger';
+import {
+  buildEnvDefaultsFromConfig,
+  extractRuntimeLimitOverrides,
+  invalidateRuntimePolicyCache,
+} from '../runtime-policy-cache';
 import {
   ACTIVE_WINDOW_MS,
   type OwnerSystemSettingsPatchSchema,
@@ -38,6 +53,8 @@ export async function getOwnerOverview(params: {
     invitesRes,
     errors24hRes,
     lockoutsRes,
+    openFeedbackRes,
+    unreadFeedbackRes,
   ] = await Promise.all([
     supabase.from('users').select('id', { count: 'exact', head: true }),
     supabase
@@ -48,7 +65,7 @@ export async function getOwnerOverview(params: {
     supabase
       .from('system_state')
       .select(
-        'registration_mode, allowed_auth_methods, max_users, env_invite_fallback_disabled, last_cron_tick_at, last_cron_ok_at, last_cron_failed_count',
+        'registration_mode, allowed_auth_methods, max_users, env_invite_fallback_disabled, last_cron_tick_at, last_cron_ok_at, last_cron_failed_count, signup_web_ip_max, signup_web_global_max, signup_native_ip_max, signup_native_global_max, feedback_enabled, feedback_github_auto_publish, feedback_user_hourly_max, feedback_user_daily_max, feedback_global_hourly_max, feedback_github_daily_max, feedback_max_images, feedback_github_maturity_hours, fcm_hourly_soft_high_cap, fcm_hourly_hard_cap',
       )
       .eq('id', 1)
       .maybeSingle(),
@@ -62,6 +79,14 @@ export async function getOwnerOverview(params: {
       .from('unlock_rate_limits')
       .select('ip_hash', { count: 'exact', head: true })
       .gt('locked_until', nowIso),
+    supabase
+      .from('user_feedback_reports')
+      .select('id', { count: 'exact', head: true })
+      .not('status', 'in', '(resolved,closed)'),
+    supabase
+      .from('user_feedback_reports')
+      .select('id', { count: 'exact', head: true })
+      .gt('owner_unread_count', 0),
   ]);
 
   if (totalUsersRes.error) {
@@ -123,6 +148,19 @@ export async function getOwnerOverview(params: {
       ? Number(state.max_users)
       : null;
   const envFallbackDisabled = Boolean(state?.env_invite_fallback_disabled);
+  const runtimeLimitOverrides = extractRuntimeLimitOverrides(state);
+  const runtimeLimits = resolveEffectiveRuntimeLimits({
+    overrides: runtimeLimitOverrides,
+    envDefaults: buildEnvDefaultsFromConfig(config),
+  });
+  const openFeedbackCount =
+    !openFeedbackRes.error && typeof openFeedbackRes.count === 'number'
+      ? openFeedbackRes.count
+      : 0;
+  const unreadFeedbackCount =
+    !unreadFeedbackRes.error && typeof unreadFeedbackRes.count === 'number'
+      ? unreadFeedbackRes.count
+      : 0;
 
   return {
     health: {
@@ -138,6 +176,8 @@ export async function getOwnerOverview(params: {
       last_cron_failed_count: Number(state?.last_cron_failed_count ?? 0),
       errors_24h: errors24h,
       active_rate_lockouts: activeLockouts,
+      open_feedback_count: openFeedbackCount,
+      unread_feedback_count: unreadFeedbackCount,
     },
     system: {
       registration_mode: registrationMode,
@@ -145,16 +185,22 @@ export async function getOwnerOverview(params: {
       max_users: maxUsers,
       google_oauth_configured: isGoogleOAuthConfigured(config),
       web_push_configured: isWebPushConfigured(config),
+      turnstile_configured: isTurnstileConfigured(config),
+      github_feedback_configured: isFeedbackGitHubConfigured(config),
+      telegram_feedback_configured: isFeedbackTelegramConfigured(config),
+      fcm_configured: isFcmConfigured(config),
       using_env_invite_fallback:
         Boolean(config.inviteCode) &&
         !envFallbackDisabled &&
         dbInviteCount === 0,
+      runtime_limits: runtimeLimits,
+      runtime_limit_overrides: runtimeLimitOverrides,
     },
   };
 }
 
 /**
- * Updates global registration policy fields on `public.system_state` (`id = 1`).
+ * Updates global registration & live runtime policy fields on `public.system_state` (`id = 1`).
  */
 export async function updateOwnerSystemSettings(params: {
   supabase: SupabaseClient;
@@ -166,6 +212,8 @@ export async function updateOwnerSystemSettings(params: {
   registration_mode: RegistrationMode;
   allowed_auth_methods: AllowedAuthMethods;
   max_users: number | null;
+  runtime_limits: OwnerRuntimeLimits;
+  runtime_limit_overrides: OwnerRuntimeLimitOverrides;
 }> {
   const { supabase, config, ownerUserId, patch, requestId } = params;
   if (
@@ -179,6 +227,76 @@ export async function updateOwnerSystemSettings(params: {
       'Cannot enforce Google-only registration while Google OAuth is not configured.',
     );
   }
+
+  const limitKeys: Array<keyof OwnerRuntimeLimitOverrides> = [
+    'signup_web_ip_max',
+    'signup_web_global_max',
+    'signup_native_ip_max',
+    'signup_native_global_max',
+    'feedback_enabled',
+    'feedback_github_auto_publish',
+    'feedback_user_hourly_max',
+    'feedback_user_daily_max',
+    'feedback_global_hourly_max',
+    'feedback_github_daily_max',
+    'feedback_max_images',
+    'feedback_github_maturity_hours',
+    'fcm_hourly_soft_high_cap',
+    'fcm_hourly_hard_cap',
+  ];
+
+  const hasLimitChange = limitKeys.some((k) => patch[k] !== undefined);
+  if (hasLimitChange) {
+    const { data: currentRow, error: curErr } = await supabase
+      .from('system_state')
+      .select(
+        'signup_web_ip_max, signup_web_global_max, signup_native_ip_max, signup_native_global_max, feedback_enabled, feedback_github_auto_publish, feedback_user_hourly_max, feedback_user_daily_max, feedback_global_hourly_max, feedback_github_daily_max, feedback_max_images, feedback_github_maturity_hours, fcm_hourly_soft_high_cap, fcm_hourly_hard_cap',
+      )
+      .eq('id', 1)
+      .maybeSingle();
+    if (curErr) {
+      throw new Error(`Failed reading current runtime policy: ${curErr.message}`);
+    }
+    const mergedOverrides: OwnerRuntimeLimitOverrides = {
+      ...extractRuntimeLimitOverrides(
+        currentRow as Record<string, unknown> | null,
+      ),
+    };
+    for (const k of limitKeys) {
+      if (patch[k] !== undefined) {
+        (mergedOverrides as unknown as Record<string, unknown>)[k] = patch[k];
+      }
+    }
+    const envDef = buildEnvDefaultsFromConfig(config);
+    const rawEffective: OwnerRuntimeLimits = {
+      signup_web_ip_max:
+        mergedOverrides.signup_web_ip_max ?? envDef.signup_web_ip_max ?? 15,
+      signup_web_global_max:
+        mergedOverrides.signup_web_global_max ?? envDef.signup_web_global_max ?? 300,
+      signup_native_ip_max:
+        mergedOverrides.signup_native_ip_max ?? envDef.signup_native_ip_max ?? 5,
+      signup_native_global_max:
+        mergedOverrides.signup_native_global_max ??
+        envDef.signup_native_global_max ??
+        30,
+      feedback_enabled: mergedOverrides.feedback_enabled,
+      feedback_github_auto_publish: mergedOverrides.feedback_github_auto_publish,
+      feedback_user_hourly_max: mergedOverrides.feedback_user_hourly_max ?? 3,
+      feedback_user_daily_max: mergedOverrides.feedback_user_daily_max ?? 5,
+      feedback_global_hourly_max: mergedOverrides.feedback_global_hourly_max ?? 25,
+      feedback_github_daily_max: mergedOverrides.feedback_github_daily_max ?? 10,
+      feedback_max_images: mergedOverrides.feedback_max_images ?? 3,
+      feedback_github_maturity_hours:
+        mergedOverrides.feedback_github_maturity_hours ?? 24,
+      fcm_hourly_soft_high_cap: mergedOverrides.fcm_hourly_soft_high_cap ?? 40,
+      fcm_hourly_hard_cap: mergedOverrides.fcm_hourly_hard_cap ?? 100,
+    };
+    const crossErr = validateCrossFieldRuntimeLimits(rawEffective);
+    if (crossErr) {
+      throw new ServiceError(400, 'INVALID_RUNTIME_LIMITS', crossErr);
+    }
+  }
+
   const updates: Record<string, unknown> = {};
   if (patch.registration_mode !== undefined) {
     updates.registration_mode = patch.registration_mode;
@@ -189,12 +307,19 @@ export async function updateOwnerSystemSettings(params: {
   if (patch.max_users !== undefined) {
     updates.max_users = patch.max_users;
   }
+  for (const k of limitKeys) {
+    if (patch[k] !== undefined) {
+      updates[k] = patch[k];
+    }
+  }
 
   const { data, error } = await supabase
     .from('system_state')
     .update(updates)
     .eq('id', 1)
-    .select('registration_mode, allowed_auth_methods, max_users')
+    .select(
+      'registration_mode, allowed_auth_methods, max_users, signup_web_ip_max, signup_web_global_max, signup_native_ip_max, signup_native_global_max, feedback_enabled, feedback_github_auto_publish, feedback_user_hourly_max, feedback_user_daily_max, feedback_global_hourly_max, feedback_github_daily_max, feedback_max_images, feedback_github_maturity_hours, fcm_hourly_soft_high_cap, fcm_hourly_hard_cap',
+    )
     .single();
 
   if (error || !data) {
@@ -203,14 +328,24 @@ export async function updateOwnerSystemSettings(params: {
     );
   }
 
+  invalidateRuntimePolicyCache();
+
   await writeAuditLog(supabase, {
     user_id: ownerUserId,
     level: 'INFO',
     category: 'AUTH',
     event_name: 'owner_settings_updated',
     request_id: requestId,
-    summary: 'Owner updated system registration policy.',
+    summary: 'Owner updated system registration & runtime limits policy.',
     context: updates,
+  });
+
+  const savedOverrides = extractRuntimeLimitOverrides(
+    data as Record<string, unknown>,
+  );
+  const savedLimits = resolveEffectiveRuntimeLimits({
+    overrides: savedOverrides,
+    envDefaults: buildEnvDefaultsFromConfig(config),
   });
 
   return {
@@ -220,5 +355,7 @@ export async function updateOwnerSystemSettings(params: {
       data.max_users !== null && data.max_users !== undefined
         ? Number(data.max_users)
         : null,
+    runtime_limits: savedLimits,
+    runtime_limit_overrides: savedOverrides,
   };
 }

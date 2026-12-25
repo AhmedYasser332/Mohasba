@@ -25,6 +25,8 @@ permissions = [
   "allow-window-report-view-context",
   "allow-window-enter-compact-now",
   "allow-window-exit-compact-now",
+  "allow-open-external-url",
+  "allow-print-current-window",
   "allow-get-scheduler-session-epoch",
   "allow-sync-scheduler-snapshot",
   "allow-clear-scheduler-state",

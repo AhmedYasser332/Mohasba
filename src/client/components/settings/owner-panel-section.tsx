@@ -12,8 +12,10 @@ import type {
 import { apiFetchJson } from '../../api/http-client';
 import { useMohasba } from '../../store/mohasba-provider';
 import { OwnerAnnouncementsCard } from './owner-panel/owner-announcements-card';
+import { OwnerFeedbackInboxCard } from './owner-panel/owner-feedback-inbox-card';
 import { OwnerHealthPolicyCards } from './owner-panel/owner-health-policy-cards';
 import { OwnerInvitesCard } from './owner-panel/owner-invites-card';
+import { OwnerRuntimeLimitsCard } from './owner-panel/owner-runtime-limits-card';
 import { OwnerUsersCard } from './owner-panel/owner-users-card';
 
 interface OwnerPanelSectionProps {
@@ -294,6 +296,18 @@ export function OwnerPanelSection({
         onRefresh={() => {
           void fetchAllOwnerData();
         }}
+        onFeedback={announceFeedback}
+      />
+
+      <OwnerRuntimeLimitsCard
+        isOnline={isOnline}
+        overview={overview}
+        setOverview={setOverview}
+        onFeedback={announceFeedback}
+      />
+
+      <OwnerFeedbackInboxCard
+        isOnline={isOnline}
         onFeedback={announceFeedback}
       />
 

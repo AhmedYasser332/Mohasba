@@ -208,7 +208,9 @@ export async function apiFetchJson<T = unknown>(
   timeoutMs: number = DEFAULT_CLIENT_FETCH_TIMEOUT_MS,
 ): Promise<ApiFetchResult<T>> {
   const headers = new Headers(init.headers);
-  if (init.body !== undefined && !headers.has('Content-Type')) {
+  const isFormDataBody =
+    typeof FormData !== 'undefined' && init.body instanceof FormData;
+  if (init.body !== undefined && !isFormDataBody && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 

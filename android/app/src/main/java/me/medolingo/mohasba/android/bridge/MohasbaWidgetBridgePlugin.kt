@@ -8,15 +8,19 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.medolingo.mohasba.android.alarms.AlarmRingingService
 import me.medolingo.mohasba.android.alarms.AlarmScheduleManager
+import me.medolingo.mohasba.android.sync.WidgetSyncOutcome
 import me.medolingo.mohasba.android.sync.WidgetSyncRunner
 import me.medolingo.mohasba.android.sync.WidgetSyncWorker
 import me.medolingo.mohasba.android.widgets.WidgetRefreshCoordinator
+import me.medolingo.mohasba.android.widgets.WidgetUiStateHub
 import org.json.JSONObject
 
 @CapacitorPlugin(name = "MohasbaWidgetBridge")
@@ -86,6 +90,7 @@ class MohasbaWidgetBridgePlugin : Plugin() {
             try {
                 runCatching { AlarmRingingService.stopActiveRinging(context) }
                 runCatching { AlarmScheduleManager.cancelAllAlarms(context) }
+                runCatching { MohasbaPrintPlugin.purgeStaleExportDirs(context, maxAgeMs = 0L) }
                 val meta = SnapshotStore.clearForLogoutOrOriginSwitch(context)
                 WidgetSyncWorker.cancelPeriodicSync(context)
                 WidgetRefreshCoordinator.refreshAllWidgets(context)
@@ -203,6 +208,8 @@ class MohasbaWidgetBridgePlugin : Plugin() {
     @PluginMethod
     fun forceRefreshWidgets(call: PluginCall) {
         scope.launch {
+            var errorNotice: String? = null
+            val claimToken = WidgetUiStateHub.forceStartRefresh()
             try {
                 RuntimeMetaRepository.markWidgetRefreshing()
                 WidgetRefreshCoordinator.refreshAllWidgets(context)
@@ -212,14 +219,31 @@ class MohasbaWidgetBridgePlugin : Plugin() {
                     allowWhenWebViewActive = true,
                     useTightTimeouts = true,
                 )
-                withTimeoutOrNull(5_500L) { deferred.await() }
-                RuntimeMetaRepository.clearWidgetRefreshing()
-                WidgetRefreshCoordinator.refreshAllWidgets(context)
-                call.resolve(JSObject().apply { put("ok", true) })
+                val outcome = withTimeoutOrNull(9_500L) { deferred.await() }
+                val succeeded = outcome != null &&
+                    outcome != WidgetSyncOutcome.TRANSIENT_ERROR &&
+                    outcome != WidgetSyncOutcome.AUTH_REQUIRED &&
+                    outcome != WidgetSyncOutcome.CLIENT_UPDATE_REQUIRED
+                if (outcome == null || outcome == WidgetSyncOutcome.TRANSIENT_ERROR) {
+                    errorNotice = "تعذر التحديث الآن — اضغط ↻ للمحاولة"
+                }
+                call.resolve(
+                    JSObject().apply {
+                        put("ok", succeeded)
+                        put("outcome", outcome?.name ?: "TIMEOUT")
+                    },
+                )
             } catch (e: Exception) {
-                RuntimeMetaRepository.clearWidgetRefreshing()
-                runCatching { WidgetRefreshCoordinator.refreshAllWidgets(context) }
+                errorNotice = "تعذر التحديث الآن — اضغط ↻ للمحاولة"
                 call.reject("Failed refreshing widgets", "WIDGET_REFRESH_ERROR", e)
+            } finally {
+                withContext(NonCancellable) {
+                    val cleared = WidgetUiStateHub.clearRefreshing(claimToken, errorNotice)
+                    if (cleared) {
+                        RuntimeMetaRepository.clearWidgetRefreshing()
+                    }
+                    runCatching { WidgetRefreshCoordinator.refreshAllWidgets(context) }
+                }
             }
         }
     }

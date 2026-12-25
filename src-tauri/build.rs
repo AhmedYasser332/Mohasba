@@ -22,6 +22,8 @@ const MAIN_COMMANDS: &[&str] = &[
     "window_report_view_context",
     "window_enter_compact_now",
     "window_exit_compact_now",
+    "open_external_url",
+    "print_current_window",
     "get_scheduler_session_epoch",
     "sync_scheduler_snapshot",
     "clear_scheduler_state",

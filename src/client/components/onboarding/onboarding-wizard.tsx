@@ -13,6 +13,7 @@ import {
 } from '@/domain';
 import { CITY_PRESETS, detectNearestCityPresetId } from '../../utils/presets';
 import { IconChevronLeft, IconExpiredAlert } from '../icons';
+import { AiSheetImportModal } from '../import/ai-sheet-import-modal';
 import {
   type OnboardingWizardProps,
   type QuickCustomAction,
@@ -63,6 +64,7 @@ export function OnboardingWizard({
   );
   const [rolloverMode, setRolloverMode] = useState<RolloverMode>('FAJR');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [aiImportOpen, setAiImportOpen] = useState(false);
 
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const didMountStepRef = useRef(false);
@@ -499,6 +501,15 @@ export function OnboardingWizard({
                       : 'بدء مباشر بالإعدادات الافتراضية'}
                 </span>
               </button>
+              <button
+                type="button"
+                className="btn"
+                data-testid="onboarding-ai-import-btn"
+                disabled={busy}
+                onClick={() => setAiImportOpen(true)}
+              >
+                <span>استيراد جدولي القديم من Excel / Sheets عبر AI</span>
+              </button>
             </div>
           </>
         )}
@@ -523,6 +534,13 @@ export function OnboardingWizard({
           />
         )}
       </div>
+
+      {aiImportOpen && (
+        <AiSheetImportModal
+          open
+          onClose={() => setAiImportOpen(false)}
+        />
+      )}
     </section>
   );
 }

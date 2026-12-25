@@ -44,6 +44,7 @@ import {
 import { fetchAllDailyLogsKeyset } from '../db/pagination';
 import { ServiceError } from '../errors';
 import { writeAuditLog } from '../observability/logger';
+import { getLiveRuntimeLimits } from './runtime-policy-cache';
 import { assertValidIanaTimezone } from '../validation';
 import { toAuthUser } from './auth-service';
 import {
@@ -62,7 +63,8 @@ export interface BootstrapResponse {
   min_client_version: string;
   web_push_configured: boolean;
   feedback_enabled: boolean;
-  feedback_channels?: { telegram: boolean; github: boolean };
+  feedback_channels?: { telegram: boolean; github: boolean; max_images?: number };
+  feedback_unread_count?: number;
   user: AuthUser;
   settings: AppSettings;
   periods: Period[];
@@ -261,19 +263,76 @@ export async function getBootstrap(params: {
     'lastSeenAt' in user ? user.lastSeenAt : undefined;
   void stampLastSeenThrottled(supabase, userId, serverNow, knownLastSeen);
 
+  const [profileRes, unreadRes, liveLimitsRes] = await Promise.all([
+    supabase
+      .from('users')
+      .select(
+        'birth_year, gender, telegram_handle, whatsapp_phone, profile_onboarding_completed',
+      )
+      .eq('id', userId)
+      .maybeSingle(),
+    supabase
+      .from('user_feedback_reports')
+      .select('user_unread_count')
+      .eq('user_id', userId)
+      .gt('user_unread_count', 0),
+    getLiveRuntimeLimits({ supabase, config }),
+  ]);
+
+  const baseUser = normalizeBootstrapUser(user);
+  const profRow = (profileRes.data ?? null) as Record<string, unknown> | null;
+  const enrichedUser: AuthUser = profRow
+    ? {
+        ...baseUser,
+        birth_year:
+          typeof profRow.birth_year === 'number'
+            ? Number(profRow.birth_year)
+            : null,
+        gender:
+          profRow.gender === 'male' || profRow.gender === 'female'
+            ? (profRow.gender as 'male' | 'female')
+            : null,
+        telegram_handle:
+          typeof profRow.telegram_handle === 'string' &&
+          profRow.telegram_handle.length > 0
+            ? profRow.telegram_handle
+            : null,
+        whatsapp_phone:
+          typeof profRow.whatsapp_phone === 'string' &&
+          profRow.whatsapp_phone.length > 0
+            ? profRow.whatsapp_phone
+            : null,
+        profile_onboarding_completed:
+          typeof profRow.profile_onboarding_completed === 'boolean'
+            ? profRow.profile_onboarding_completed
+            : true,
+      }
+    : baseUser;
+
+  const feedbackUnreadCount = !unreadRes.error
+    ? ((unreadRes.data ?? []) as Array<{ user_unread_count?: number }>).reduce(
+        (sum, r) => sum + Number(r.user_unread_count ?? 0),
+        0,
+      )
+    : 0;
+
   return {
     server_now: serverNow,
     app_version: APP_VERSION,
     min_client_version: config?.minClientVersion ?? MIN_CLIENT_VERSION,
     web_push_configured: config ? isWebPushConfigured(config) : false,
-    feedback_enabled: config ? isFeedbackConfigured(config) : false,
+    feedback_enabled:
+      Boolean(config && isFeedbackConfigured(config)) &&
+      liveLimitsRes.limits.feedback_enabled,
     feedback_channels: config
       ? {
           telegram: isFeedbackTelegramConfigured(config),
           github: isFeedbackGitHubConfigured(config),
+          max_images: liveLimitsRes.limits.feedback_max_images,
         }
-      : { telegram: false, github: false },
-    user: normalizeBootstrapUser(user),
+      : { telegram: false, github: false, max_images: 3 },
+    feedback_unread_count: feedbackUnreadCount,
+    user: enrichedUser,
     settings,
     periods,
     actions,

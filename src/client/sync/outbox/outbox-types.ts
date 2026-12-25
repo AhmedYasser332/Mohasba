@@ -120,7 +120,8 @@ export interface BootstrapPayload {
   min_client_version?: string;
   web_push_configured?: boolean;
   feedback_enabled?: boolean;
-  feedback_channels?: { telegram: boolean; github: boolean };
+  feedback_channels?: { telegram: boolean; github: boolean; max_images?: number };
+  feedback_unread_count?: number;
   user: AuthUser;
   settings: AppSettings;
   periods: Period[];

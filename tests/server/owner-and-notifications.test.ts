@@ -697,7 +697,7 @@ describe('Task 4: Owner Panel, Privacy & Bell Notifications', () => {
         active_7d_users: 2,
         web_push_devices: 2,
       });
-      expect(overview.system).toEqual({
+      expect(overview.system).toMatchObject({
         registration_mode: 'invite_only',
         allowed_auth_methods: 'both',
         max_users: 10,
@@ -705,6 +705,8 @@ describe('Task 4: Owner Panel, Privacy & Bell Notifications', () => {
         web_push_configured: true,
         using_env_invite_fallback: false, // because DB invite_codes has 1 code
       });
+      expect(overview.system.runtime_limits).toBeDefined();
+      expect(overview.system.runtime_limit_overrides).toBeDefined();
 
       const serialized = JSON.stringify(usersRes);
       expect(serialized).not.toContain('secret-owner-topic');
@@ -756,7 +758,7 @@ describe('Task 4: Owner Panel, Privacy & Bell Notifications', () => {
         },
         requestId: 'req-1',
       });
-      expect(updatedSettings).toEqual({
+      expect(updatedSettings).toMatchObject({
         registration_mode: 'open',
         allowed_auth_methods: 'google_only',
         max_users: 25,

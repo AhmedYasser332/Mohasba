@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { openExternalUrl } from '../../runtime/external-url';
 import { isNativeRuntime } from '../../runtime/platform';
 import { IconEye, IconEyeOff, IconLock } from '../icons';
 import { LegalDocumentLinks } from '../legal/legal-modal';
@@ -454,6 +455,12 @@ export function AuthStandardView({
               target="_blank"
               rel="noopener noreferrer"
               className="underline"
+              onClick={(e) => {
+                e.preventDefault();
+                if (authConfig.support_url) {
+                  void openExternalUrl(authConfig.support_url);
+                }
+              }}
             >
               الدعم
             </a>

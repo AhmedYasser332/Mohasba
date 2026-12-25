@@ -385,6 +385,57 @@ describe('v2.5.2 Config, Direct PostgREST, Turnstile, Atomic Quotas, SSE Cap & F
               }),
             };
           }
+          if (table === 'system_state') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({
+                    data: {
+                      feedback_enabled: true,
+                      feedback_github_auto_publish: true,
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          }
+          if (table === 'user_feedback_reports') {
+            return {
+              insert: (row: Record<string, unknown>) => ({
+                select: () => ({
+                  maybeSingle: async () => ({
+                    data: {
+                      id: 'rpt-test-1',
+                      github_issue_number: null,
+                      github_issue_url: null,
+                      github_delivery_state: row.github_delivery_state ?? 'none',
+                      telegram_delivery_state: row.telegram_delivery_state ?? 'pending',
+                      github_block_reason: row.github_block_reason ?? null,
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+              update: () => {
+                const chain: Record<string, unknown> = {
+                  eq: () => chain,
+                  in: () => chain,
+                  is: () => chain,
+                  or: () => chain,
+                  select: () => ({
+                    maybeSingle: async () => ({
+                      data: { id: 'rpt-test-1' },
+                      error: null,
+                    }),
+                  }),
+                  then: (resolve: (v: unknown) => void) =>
+                    Promise.resolve({ error: null }).then(resolve),
+                };
+                return chain;
+              },
+            };
+          }
           return {
             insert: async () => ({ error: null }),
           };
@@ -420,7 +471,7 @@ describe('v2.5.2 Config, Direct PostgREST, Turnstile, Atomic Quotas, SSE Cap & F
       nowMs,
       fetchImpl: hpFetch as unknown as typeof fetch,
     });
-    expect(hpRes).toEqual({
+    expect(hpRes).toMatchObject({
       ok: true,
       status: 200,
       accepted: true,
@@ -455,7 +506,7 @@ describe('v2.5.2 Config, Direct PostgREST, Turnstile, Atomic Quotas, SSE Cap & F
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }) as typeof fetch,
     });
-    expect(newRes).toEqual({
+    expect(newRes).toMatchObject({
       ok: true,
       status: 201,
       issue_number: null,
@@ -493,8 +544,9 @@ describe('v2.5.2 Config, Direct PostgREST, Turnstile, Atomic Quotas, SSE Cap & F
     expect(leakUrls).toHaveLength(1);
     expect(leakUrls[0]).toContain('api.telegram.org');
 
-    // 4. GitHub-only config with user opt-out -> fails 422 BEFORE consuming quota
+    // 4. GitHub-only config with user opt-out -> v2.6.0 saves privately to DB Owner Inbox with zero GitHub calls
     const ghOnlyDb = makeMockSupabase({ createdAt: '2026-12-01T00:00:00Z' });
+    const ghOnlyFetch = vi.fn();
     const ghOnlyRes = await submitUserFeedback({
       supabase: ghOnlyDb as unknown as SupabaseClient,
       config: makeBaseConfig({
@@ -512,13 +564,14 @@ describe('v2.5.2 Config, Direct PostgREST, Turnstile, Atomic Quotas, SSE Cap & F
       },
       requestId: 'req-ghonly',
       nowMs,
+      fetchImpl: ghOnlyFetch as unknown as typeof fetch,
     });
-    expect(ghOnlyRes.ok).toBe(false);
-    if (!ghOnlyRes.ok) {
-      expect(ghOnlyRes.status).toBe(422);
-      expect(ghOnlyRes.code).toBe('FEEDBACK_PRIVATE_CHANNEL_UNAVAILABLE');
+    expect(ghOnlyRes.ok).toBe(true);
+    if (ghOnlyRes.ok) {
+      expect(ghOnlyRes.issue_number).toBeNull();
+      expect(ghOnlyRes.telegram_delivered).toBe(false);
     }
-    expect(ghOnlyDb.getRpcCallCount()).toBe(0);
+    expect(ghOnlyFetch).not.toHaveBeenCalled();
 
     // 5. Mature account -> creates scrubbed public GitHub Issue + sends Telegram alert with issue link
     const okDb = makeMockSupabase({
@@ -556,26 +609,31 @@ describe('v2.5.2 Config, Direct PostgREST, Turnstile, Atomic Quotas, SSE Cap & F
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }) as typeof fetch,
     });
-    expect(okRes).toEqual({
+    expect(okRes).toMatchObject({
       ok: true,
       status: 201,
       issue_number: 99,
       issue_url: 'https://github.com/AhmedYasser332/Mohasba/issues/99',
     });
     expect(okBodies).toHaveLength(2);
-    expect(okBodies[0]!.url).toContain('api.github.com/repos/AhmedYasser332/Mohasba/issues');
-    expect(okBodies[0]!.body).not.toContain('ahmed_tester');
-    expect(okBodies[0]!.body).not.toContain('٠١٠١٢٣٤٥٦٧٨');
-    expect(okBodies[1]!.url).toContain('api.telegram.org');
-    expect(okBodies[1]!.body).toContain('@ahmed_tester');
-    expect(okBodies[1]!.body).toContain('issues/99');
+    const ghReq = okBodies.find((b) =>
+      b.url.includes('api.github.com/repos/AhmedYasser332/Mohasba/issues'),
+    );
+    const tgReq = okBodies.find((b) => b.url.includes('api.telegram.org'));
+    expect(ghReq).toBeDefined();
+    expect(tgReq).toBeDefined();
+    expect(ghReq!.body).not.toContain('ahmed_tester');
+    expect(ghReq!.body).not.toContain('٠١٠١٢٣٤٥٦٧٨');
+    expect(tgReq!.body).toContain('@ahmed_tester');
+    expect(tgReq!.body).toContain('issues/99');
 
-    // 6. GitHub-only config when daily GitHub cap is exhausted -> 429 atomically in ONE RPC (zero sibling burn)
+    // 6. Daily GitHub cap exhausted -> v2.6.0 still saves to Owner Inbox & skips GitHub API cleanly
     const ghCapDb = makeMockSupabase({
       createdAt: '2026-12-01T00:00:00Z',
       hasLogs: true,
       ghCapAllowed: false,
     });
+    const ghCapFetch = vi.fn();
     const ghCapRes = await submitUserFeedback({
       supabase: ghCapDb as unknown as SupabaseClient,
       config: makeBaseConfig({
@@ -587,20 +645,20 @@ describe('v2.5.2 Config, Direct PostgREST, Turnstile, Atomic Quotas, SSE Cap & F
       input: {
         category: 'bug',
         title: 'بلاغ عند امتلاء الحد اليومي',
-        message: 'يجب أن يعيد 429 دون استهلاك حصة المستخدم.',
+        message: 'يجب أن يُحفظ في صندوق المالك ويتخطى GitHub فقط.',
         include_tech_info: false,
         publish_public_issue: true,
       },
       requestId: 'req-ghcap',
       nowMs,
+      fetchImpl: ghCapFetch as unknown as typeof fetch,
     });
-    expect(ghCapRes.ok).toBe(false);
-    if (!ghCapRes.ok) {
-      expect(ghCapRes.status).toBe(429);
-      expect(ghCapRes.code).toBe('RATE_LIMITED');
-      expect(ghCapRes.headers?.['Retry-After']).toBe('120');
+    expect(ghCapRes.ok).toBe(true);
+    if (ghCapRes.ok) {
+      expect(ghCapRes.issue_number).toBeNull();
+      expect(ghCapRes.issue_url).toBeNull();
     }
-    expect(ghCapDb.getRpcCallCount()).toBe(1);
+    expect(ghCapFetch).not.toHaveBeenCalled();
   });
 
   it('prevents unauthenticated fake pending_token DoS on web signup quota in completeNativeGoogleRegister', async () => {

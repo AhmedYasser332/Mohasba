@@ -1,5 +1,4 @@
-import { z } from 'zod';
-import { DisplayNameSchema } from '@/domain/auth-rules';
+import { UserProfilePatchSchema } from '@/domain/auth-rules';
 import {
   MAX_AUTH_BODY_BYTES,
   jsonError,
@@ -10,10 +9,6 @@ import { handleAuthedAppRoute } from '@/server/http/route-handler';
 import { updateUserProfile } from '@/server/services/auth-service';
 
 export const dynamic = 'force-dynamic';
-
-const UpdateProfileBodySchema = z.object({
-  display_name: DisplayNameSchema.nullable(),
-});
 
 export async function PATCH(req: Request): Promise<Response> {
   return handleAuthedAppRoute(
@@ -26,7 +21,7 @@ export async function PATCH(req: Request): Promise<Response> {
     async ({ req: request, requestId, config, supabase, user }) => {
       const body = await parseJsonBody(
         request,
-        UpdateProfileBodySchema,
+        UserProfilePatchSchema,
         requestId,
         { maxBytes: MAX_AUTH_BODY_BYTES },
       );
@@ -38,7 +33,7 @@ export async function PATCH(req: Request): Promise<Response> {
         supabase,
         config,
         user,
-        displayName: body.data.display_name,
+        patch: body.data,
         requestId,
       });
 

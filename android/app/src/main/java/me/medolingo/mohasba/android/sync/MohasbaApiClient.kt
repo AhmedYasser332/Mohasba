@@ -57,13 +57,13 @@ object MohasbaApiClient {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    /** Tight timeouts for user-triggered direct widget refresh (`ForceWidgetSyncAction`) inside `goAsync()`. */
+    /** Direct-refresh timeouts for user-triggered `ForceWidgetSyncAction` inside `goAsync()`. */
     val directHttpClient: OkHttpClient = OkHttpClient.Builder()
         .cache(null)
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .writeTimeout(4, TimeUnit.SECONDS)
-        .callTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
         .build()
 
     fun cancelActiveCall() {
@@ -209,7 +209,7 @@ object MohasbaApiClient {
         }
     }
 
-    private fun parseSync200(rawBody: String): SyncBatchApiResult {
+    internal fun parseSync200(rawBody: String): SyncBatchApiResult {
         return try {
             val root = JSONObject(rawBody)
             val arr = root.optJSONArray("results") ?: JSONArray()
@@ -229,8 +229,8 @@ object MohasbaApiClient {
                     if (actId.isNotEmpty() && logDate.isNotEmpty()) {
                         cellKey = makeWidgetCellKey(actId, logDate)
                         cellLog = WidgetCellLogDto(
-                            status = rowObj.optString("status", "").ifEmpty { null },
-                            availabilityOverride = rowObj.optString("availability_override", "").ifEmpty { null },
+                            status = if (rowObj.isNull("status")) null else rowObj.optString("status", "").ifEmpty { null },
+                            availabilityOverride = if (rowObj.isNull("availability_override")) null else rowObj.optString("availability_override", "").ifEmpty { null },
                             percentValue = if (rowObj.isNull("percent_value")) null else rowObj.optInt("percent_value"),
                             rowVersion = if (rowObj.isNull("row_version")) null else rowObj.optInt("row_version"),
                             note = if (rowObj.isNull("note")) null else rowObj.optString("note"),
