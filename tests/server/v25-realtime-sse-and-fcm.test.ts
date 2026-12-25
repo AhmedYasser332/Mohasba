@@ -51,6 +51,7 @@ function makeConfig(
   return {
     supabaseUrl: 'https://test.supabase.co',
     supabaseServiceRoleKey: 'service-role-key',
+    postgrestDirectMode: false,
     sessionSecret: 'test-session-secret-with-at-least-32-bytes-len',
     cronSecret: 'test-cron-secret-with-at-least-32-bytes-len',
     inviteCode: null,

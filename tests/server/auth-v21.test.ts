@@ -31,6 +31,7 @@ function makeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
   return {
     supabaseUrl: 'https://example.supabase.co',
     supabaseServiceRoleKey: 'service-role-key-placeholder',
+    postgrestDirectMode: false,
     cronSecret: 'cron-secret-min-32-chars-0000000001',
     sessionSecret: 'session-secret-min-32-chars-00000001',
     inviteCode: 'ENV_INVITE_2026',
@@ -297,6 +298,29 @@ function createAuthMockSupabase(options: MockDbOptions = {}) {
 
   const rpc = async (fn: string, args: Record<string, unknown>) => {
     rpcCalls.push({ fn, args });
+    if (fn === 'reserve_rate_limit_quotas_atomic') {
+      const buckets = Array.isArray(args.p_buckets)
+        ? (args.p_buckets as Array<{ key: string; limit: number; window_ms: number }>)
+        : [];
+      for (const b of buckets) {
+        const entry = rateLimits[b.key];
+        const lockedMs = entry?.locked_until ? Date.parse(entry.locked_until) : 0;
+        if (lockedMs > Date.now() || (entry?.failed_attempts ?? 0) >= b.limit) {
+          return {
+            data: [{ allowed: false, blocked_bucket: b.key, retry_after_ms: 60_000 }],
+            error: null,
+          };
+        }
+      }
+      for (const b of buckets) {
+        const prev = rateLimits[b.key]?.failed_attempts ?? 0;
+        rateLimits[b.key] = { failed_attempts: prev + 1, locked_until: null };
+      }
+      return {
+        data: [{ allowed: true, blocked_bucket: null, retry_after_ms: 0 }],
+        error: null,
+      };
+    }
     if (fn === 'record_unlock_failure_atomic') {
       const key = String(args.p_ip_hash);
       const prev = rateLimits[key]?.failed_attempts ?? 0;
@@ -494,14 +518,20 @@ describe('v2.1 Health & Auth Config', () => {
       app_version: APP_VERSION,
       min_client_version: '2.2.0',
       support_url: null,
+      turnstile_site_key: null,
+      feedback_enabled: false,
+      feedback_channels: { telegram: false, github: false },
     });
     expect(Object.keys(res).sort()).toEqual([
       'allowed_auth_methods',
       'app_version',
+      'feedback_channels',
+      'feedback_enabled',
       'google_enabled',
       'min_client_version',
       'registration_mode',
       'support_url',
+      'turnstile_site_key',
     ]);
   });
 });
@@ -518,7 +548,7 @@ describe('v2.1 Registration Policies & .env Invite Fallback', () => {
     const rateLimitedMock = createAuthMockSupabase({
       systemState: { registration_mode: 'open' },
       rateLimits: {
-        'register:ip:ip-locked': {
+        'register:ip:web:ip-locked': {
           failed_attempts: 10,
           locked_until: new Date(Date.now() + 60_000).toISOString(),
         },
@@ -1159,9 +1189,7 @@ describe('v2.1 Password Change, Signout-All, Profile, Reset Password & Google Un
     }
     expect(hashSpy).not.toHaveBeenCalled();
     const velocityRpc = mock.rpcCalls.find(
-      (c) =>
-        c.fn === 'record_unlock_failure_atomic' &&
-        String(c.args.p_ip_hash ?? '').startsWith('signup:'),
+      (c) => c.fn === 'reserve_rate_limit_quotas_atomic',
     );
     expect(velocityRpc).toBeUndefined();
   });

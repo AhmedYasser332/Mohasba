@@ -25,7 +25,13 @@ import {
 import { deriveUserScopedUuid, scopeBundleForUser } from '@/domain/uuid-scope';
 import type { z } from 'zod';
 import type { AuthenticatedUser } from '../access/guard';
-import { isWebPushConfigured, type RuntimeConfig } from '../config';
+import {
+  isFeedbackConfigured,
+  isFeedbackGitHubConfigured,
+  isFeedbackTelegramConfigured,
+  isWebPushConfigured,
+  type RuntimeConfig,
+} from '../config';
 import { chunkArray } from '../db/pagination';
 import {
   fetchAppSettings,
@@ -55,6 +61,8 @@ export interface BootstrapResponse {
   app_version: string;
   min_client_version: string;
   web_push_configured: boolean;
+  feedback_enabled: boolean;
+  feedback_channels?: { telegram: boolean; github: boolean };
   user: AuthUser;
   settings: AppSettings;
   periods: Period[];
@@ -258,6 +266,13 @@ export async function getBootstrap(params: {
     app_version: APP_VERSION,
     min_client_version: config?.minClientVersion ?? MIN_CLIENT_VERSION,
     web_push_configured: config ? isWebPushConfigured(config) : false,
+    feedback_enabled: config ? isFeedbackConfigured(config) : false,
+    feedback_channels: config
+      ? {
+          telegram: isFeedbackTelegramConfigured(config),
+          github: isFeedbackGitHubConfigured(config),
+        }
+      : { telegram: false, github: false },
     user: normalizeBootstrapUser(user),
     settings,
     periods,

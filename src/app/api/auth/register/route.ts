@@ -6,6 +6,9 @@ import {
 } from '@/domain/auth-rules';
 import {
   buildSessionSetCookieHeader,
+  checkRateLimitBucket,
+  extractClientIp,
+  getRegisterFailureBucketKey,
   resolveHashedClientIp,
 } from '@/server/access/guard';
 import {
@@ -15,7 +18,9 @@ import {
   parseJsonBody,
 } from '@/server/http/response';
 import { handleAppRoute } from '@/server/http/route-handler';
+import { verifyTurnstileToken } from '@/server/security/turnstile';
 import { registerUser } from '@/server/services/auth-service';
+import { recordRegisterFailure } from '@/server/services/auth/invite-policy';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,6 +29,7 @@ const RegisterBodySchema = z.object({
   password: NewPasswordSchema,
   display_name: DisplayNameSchema.nullable().optional(),
   invite_code: z.string().max(128).optional().default(''),
+  turnstile_token: z.string().trim().max(4096).optional(),
 });
 
 export async function POST(req: Request): Promise<Response> {
@@ -44,6 +50,50 @@ export async function POST(req: Request): Promise<Response> {
       }
 
       const ipHash = await resolveHashedClientIp(request, config);
+      const webIpBucket = getRegisterFailureBucketKey(ipHash, 'web');
+
+      const rateState = await checkRateLimitBucket(supabase, webIpBucket);
+      if (rateState.locked) {
+        return jsonError({
+          status: 429,
+          code: 'RATE_LIMITED',
+          message: 'Too many registration attempts. Try again shortly.',
+          requestId,
+          headers: { 'Retry-After': String(Math.max(1, rateState.retryAfterSec)) },
+        });
+      }
+
+      const turnstileRes = await verifyTurnstileToken({
+        config,
+        token: body.data.turnstile_token,
+        remoteIp: extractClientIp(request, config.clientIpHeaderMode ?? 'caddy'),
+        expectedAction: 'register',
+      });
+      if (!turnstileRes.ok) {
+        if (turnstileRes.kind === 'rejected') {
+          const lockedRes = await recordRegisterFailure({
+            supabase,
+            ipBucket: webIpBucket,
+            ipHash,
+            requestId,
+          });
+          if (lockedRes && !lockedRes.ok) {
+            return jsonError({
+              status: lockedRes.status,
+              code: lockedRes.code,
+              message: lockedRes.message,
+              requestId,
+              headers: lockedRes.headers,
+            });
+          }
+        }
+        return jsonError({
+          status: turnstileRes.status,
+          code: turnstileRes.code,
+          message: turnstileRes.message,
+          requestId,
+        });
+      }
 
       const result = await registerUser({
         supabase,
@@ -53,6 +103,7 @@ export async function POST(req: Request): Promise<Response> {
         password: body.data.password,
         displayName: body.data.display_name ?? null,
         inviteCode: body.data.invite_code,
+        channel: 'web',
         requestId,
       });
 

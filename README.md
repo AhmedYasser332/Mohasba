@@ -1,6 +1,6 @@
 # Mohasba Tracker v2 (`جدول المحاسبة`)
 
-Mohasba Tracker v2 (`v2.5.1`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app, native desktop application (`Tauri v2`, including official Linux Nix/NixOS packaging), and native Android application (`Capacitor 8` + `Jetpack Glance` widgets + optional silent FCM wakeups) for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
+Mohasba Tracker v2 (`v2.5.2`) is an open-source, self-hostable, offline-first Arabic RTL progressive web app, native desktop application (`Tauri v2`, including official Linux Nix/NixOS packaging), and native Android application (`Capacitor 8` + `Jetpack Glance` widgets + optional silent FCM wakeups) for daily Islamic worship and habit accountability. You can run it for personal use or for an invite-only group of friends sharing a single self-hosted instance, because it is built for quick one-thumb logging right after prayer (even in Airplane Mode) alongside a high-density weekly ledger on desktop.
 
 ## What Mohasba does
 
@@ -22,11 +22,11 @@ Users can define up to 60 synced alarm rules anchored to prayers, worship period
 
 Audio stays strictly non-musical across the whole application, bundling 12 CC0 natural `.wav` files locally alongside a strict silent mode and validated custom local audio files on desktop. Automatic prayer quiet windows are active by default (`40` minutes for Fajr, `30` minutes for Dhuhr, Asr, and Isha, and `25` minutes for Maghrib) so alarms do not interrupt prayer, and you can add up to 20 custom quiet windows for lectures, work, or sleep while inspecting the resolved 7-day or 14-day schedule directly in Settings.
 
-### Multi-user security, owner controls, and notifications
+### Multi-user security, owner controls, feedback, and notifications
 
-All database traffic stays strictly server-side over HTTPS to Supabase PostgreSQL using `SUPABASE_SERVICE_ROLE_KEY`, with default-deny RLS across all 22 tables, composite tenant foreign keys, 29 `service_role`-only atomic RPCs, and zero `NEXT_PUBLIC_*` database keys in the client bundle. Users sign in with a username and PBKDF2-SHA256 password or optional Sign in with Google (Web OAuth 2.0 and server-mediated native PKCE, with 1-step automatic account creation when `registration_mode = open`), backed by 8 single-use account recovery codes, fail-closed 180-day `HttpOnly` HMAC cookies on web, and revocable per-device Bearer tokens (`device_tokens`, capped at 20 per user and manageable from Security settings) for native clients.
+All database traffic stays strictly server-side over HTTP to either **self-hosted Docker PostgreSQL 17 + PostgREST v12.2.3** (`POSTGREST_DIRECT_MODE=true`, default for high-scale zero-egress VPS deployments) or **Supabase Cloud PostgreSQL 17** (`POSTGREST_DIRECT_MODE=false`) using `SUPABASE_SERVICE_ROLE_KEY`, with default-deny RLS across all 22 tables, composite tenant foreign keys, 30 `service_role`-only atomic RPCs, and zero `NEXT_PUBLIC_*` database keys in the client bundle. Users sign in with a username and PBKDF2-SHA256 password (protected on web signups by optional Cloudflare Turnstile + atomic multi-bucket signup quotas) or optional Sign in with Google (Web OAuth 2.0 and server-mediated native PKCE, with 1-step automatic account creation when `registration_mode = open`), backed by 8 single-use account recovery codes, fail-closed 180-day `HttpOnly` HMAC cookies on web, and revocable per-device Bearer tokens (`device_tokens`, capped at 20 per user and manageable from Security settings) for native clients.
 
-Setting `OWNER_USERNAME` unlocks a privacy-preserving Owner Panel (`إدارة السيرفر`) for managing dynamic invite codes, registration policies, announcements delivered instantaneously through the in-app Bell Inbox (via SSE `/api/realtime/stream` and optional silent Android FCM), and user administration without exposing personal worship logs. Server-side reminders use native Web Push (`VAPID`) alongside offline local alarm daemons on desktop and Android (`ntfy` was retired in `v2.5.0`).
+Setting `OWNER_USERNAME` unlocks a privacy-preserving Owner Panel (`إدارة السيرفر`) for managing dynamic invite codes, registration policies, announcements delivered instantaneously through the in-app Bell Inbox (via SSE `/api/realtime/stream` with configurable `REALTIME_MAX_GLOBAL_STREAMS` default `2500`, plus optional silent Android FCM), and user administration without exposing personal worship logs. Signed-in users can also submit bug reports or feature suggestions through the **In-App Feedback** modal (`POST /api/feedback`), which delivers private Telegram alerts to the operator and optionally creates a PII-scrubbed, credential-checked public GitHub Issue. Server-side reminders use native Web Push (`VAPID`) alongside offline local alarm daemons on desktop and Android (`ntfy` was retired in `v2.5.0`).
 
 ## Desktop app (Tauri v2)
 
@@ -115,9 +115,18 @@ For a deeper technical inventory of tables, RPCs, modules, and invariants, see [
 
 ## Self-hosting setup
 
-### 1. Create a Supabase project and run migrations
+### 1. Database setup (Self-Hosted Docker PG17 + PostgREST OR Supabase Cloud)
 
-When creating your free Supabase project, set **Enable Data API** to `ON`, **Grant API access to new tables automatically** to `OFF`, and **Enable Row Level Security (RLS) on new tables automatically** to `ON`. Then open the **SQL Editor** and execute all 18 migrations in exact numerical order:
+You can run Mohasba against either a **self-hosted Docker PostgreSQL 17 + PostgREST v12.2.3** stack (`docker-compose.selfhost-db.yml` + `POSTGREST_DIRECT_MODE=true`) or a managed **Supabase Cloud** project (`POSTGREST_DIRECT_MODE=false`):
+
+- **Self-Hosted Docker PG17 + PostgREST (recommended for VPS scale):** First configure `POSTGRES_PASSWORD`, `PGRST_AUTHENTICATOR_PASSWORD`, `PGRST_JWT_SECRET`, and a minted HS256 `service_role` JWT in `.env` (see Step 2 below), then start `postgres` and `postgrest` with the same explicit project name and overlay you will use for the app:
+  ```bash
+  docker compose -p mohasba-prod -f docker-compose.yml -f docker-compose.selfhost-db.yml up -d postgres postgrest
+  COMPOSE_PROJECT_NAME=mohasba-prod ./scripts/apply-migration.sh
+  set -a && source .env && set +a
+  COMPOSE_PROJECT_NAME=mohasba-prod VERIFY_SERVICE_ROLE_JWT="$SUPABASE_SERVICE_ROLE_KEY" ./scripts/verify-selfhost-db.sh
+  ```
+- **Supabase Cloud:** Set **Enable Data API** to `ON`, **Grant API access to new tables automatically** to `OFF`, and **Enable Row Level Security (RLS) on new tables automatically** to `ON`, then run all 20 SQL migrations in exact numerical order:
 
 1. [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) (core workspace tables, `commit_sync_batch`, `trim_audit_logs_if_needed`, default-deny RLS, and privilege lockdown)
 2. [`supabase/migrations/0002_ux_preferences.sql`](supabase/migrations/0002_ux_preferences.sql) (UX preferences, `enter_key_mode`, `keyboard_shortcuts`, and per-user `ntfy` columns)
@@ -137,8 +146,10 @@ When creating your free Supabase project, set **Enable Data API** to `ON`, **Gra
 16. [`supabase/migrations/0016_v231_bulk_done_percentage_setting.sql`](supabase/migrations/0016_v231_bulk_done_percentage_setting.sql) (additive `exclude_percentage_from_bulk_done` preference on `app_settings`)
 17. [`supabase/migrations/0017_v24_android_widget_and_alarm_acks.sql`](supabase/migrations/0017_v24_android_widget_and_alarm_acks.sql) (`alarm_acks` default-deny RLS table + `upsert_alarm_ack_atomic` and `cleanup_expired_alarm_acks_atomic` RPCs for cross-device `Synced Dismiss`)
 18. [`supabase/migrations/0018_v25_maghrib_ntfy_retire_fcm.sql`](supabase/migrations/0018_v25_maghrib_ntfy_retire_fcm.sql) (`MAGHRIB` day-rollover check constraint, permanent drop of legacy `ntfy` columns/index, `device_tokens` FCM columns & partial unique index, `announcements.fcm_broadcasted_at`, and atomic `register_device_push_token_atomic` RPC)
+19. [`supabase/migrations/0019_v252_rate_limit_quotas.sql`](supabase/migrations/0019_v252_rate_limit_quotas.sql) (atomic multi-bucket fixed-window quota RPC `reserve_rate_limit_quotas_atomic` backing split Web/Native signup velocity and In-App Feedback caps)
+20. [`supabase/migrations/0020_v252_quota_maintenance_lock_fix.sql`](supabase/migrations/0020_v252_quota_maintenance_lock_fix.sql) (concurrency-safe `FOR UPDATE SKIP LOCKED` maintenance pruning and lock-retry in `reserve_rate_limit_quotas_atomic`)
 
-After applying all 18 files, check **Database -> Advisors** in the Supabase Dashboard to confirm there are zero exposed-table warnings.
+After applying all 20 files, run `scripts/verify-selfhost-db.sh` (self-hosted) or check **Database -> Advisors** (Supabase Cloud) to confirm zero exposed-table warnings.
 
 ### 2. Configure environment variables
 
@@ -169,6 +180,10 @@ Optional feature variables:
 - `SUPPORT_URL`: optional support/contact link shown in the app footer and legal modal.
 - `NATIVE_EXTRA_CORS_ORIGINS`: optional comma-separated extra origins for custom Vite or Tauri dev hosts (standard Tauri and Capacitor origins are allowed automatically).
 - `MIN_CLIENT_VERSION`: optional runtime override for the minimum native client SemVer allowed on mutating API calls (defaults to `2.2.0`).
+- `POSTGREST_DIRECT_MODE`: set to `true` when using the local `docker-compose.selfhost-db.yml` PostgREST container (`SUPABASE_URL=http://postgrest:3000`); omit or set `false` for Supabase Cloud. In self-hosted mode, also set `COMPOSE_PROJECT_NAME=mohasba-prod`, `POSTGRES_PASSWORD`, `PGRST_AUTHENTICATOR_PASSWORD`, `PGRST_JWT_SECRET`, and set `SUPABASE_SERVICE_ROLE_KEY` to an HS256 JWT signed with `PGRST_JWT_SECRET` (`{"role":"service_role","iss":"mohasba-selfhost"}`).
+- `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, and `TURNSTILE_HOSTNAMES`: optional runtime Cloudflare Turnstile verification for Web password signups (served via `/api/auth/config`, zero `NEXT_PUBLIC_*`).
+- `REALTIME_MAX_GLOBAL_STREAMS`: optional cap on concurrent in-process SSE streams (defaults to `2500`).
+- `FEEDBACK_TELEGRAM_BOT_TOKEN` & `FEEDBACK_TELEGRAM_CHAT_ID` and/or `GITHUB_FEEDBACK_TOKEN` & `GITHUB_FEEDBACK_REPO`: enable authenticated In-App Feedback delivery to private Telegram and optional PII-scrubbed public GitHub Issues.
 - `CLOUDFLARE_TUNNEL_TOKEN`: optional tunnel token used when deploying with the `tunnel` Docker Compose profile.
 
 If an administrator ever needs to reset a user's password directly on the server without passing credentials on the command line, run:
@@ -212,28 +227,29 @@ Integration tests (`npm run test:integration`) require a dedicated staging Supab
 The single official hosting target is Docker (`node:22-alpine`) bound to `127.0.0.1:3000` behind Caddy or a Cloudflare Tunnel so port `3000` is never exposed directly to the internet. If you host on Oracle Cloud Always-Free, upgrading your account to Pay-As-You-Go (PAYG) with a `$1` budget alert keeps Always-Free ARM/AMD shapes at `$0/month` while preventing automatic idle reclamation.
 
 1. Clone this repository into `/srv/mohasba` and create `chmod 600 /srv/mohasba/.env`.
-2. If you use Cloudflare Zero Trust Tunnels, add `CLOUDFLARE_TUNNEL_TOKEN` to `.env`, route your domain to `http://mohasba:3000`, and start both containers with zero open inbound ports (`80`/`443`):
+2. If you use Cloudflare Zero Trust Tunnels, add `CLOUDFLARE_TUNNEL_TOKEN` to `.env`, route your domain to `http://mohasba:3000`, and start the stack with zero open inbound ports (`80`/`443`):
    ```bash
+   # Self-hosted PG17 + PostgREST:
+   docker compose -p mohasba-prod -f docker-compose.yml -f docker-compose.selfhost-db.yml --profile tunnel up -d --build
+   # Or with Supabase Cloud:
    docker compose --profile tunnel up -d --build
    ```
-3. If you terminate TLS with Caddy on the host instead, start only the app container (`docker compose up -d --build mohasba`), point Caddy at `127.0.0.1:3000`, strip any untrusted `CF-Connecting-IP` header on ingress, and verify `http://127.0.0.1:3000/api/health`.
+3. If you terminate TLS with Caddy on the host instead, start the app with the **same** Compose project and overlay (`docker compose -p mohasba-prod -f docker-compose.yml -f docker-compose.selfhost-db.yml up -d --build` for self-hosted PG17 + PostgREST, or `docker compose up -d --build mohasba` for Supabase Cloud), point Caddy at `127.0.0.1:3000`, strip any untrusted `CF-Connecting-IP` header on ingress, and verify `http://127.0.0.1:3000/api/health`.
 
-### 5. Automated cron and daily encrypted backups
+### 5. Automated cron, daily encrypted GFS backups, and VPS watchdog
 
-1. Install `postgresql-client-17` (from the official PGDG repository so `pg_dump` matches Supabase PostgreSQL 17), along with `age` or `rclone` (`rclone crypt`) for off-VPS encryption.
-2. Create `chmod 600 /etc/mohasba/backup.env` (outside the repository and Docker build context; `/srv/mohasba/.backup.env` is also supported as a fallback) containing your Supabase Session Pooler URI on port `5432` (never port `6543`, which breaks `pg_dump`):
-   ```bash
-   SUPABASE_DB_BACKUP_URL="postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require"
-   AGE_RECIPIENT="age1..."
-   RCLONE_REMOTE="mohasba-crypt:mohasba-backups"
-   ```
-3. Install the cron entries from [`deploy/crontab.example`](deploy/crontab.example) (`sudo crontab -e`) to run `POST http://127.0.0.1:3000/api/cron/tick` every 10 minutes (Web Push reminders, DB-leased cron coordination, and daily maintenance pruning) and [`scripts/backup-supabase.sh`](scripts/backup-supabase.sh) daily at `03:15 UTC` with `gzip -t` integrity checks and encrypted off-VPS rotation.
+1. Install `zstd`, `age`, and `rclone` on the VPS (configured with a dedicated `scope = drive.file` OAuth client published **In Production**), generate an `age` keypair, keep ONLY the public key (`AGE_RECIPIENT`) on the VPS, and store the private key offline.
+2. Create `chmod 600 /srv/mohasba/.backup.env` with `BACKUP_DOCKER_CONTAINER=mohasba-prod-postgres-1`, `AGE_RECIPIENT="age1..."`, `RCLONE_REMOTE="gdrive:mohasba-backups/prod"`, and `OPS_TELEGRAM_BOT_TOKEN`/`OPS_TELEGRAM_CHAT_ID` (or `SUPABASE_DB_BACKUP_URL` for Supabase Cloud).
+3. Install host cron entries (`crontab -e`) for:
+   - 10-minute `POST http://127.0.0.1:3000/api/cron/tick` (Web Push reminders, DB-leased cron coordination, daily maintenance pruning),
+   - Daily `03:15 UTC` [`scripts/backup-supabase.sh`](scripts/backup-supabase.sh) (`zstd -9` + `age` encryption + GFS retention `14` daily / `4` weekly / `6` monthly to Google Drive with Telegram failure alerts),
+   - 5-minute [`scripts/vps-watchdog.sh`](scripts/vps-watchdog.sh) (monitors Prod/Staging `/api/health`, PG17 health, disk `< 85%`, RAM `>= 1536 MB`, backup freshness `< 36h`, and container restart spikes with deduplicated Telegram alerts).
 
 ## Roadmap
 
 - `v2.3.x` (shipped): Web PWA, Shared Native Foundation (`v2.2`), and standalone Tauri v2 Desktop App with offline Rust alarms, Compact Floating overlay, System Tray, global hotkeys, and signed Ed25519 updates.
 - `v2.4.x` (shipped): Capacitor 8 Android app with `Jetpack Glance` interactive widgets, Doze & Direct-Boot offline alarms, cross-device `Synced Dismiss`, hardware Keystore auth, interactive guided tour, 4-hotkey desktop toggles, and dual-flavour signed APK releases.
-- `v2.5.x` (shipped): Real-Time Sync engine (SSE + optional silent FCM wakeups), `MAGHRIB` night-first day rollover, permanent `ntfy` retirement, Android widget UI overhaul with direct `↻` refresh, mobile Google OAuth stability & open-mode auto-signup, and official Linux Nix/NixOS packaging.
+- `v2.5.x` (shipped): Real-Time Sync engine (SSE + optional silent FCM wakeups), `MAGHRIB` night-first day rollover, permanent `ntfy` retirement, Android widget UI overhaul with direct `↻` refresh, mobile Google OAuth stability & open-mode auto-signup, Linux Nix/NixOS packaging, and `v2.5.2` pre-marketing scale (self-hosted PostgreSQL 17 + PostgREST v12.2.3, Cloudflare Turnstile, atomic signup/feedback quotas, authenticated In-App Feedback, encrypted GFS Google Drive backups, and VPS watchdog).
 - `v2.6` (next): Analytics v2 (week-over-week deltas, 30–90 day activity heatmap, notes journal) and guided Weekly Muhasabah (`المراجعة الأسبوعية`).
 
 ## Licence

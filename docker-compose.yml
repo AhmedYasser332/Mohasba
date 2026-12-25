@@ -3,17 +3,23 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: mohasba-app
+    container_name: ${MOHASBA_CONTAINER_NAME:-mohasba-app}
     env_file:
       - path: .env
         required: false
       - path: .env.local
         required: false
+    environment:
+      - NODE_OPTIONS=--max-old-space-size=${NODE_MAX_OLD_SPACE_MB:-1536}
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${MOHASBA_HOST_PORT:-3000}:3000"
     restart: unless-stopped
-    mem_limit: 1024m
+    mem_limit: ${MOHASBA_MEM_LIMIT:-2048m}
     pids_limit: 256
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
     stop_grace_period: 20s
     networks:
       - mohasba_net
@@ -25,7 +31,7 @@ services:
 
   cloudflared:
     image: cloudflare/cloudflared:latest
-    container_name: mohasba-cloudflared
+    container_name: ${MOHASBA_CLOUDFLARED_CONTAINER_NAME:-mohasba-cloudflared}
     profiles:
       - tunnel
     command: tunnel --no-autoupdate run

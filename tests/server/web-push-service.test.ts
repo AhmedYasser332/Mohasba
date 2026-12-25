@@ -22,6 +22,7 @@ const USER_ID = '11111111-1111-4111-8111-111111111111';
 const CONFIG: RuntimeConfig = {
   supabaseUrl: 'https://example.supabase.co',
   supabaseServiceRoleKey: 'service-role-key',
+  postgrestDirectMode: false,
   cronSecret: 'cron-secret',
   sessionSecret: 'test-session-secret-0123456789abcdef',
   inviteCode: null,

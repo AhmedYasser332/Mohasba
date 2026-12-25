@@ -1,11 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { APP_VERSION } from '@/domain/changelog';
 import {
-  RATE_LIMIT_POLICIES,
+  buildSignupQuotaBuckets,
   checkRateLimitBucket,
   clearRateLimitBucket,
   createSessionToken,
-  recordRateLimitFailure,
+  getRegisterFailureBucketKey,
+  reserveRateLimitQuotas,
+  type SignupChannel,
 } from '../../access/guard';
 import { hashPassword } from '../../access/password';
 import type { RuntimeConfig } from '../../config';
@@ -33,6 +35,7 @@ async function createAccountWithPolicy(params: {
   googleEmail?: string | null;
   inviteCode: string;
   authMethod: 'password' | 'google';
+  channel: SignupChannel;
   requestId: string;
 }): Promise<AuthServiceResult> {
   const {
@@ -46,29 +49,20 @@ async function createAccountWithPolicy(params: {
     googleEmail = null,
     inviteCode,
     authMethod,
+    channel,
     requestId,
   } = params;
 
-  const ipBucket = ipHash ? `register:ip:${ipHash}` : null;
-  const signupVelocityIpBucket = ipHash ? `signup:ip:${ipHash}` : null;
-  const signupGlobalOpenBucket = 'signup:global:open';
+  const ipBucket = getRegisterFailureBucketKey(ipHash, channel);
 
-  const [rateState, velocityIpState] = await Promise.all([
-    checkRateLimitBucket(supabase, ipBucket),
-    checkRateLimitBucket(supabase, signupVelocityIpBucket),
-  ]);
-  if (rateState.locked || velocityIpState.locked) {
-    const retryAfterSec = Math.max(
-      rateState.retryAfterSec,
-      velocityIpState.retryAfterSec,
-      1,
-    );
+  const rateState = await checkRateLimitBucket(supabase, ipBucket);
+  if (rateState.locked) {
     return {
       ok: false,
       status: 429,
       code: 'RATE_LIMITED',
       message: 'Too many registration attempts. Try again shortly.',
-      headers: { 'Retry-After': String(retryAfterSec) },
+      headers: { 'Retry-After': String(Math.max(1, rateState.retryAfterSec)) },
     };
   }
 
@@ -86,22 +80,6 @@ async function createAccountWithPolicy(params: {
   }
 
   const policy = await loadAuthSystemPolicy(supabase);
-
-  if (policy.registration_mode === 'open') {
-    const globalOpenState = await checkRateLimitBucket(
-      supabase,
-      signupGlobalOpenBucket,
-    );
-    if (globalOpenState.locked) {
-      return {
-        ok: false,
-        status: 429,
-        code: 'RATE_LIMITED',
-        message: 'Registration is temporarily busy. Please try again shortly.',
-        headers: { 'Retry-After': String(globalOpenState.retryAfterSec) },
-      };
-    }
-  }
 
   if (policy.registration_mode === 'closed') {
     return {
@@ -216,42 +194,22 @@ async function createAccountWithPolicy(params: {
     }
   }
 
-  // Atomically reserve signup velocity slots BEFORE 600k PBKDF2 so parallel signup
-  // bursts cannot bypass velocity caps during the hashing window.
-  const [velIpRes, velGlobalRes] = await Promise.all([
-    recordRateLimitFailure(
-      supabase,
-      signupVelocityIpBucket,
-      RATE_LIMIT_POLICIES.signupVelocityIp,
-    ),
-    policy.registration_mode === 'open'
-      ? recordRateLimitFailure(
-          supabase,
-          signupGlobalOpenBucket,
-          RATE_LIMIT_POLICIES.signupVelocityGlobalOpen,
-        )
-      : Promise.resolve({ nowLocked: false, attempts: 0, retryAfterSec: 0 }),
-  ]);
-
-  const ipVelocityExceeded =
-    velIpRes.attempts > RATE_LIMIT_POLICIES.signupVelocityIp.maxAttempts;
-  const globalVelocityExceeded =
-    policy.registration_mode === 'open' &&
-    velGlobalRes.attempts >
-      RATE_LIMIT_POLICIES.signupVelocityGlobalOpen.maxAttempts;
-
-  if (ipVelocityExceeded || globalVelocityExceeded) {
-    const retryAfterSec = Math.max(
-      velIpRes.retryAfterSec,
-      velGlobalRes.retryAfterSec,
-      1,
-    );
+  // Atomically reserve channel-isolated signup velocity slots BEFORE 600k PBKDF2
+  // so parallel signup bursts cannot bypass fixed-window caps or burn sibling buckets.
+  const quotaBuckets = buildSignupQuotaBuckets({
+    config,
+    ipHash,
+    channel,
+    isOpenMode: policy.registration_mode === 'open',
+  });
+  const quotaRes = await reserveRateLimitQuotas(supabase, quotaBuckets);
+  if (!quotaRes.allowed) {
     return {
       ok: false,
       status: 429,
       code: 'RATE_LIMITED',
       message: 'Too many registration attempts. Try again shortly.',
-      headers: { 'Retry-After': String(retryAfterSec) },
+      headers: { 'Retry-After': String(Math.max(1, quotaRes.retryAfterSec)) },
     };
   }
 
@@ -438,6 +396,7 @@ export async function registerUser(params: {
   password: string;
   displayName?: string | null;
   inviteCode?: string;
+  channel?: SignupChannel;
   requestId: string;
 }): Promise<AuthServiceResult> {
   const res = await createAccountWithPolicy({
@@ -451,6 +410,7 @@ export async function registerUser(params: {
     googleEmail: null,
     inviteCode: params.inviteCode ?? '',
     authMethod: 'password',
+    channel: params.channel ?? 'web',
     requestId: params.requestId,
   });
   if (!res.ok) return res;
@@ -499,6 +459,7 @@ export async function completeGoogleSignup(params: {
     googleEmail: params.googleEmail,
     inviteCode: params.inviteCode ?? '',
     authMethod: 'google',
+    channel: 'web',
     requestId: params.requestId,
   });
 }

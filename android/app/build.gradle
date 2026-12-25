@@ -13,8 +13,8 @@ android {
         applicationId "me.medolingo.mohasba.android"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 20501
-        versionName "2.5.1"
+        versionCode 20502
+        versionName "2.5.2"
         buildConfigField "boolean", "FCM_ENABLED", hasGoogleServices ? "true" : "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {

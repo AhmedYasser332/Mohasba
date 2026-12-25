@@ -23,6 +23,8 @@ export interface PublicAuthConfigState {
   allowed_auth_methods: AllowedAuthMethods;
   app_version: string;
   support_url: string | null;
+  turnstile_site_key: string | null;
+  feedback_enabled: boolean;
 }
 
 export interface GooglePendingInfo {
@@ -44,6 +46,7 @@ export interface AuthGateProps {
     password: string,
     inviteCode: string,
     displayName?: string | null,
+    turnstileToken?: string | null,
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
   onCompleteGoogleSignup?: (payload: {
     username: string;
@@ -69,6 +72,8 @@ export const DEFAULT_AUTH_CONFIG: PublicAuthConfigState = {
   allowed_auth_methods: 'both',
   app_version: APP_VERSION,
   support_url: null,
+  turnstile_site_key: null,
+  feedback_enabled: false,
 };
 
 export function GoogleGlyph() {
@@ -129,6 +134,13 @@ export function mapAuthErrorToArabic(
       return retryAfterSec && retryAfterSec > 0
         ? `محاولات متكررة — انتظر ${retryAfterSec} ثانية ثم أعد المحاولة.`
         : AR_STRINGS.errors.rateLimited;
+    case 'TURNSTILE_REQUIRED':
+      return 'يرجى إتمام التحقق الأمني أولاً قبل إنشاء الحساب.';
+    case 'TURNSTILE_FAILED':
+      return 'تعذر التحقق الأمني — أعد المحاولة.';
+    case 'TURNSTILE_UNAVAILABLE':
+    case 'TURNSTILE_MISCONFIGURED':
+      return 'خدمة التحقق الأمني غير متاحة مؤقتاً — حاول بعد قليل.';
     case 'NETWORK_ERROR':
       return 'تعذر الاتصال بالخادم — تحقق من اتصالك بالإنترنت.';
     case 'VALIDATION_ERROR':

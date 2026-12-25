@@ -123,6 +123,7 @@ export async function GET(req: Request): Promise<Response> {
       const registration = registerRealtimeClient({
         userId: user.id,
         deviceTokenId: user.deviceTokenId ?? null,
+        maxGlobalStreams: config.realtimeMaxGlobalStreams,
         send: (eventName, dataJson) => {
           enqueueRaw(`event: ${eventName}\ndata: ${dataJson}\n\n`);
         },

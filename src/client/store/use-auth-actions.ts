@@ -185,6 +185,7 @@ export function useAuthActions({
       password: string,
       inviteCode: string,
       displayName?: string | null,
+      turnstileToken?: string | null,
     ): Promise<
       CrudResponse<{ ok: true; user: AuthUser; recovery_codes?: string[] }>
     > => {
@@ -193,6 +194,12 @@ export function useAuthActions({
         const trimmedDisplayName =
           typeof displayName === 'string' && displayName.trim().length > 0
             ? displayName.trim()
+            : null;
+        const trimmedTurnstile =
+          !native &&
+          typeof turnstileToken === 'string' &&
+          turnstileToken.trim().length > 0
+            ? turnstileToken.trim()
             : null;
         const res = await apiFetch(
           native ? '/api/auth/native/register' : '/api/auth/register',
@@ -206,6 +213,7 @@ export function useAuthActions({
               password,
               invite_code: inviteCode,
               ...(trimmedDisplayName ? { display_name: trimmedDisplayName } : {}),
+              ...(trimmedTurnstile ? { turnstile_token: trimmedTurnstile } : {}),
               ...(native
                 ? {
                     device_label: detectFriendlyDeviceLabel(),

@@ -5,6 +5,7 @@ export type ClientIpHeaderMode = 'caddy' | 'cloudflare' | 'direct';
 export interface RuntimeConfig {
   supabaseUrl: string;
   supabaseServiceRoleKey: string;
+  postgrestDirectMode: boolean;
   cronSecret: string | null;
   sessionSecret: string | null;
   inviteCode: string | null;
@@ -18,6 +19,18 @@ export interface RuntimeConfig {
   fcmProjectId?: string | null;
   fcmClientEmail?: string | null;
   fcmPrivateKey?: string | null;
+  turnstileSiteKey?: string | null;
+  turnstileSecretKey?: string | null;
+  turnstileHostnames?: string[];
+  signupVelocityIpMax?: number;
+  signupVelocityGlobalOpenMax?: number;
+  nativeSignupVelocityIpMax?: number;
+  nativeSignupVelocityGlobalOpenMax?: number;
+  realtimeMaxGlobalStreams?: number;
+  feedbackTelegramBotToken?: string | null;
+  feedbackTelegramChatId?: string | null;
+  githubFeedbackToken?: string | null;
+  githubFeedbackRepo?: string | null;
   clientIpHeaderMode?: ClientIpHeaderMode;
   opsAlertNtfyUrl?: string | null;
   allowOwnerResetTokens?: boolean | null;
@@ -94,6 +107,57 @@ export function isWebPushConfigured(config: RuntimeConfig): boolean {
 export function isFcmConfigured(config: RuntimeConfig): boolean {
   return Boolean(
     config.fcmProjectId && config.fcmClientEmail && config.fcmPrivateKey,
+  );
+}
+
+const GITHUB_REPO_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function parseClampedInt(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const trimmed = trimToNull(raw);
+  if (!trimmed || !/^-?\d+$/.test(trimmed)) return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+export function isTurnstileGateActive(config: RuntimeConfig): boolean {
+  return Boolean(config.turnstileSiteKey || config.turnstileSecretKey);
+}
+
+export function isTurnstileConfigured(config: RuntimeConfig): boolean {
+  return Boolean(
+    config.turnstileSiteKey &&
+      config.turnstileSecretKey &&
+      (config.turnstileHostnames?.length ?? 0) > 0,
+  );
+}
+
+export function isTurnstilePartiallyConfigured(config: RuntimeConfig): boolean {
+  return isTurnstileGateActive(config) && !isTurnstileConfigured(config);
+}
+
+export function isFeedbackTelegramConfigured(config: RuntimeConfig): boolean {
+  return Boolean(
+    config.feedbackTelegramBotToken && config.feedbackTelegramChatId,
+  );
+}
+
+export function isFeedbackGitHubConfigured(config: RuntimeConfig): boolean {
+  return Boolean(
+    config.githubFeedbackToken &&
+      config.githubFeedbackRepo &&
+      GITHUB_REPO_REGEX.test(config.githubFeedbackRepo),
+  );
+}
+
+export function isFeedbackConfigured(config: RuntimeConfig): boolean {
+  return (
+    isFeedbackTelegramConfigured(config) || isFeedbackGitHubConfigured(config)
   );
 }
 
@@ -202,14 +266,39 @@ export function loadRuntimeConfig(
     .map((raw) => new URL(raw).origin);
 
   const fcmCreds = parseFcmCredentials(env);
+  const isProduction = nodeEnv === 'production';
+  const postgrestDirectMode =
+    trimToNull(env.POSTGREST_DIRECT_MODE)?.toLowerCase() === 'true';
+  const appUrl = trimToNull(env.APP_URL);
+
+  const turnstileSiteKey = trimToNull(env.TURNSTILE_SITE_KEY);
+  const turnstileSecretKey = trimToNull(env.TURNSTILE_SECRET_KEY);
+  const rawTurnstileHostnames = (trimToNull(env.TURNSTILE_HOSTNAMES) ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => Boolean(h) && !(isProduction && h === 'localhost'));
+  let turnstileHostnames = rawTurnstileHostnames;
+  if (turnstileHostnames.length === 0 && appUrl && isValidHttpUrl(appUrl)) {
+    const appHost = new URL(appUrl).hostname.toLowerCase();
+    if (appHost && !(isProduction && appHost === 'localhost')) {
+      turnstileHostnames = [appHost];
+    }
+  }
+
+  const rawGithubRepo = trimToNull(env.GITHUB_FEEDBACK_REPO);
+  const githubFeedbackRepo =
+    rawGithubRepo && GITHUB_REPO_REGEX.test(rawGithubRepo)
+      ? rawGithubRepo
+      : null;
 
   return {
     supabaseUrl,
     supabaseServiceRoleKey,
+    postgrestDirectMode,
     cronSecret: trimToNull(env.CRON_SECRET),
     sessionSecret: trimToNull(env.SESSION_SECRET),
     inviteCode: trimToNull(env.INVITE_CODE),
-    appUrl: trimToNull(env.APP_URL),
+    appUrl,
     ownerUsername: rawOwner ? rawOwner.toLowerCase() : null,
     googleClientId: trimToNull(env.GOOGLE_CLIENT_ID),
     googleClientSecret: trimToNull(env.GOOGLE_CLIENT_SECRET),
@@ -219,6 +308,38 @@ export function loadRuntimeConfig(
     fcmProjectId: fcmCreds.fcmProjectId,
     fcmClientEmail: fcmCreds.fcmClientEmail,
     fcmPrivateKey: fcmCreds.fcmPrivateKey,
+    turnstileSiteKey,
+    turnstileSecretKey,
+    turnstileHostnames,
+    signupVelocityIpMax: parseClampedInt(env.SIGNUP_VELOCITY_IP_MAX, 15, 1, 500),
+    signupVelocityGlobalOpenMax: parseClampedInt(
+      env.SIGNUP_VELOCITY_GLOBAL_OPEN_MAX,
+      300,
+      10,
+      5000,
+    ),
+    nativeSignupVelocityIpMax: parseClampedInt(
+      env.NATIVE_SIGNUP_VELOCITY_IP_MAX,
+      5,
+      1,
+      100,
+    ),
+    nativeSignupVelocityGlobalOpenMax: parseClampedInt(
+      env.NATIVE_SIGNUP_VELOCITY_GLOBAL_OPEN_MAX,
+      30,
+      5,
+      500,
+    ),
+    realtimeMaxGlobalStreams: parseClampedInt(
+      env.REALTIME_MAX_GLOBAL_STREAMS,
+      2500,
+      100,
+      10000,
+    ),
+    feedbackTelegramBotToken: trimToNull(env.FEEDBACK_TELEGRAM_BOT_TOKEN),
+    feedbackTelegramChatId: trimToNull(env.FEEDBACK_TELEGRAM_CHAT_ID),
+    githubFeedbackToken: trimToNull(env.GITHUB_FEEDBACK_TOKEN),
+    githubFeedbackRepo,
     clientIpHeaderMode,
     opsAlertNtfyUrl: trimToNull(env.OPS_ALERT_NTFY_URL),
     allowOwnerResetTokens,
@@ -227,6 +348,6 @@ export function loadRuntimeConfig(
     minClientVersion,
     nativeExtraCorsOrigins,
     nodeEnv,
-    isProduction: nodeEnv === 'production',
+    isProduction,
   };
 }

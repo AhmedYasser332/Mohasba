@@ -119,6 +119,8 @@ export interface BootstrapPayload {
   app_version?: string;
   min_client_version?: string;
   web_push_configured?: boolean;
+  feedback_enabled?: boolean;
+  feedback_channels?: { telegram: boolean; github: boolean };
   user: AuthUser;
   settings: AppSettings;
   periods: Period[];

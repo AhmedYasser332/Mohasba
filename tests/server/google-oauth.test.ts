@@ -33,6 +33,7 @@ function makeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
   return {
     supabaseUrl: 'https://example.supabase.co',
     supabaseServiceRoleKey: 'service-role-key-placeholder',
+    postgrestDirectMode: false,
     cronSecret: 'cron-secret-min-32-chars-0000000001',
     sessionSecret: 'session-secret-min-32-chars-00000001',
     inviteCode: 'ENV_INVITE',
@@ -700,6 +701,12 @@ describe('Google OAuth & Logout route-level contracts', () => {
         return builder;
       },
       rpc: async (fn: string, args: Record<string, unknown>) => {
+        if (fn === 'reserve_rate_limit_quotas_atomic') {
+          return {
+            data: [{ allowed: true, blocked_bucket: null, retry_after_ms: 0 }],
+            error: null,
+          };
+        }
         if (fn === 'record_unlock_failure_atomic') {
           return { data: [{ failed_attempts: 1, locked_until: null }], error: null };
         }

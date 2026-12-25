@@ -32,22 +32,48 @@ function buildTimedAbortSignal(
 }
 
 /**
+ * Rewrites a Supabase `/rest/v1/...` URL to a direct self-hosted PostgREST root URL.
+ * `postgrest-js` always calls fetch with a URL string; rejecting `Request` inputs avoids
+ * carrying dead undici body-stream/duplex reconstruction code.
+ */
+export function rewriteDirectPostgrestInput(
+  input: Parameters<typeof fetch>[0],
+): Parameters<typeof fetch>[0] {
+  if (typeof input === 'string' || input instanceof URL) {
+    const parsed = new URL(typeof input === 'string' ? input : input.toString());
+    parsed.pathname = parsed.pathname.replace(/^\/rest\/v1(?=\/|$)/, '') || '/';
+    return parsed;
+  }
+  throw new TypeError(
+    'POSTGREST_DIRECT_MODE does not support Request objects as fetch input.',
+  );
+}
+
+/**
  * Creates an HTTP-only server Supabase client using `SUPABASE_SERVICE_ROLE_KEY`.
  * Applies a default 15s AbortSignal.timeout so stalled upstream sockets never hang Node.
+ * When `postgrestDirectMode` is enabled, strips `/rest/v1` so requests hit self-hosted PostgREST directly.
  */
 export function createServerSupabaseClient(
-  config: Pick<RuntimeConfig, 'supabaseUrl' | 'supabaseServiceRoleKey'>,
+  config: Pick<
+    RuntimeConfig,
+    'supabaseUrl' | 'supabaseServiceRoleKey' | 'postgrestDirectMode'
+  >,
   options?: CreateServerSupabaseOptions,
 ): SupabaseClient {
   const onFetchTiming = options?.onFetchTiming;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_SUPABASE_FETCH_TIMEOUT_MS;
+  const directMode = Boolean(config.postgrestDirectMode);
 
   const customFetch: typeof fetch = async (input, init) => {
     const start = performance.now();
+    const effectiveInput = directMode
+      ? rewriteDirectPostgrestInput(input)
+      : input;
     const signal = buildTimedAbortSignal(init?.signal, timeoutMs);
     const nextInit: RequestInit = { ...init, signal };
     try {
-      const res = await fetch(input, nextInit);
+      const res = await fetch(effectiveInput, nextInit);
       if (onFetchTiming) {
         const end = performance.now();
         onFetchTiming({

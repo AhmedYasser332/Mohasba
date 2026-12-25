@@ -12,6 +12,7 @@ const TODAY_UTC = '2026-11-20';
 const CONFIG: RuntimeConfig = {
   supabaseUrl: 'https://example.supabase.co',
   supabaseServiceRoleKey: 'service-role-key',
+  postgrestDirectMode: false,
   cronSecret: 'cron-secret',
   sessionSecret: 'session-secret',
   inviteCode: null,

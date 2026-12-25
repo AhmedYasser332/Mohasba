@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { AlarmAckAction } from '../widget-cache';
 
 export const MAX_STREAMS_PER_USER = 8;
-export const MAX_GLOBAL_STREAMS = 1_000;
+export const DEFAULT_MAX_GLOBAL_STREAMS = 2_500;
+export const MAX_GLOBAL_STREAMS = DEFAULT_MAX_GLOBAL_STREAMS;
 export const SSE_HEARTBEAT_MS = 25_000;
 export const SSE_MAX_STREAM_AGE_MS = 30 * 60_000;
 
@@ -73,10 +74,17 @@ export function registerRealtimeClient(params: {
   deviceTokenId: string | null;
   send: (eventName: string, dataJson: string) => void;
   close: () => void;
+  maxGlobalStreams?: number;
 }):
   | { ok: true; client: RealtimeClientHandle }
   | { ok: false; reason: 'capacity' } {
   const state = getBusState();
+  const effectiveMaxGlobalStreams =
+    typeof params.maxGlobalStreams === 'number' &&
+    Number.isFinite(params.maxGlobalStreams) &&
+    params.maxGlobalStreams >= 1
+      ? Math.floor(params.maxGlobalStreams)
+      : DEFAULT_MAX_GLOBAL_STREAMS;
   let bucket = state.byUser.get(params.userId);
 
   // If user is already at their per-user cap, evict their oldest stream first
@@ -94,7 +102,7 @@ export function registerRealtimeClient(params: {
     bucket = state.byUser.get(params.userId);
   }
 
-  if (state.totalStreams >= MAX_GLOBAL_STREAMS) {
+  if (state.totalStreams >= effectiveMaxGlobalStreams) {
     return { ok: false, reason: 'capacity' };
   }
 

@@ -49,6 +49,7 @@ import type { BellInboxTab } from './bell-inbox';
 import { CelebrationLayer } from './celebration-layer';
 import type { CellEditorTarget } from './cell-editor-dialog';
 import { EpochMismatchDialog } from './epoch-mismatch-dialog';
+import { FeedbackModal } from './feedback/feedback-modal';
 import { ShellHeaderBar } from './shell/shell-header-bar';
 import { CapacitorRuntimeBridge } from './shell/capacitor-runtime-bridge';
 import { DesktopRuntimeBridge } from './shell/desktop-runtime-bridge';
@@ -113,6 +114,8 @@ export function MohasbaAppShell() {
     bellAnnouncements,
     markBellRead,
     serverVersion,
+    feedbackEnabled,
+    feedbackChannels,
     isOnline,
     isSyncing,
     isIosA2hsPromptVisible,
@@ -171,6 +174,18 @@ export function MohasbaAppShell() {
   >(null);
   const [tutorialOverlayOpen, setTutorialOverlayOpen] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [prevAuthStatusForFeedback, setPrevAuthStatusForFeedback] =
+    useState(authStatus);
+  if (prevAuthStatusForFeedback !== authStatus) {
+    setPrevAuthStatusForFeedback(authStatus);
+    if (authStatus !== 'unlocked' && feedbackOpen) {
+      setFeedbackOpen(false);
+    }
+  }
+  const handleCloseFeedback = useCallback(() => {
+    setFeedbackOpen(false);
+  }, []);
   const [iosNoticeDismissed, setIosNoticeDismissed] = useState(false);
   const [cellEditorTarget, setCellEditorTarget] =
     useState<CellEditorTarget | null>(null);
@@ -199,15 +214,20 @@ export function MohasbaAppShell() {
       const detail = (event as CustomEvent<{ open?: boolean }>).detail;
       setTutorialOverlayOpen(Boolean(detail?.open));
     };
+    const handleOpenFeedback = () => {
+      setFeedbackOpen(true);
+    };
     window.addEventListener(
       'mohasba:tutorial-open-change',
       handleTutorialOpenChange,
     );
+    window.addEventListener('mohasba:open-feedback', handleOpenFeedback);
     return () => {
       window.removeEventListener(
         'mohasba:tutorial-open-change',
         handleTutorialOpenChange,
       );
+      window.removeEventListener('mohasba:open-feedback', handleOpenFeedback);
     };
   }, []);
 
@@ -735,9 +755,11 @@ export function MohasbaAppShell() {
           qadaaCount={qadaaCount}
           currentUser={currentUser}
           signingOut={signingOut}
+          feedbackEnabled={feedbackEnabled}
           onCollapseSidebar={() => setSidebarCollapsed(true)}
           onNavigate={desktopWin.handleShellNavigate}
           onOpenShortcutsHelp={() => setShortcutsHelpOpen(true)}
+          onOpenFeedback={() => setFeedbackOpen(true)}
           onSignOut={handleRailSignOut}
         />
       )}
@@ -999,6 +1021,14 @@ export function MohasbaAppShell() {
       )}
 
       <ClientUpdateModal />
+      {feedbackOpen && authStatus === 'unlocked' && (
+        <FeedbackModal
+          open
+          isOnline={isOnline}
+          feedbackChannels={feedbackChannels}
+          onClose={handleCloseFeedback}
+        />
+      )}
       <DesktopRuntimeBridge
         onNavigate={desktopWin.handleShellNavigate}
         onSetOneGlanceMode={handleSetOneGlance}

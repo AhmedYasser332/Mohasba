@@ -1,8 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { RECOVERY_CODE_ALPHABET } from '@/domain/auth-rules';
 import { toHex } from '../security/encoding';
 
-// Unambiguous uppercase Crockford-style alphabet (excludes 0, O, 1, I)
-const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+// Shared SSOT alphabet from src/domain/auth-rules.ts (excludes 0, O, 1, I)
+const RECOVERY_ALPHABET = RECOVERY_CODE_ALPHABET;
 const RECOVERY_CODE_LENGTH = 8;
 export const RECOVERY_CODES_COUNT = 8;
 

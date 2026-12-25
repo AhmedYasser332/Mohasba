@@ -58,6 +58,7 @@ export async function POST(req: Request): Promise<Response> {
         username: body.data.username,
         password: body.data.password,
         displayName: body.data.display_name ?? null,
+        channel: 'native',
         requestId,
       });
 

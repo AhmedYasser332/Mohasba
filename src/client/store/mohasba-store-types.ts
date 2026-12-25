@@ -156,6 +156,8 @@ export interface MohasbaContextValue {
   /** Latest server version reported reactively by `/api/bootstrap` or `X-Mohasba-App-Version`. */
   serverVersion: string | null;
   webPushConfigured: boolean;
+  feedbackEnabled: boolean;
+  feedbackChannels: { telegram: boolean; github: boolean };
   epochMismatch: { serverWorkspaceEpoch: number } | null;
   resolveEpochMismatch: (
     exportFirst: boolean,
@@ -251,6 +253,7 @@ export interface MohasbaContextValue {
     password: string,
     inviteCode: string,
     displayName?: string | null,
+    turnstileToken?: string | null,
   ) => Promise<
     CrudResponse<{ ok: true; user: AuthUser; recovery_codes?: string[] }>
   >;

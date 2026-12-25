@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { isNativeRuntime } from '../../runtime/platform';
 import { IconEye, IconEyeOff, IconLock } from '../icons';
 import { LegalDocumentLinks } from '../legal/legal-modal';
 import {
@@ -9,6 +10,7 @@ import {
   type AuthTab,
   type PublicAuthConfigState,
 } from './auth-gate-helpers';
+import { TurnstileWidget } from './turnstile-widget';
 
 interface AuthStandardViewProps {
   tab: AuthTab;
@@ -37,6 +39,9 @@ interface AuthStandardViewProps {
   onSubmit: (e: React.FormEvent) => void;
   onDownloadEmergencyExport?: () => Promise<void>;
   onClearLocalOfflineData?: () => Promise<void>;
+  turnstileToken?: string | null;
+  turnstileResetNonce?: number;
+  onTurnstileTokenChange?: (token: string | null) => void;
 }
 
 export function AuthStandardView({
@@ -66,11 +71,18 @@ export function AuthStandardView({
   onSubmit,
   onDownloadEmergencyExport,
   onClearLocalOfflineData,
+  turnstileToken = null,
+  turnstileResetNonce = 0,
+  onTurnstileTokenChange,
 }: AuthStandardViewProps) {
   const showPasswordRegisterForm =
     tab === 'register' &&
     authConfig.registration_mode !== 'closed' &&
     authConfig.allowed_auth_methods !== 'google_only';
+  const showTurnstileWidget =
+    !isNativeRuntime() &&
+    showPasswordRegisterForm &&
+    Boolean(authConfig.turnstile_site_key);
   const showRegisterInviteField =
     tab === 'register' && authConfig.registration_mode === 'invite_only';
   const showRegisterGoogleButton =
@@ -332,6 +344,17 @@ export function AuthStandardView({
           </>
         )}
 
+        {showTurnstileWidget &&
+          authConfig.turnstile_site_key &&
+          onTurnstileTokenChange && (
+            <TurnstileWidget
+              siteKey={authConfig.turnstile_site_key}
+              action="register"
+              resetNonce={turnstileResetNonce}
+              onTokenChange={onTurnstileTokenChange}
+            />
+          )}
+
         {(errorText || retryCountdown > 0) && (
           <div
             className="confirm-banner"
@@ -351,7 +374,12 @@ export function AuthStandardView({
             type="submit"
             className="btn btn-live auth-submit-btn"
             data-testid="auth-submit-btn"
-            disabled={busy || !isOnline || retryCountdown > 0}
+            disabled={
+              busy ||
+              !isOnline ||
+              retryCountdown > 0 ||
+              (showTurnstileWidget && !turnstileToken)
+            }
             aria-busy={busy}
           >
             {busy && <span className="btn-spinner" aria-hidden="true" />}

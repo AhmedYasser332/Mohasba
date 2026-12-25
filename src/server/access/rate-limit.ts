@@ -281,6 +281,136 @@ export async function recordRateLimitFailure(
   };
 }
 
+export type SignupChannel = 'web' | 'native';
+
+export interface QuotaBucketSpec {
+  key: string;
+  limit: number;
+  windowMs: number;
+}
+
+export interface QuotaReservationResult {
+  allowed: boolean;
+  blockedBucket: string | null;
+  retryAfterSec: number;
+}
+
+export function getRegisterFailureBucketKey(
+  ipHash: string | null,
+  channel: SignupChannel = 'web',
+): string | null {
+  return ipHash ? `register:ip:${channel}:${ipHash}` : null;
+}
+
+export function getSignupVelocityIpBucketKey(
+  ipHash: string | null,
+  channel: SignupChannel = 'web',
+): string | null {
+  return ipHash ? `signup:ip:${channel}:${ipHash}` : null;
+}
+
+export function getSignupVelocityGlobalOpenBucketKey(
+  channel: SignupChannel = 'web',
+): string {
+  return `signup:global:open:${channel}`;
+}
+
+export function buildSignupQuotaBuckets(params: {
+  config: RuntimeConfig;
+  ipHash: string | null;
+  channel: SignupChannel;
+  isOpenMode: boolean;
+}): QuotaBucketSpec[] {
+  const { config, ipHash, channel, isOpenMode } = params;
+  const buckets: QuotaBucketSpec[] = [];
+  const ipKey = getSignupVelocityIpBucketKey(ipHash, channel);
+  const ipLimit =
+    channel === 'native'
+      ? (config.nativeSignupVelocityIpMax ?? 5)
+      : (config.signupVelocityIpMax ?? 15);
+  const globalLimit =
+    channel === 'native'
+      ? (config.nativeSignupVelocityGlobalOpenMax ?? 30)
+      : (config.signupVelocityGlobalOpenMax ?? 300);
+
+  if (ipKey) {
+    buckets.push({
+      key: ipKey,
+      limit: ipLimit,
+      windowMs: 60 * 60_000,
+    });
+  }
+  if (isOpenMode) {
+    buckets.push({
+      key: getSignupVelocityGlobalOpenBucketKey(channel),
+      limit: globalLimit,
+      windowMs: 60 * 60_000,
+    });
+  }
+  return buckets;
+}
+
+/**
+ * Atomically reserves fixed-window quota across one or more buckets inside a single
+ * PostgreSQL transaction (`reserve_rate_limit_quotas_atomic`).
+ * Guarantees zero sibling-bucket consumption when ANY bucket rejects, zero early
+ * counter resets, and deadlock-free sorted row locking.
+ */
+export async function reserveRateLimitQuotas(
+  supabase: SupabaseClient,
+  buckets: readonly QuotaBucketSpec[],
+  nowMs: number = Date.now(),
+): Promise<QuotaReservationResult> {
+  const normalized = buckets.filter(
+    (b) => b.key.trim().length > 0 && b.limit >= 1 && b.windowMs >= 1000,
+  );
+  if (normalized.length === 0) {
+    return { allowed: true, blockedBucket: null, retryAfterSec: 0 };
+  }
+
+  const { data, error } = await supabase.rpc(
+    'reserve_rate_limit_quotas_atomic',
+    {
+      p_buckets: normalized.map((b) => ({
+        key: b.key,
+        limit: b.limit,
+        window_ms: b.windowMs,
+      })),
+      p_now: new Date(nowMs).toISOString(),
+    },
+  );
+
+  if (error) {
+    throw new Error(`Failed reserving rate-limit quota: ${error.message}`);
+  }
+
+  const row = (Array.isArray(data) ? data[0] : data) as
+    | {
+        allowed?: boolean;
+        blocked_bucket?: string | null;
+        retry_after_ms?: number | string | null;
+      }
+    | null
+    | undefined;
+
+  if (!row || typeof row.allowed !== 'boolean') {
+    throw new Error(
+      'Unexpected response from reserve_rate_limit_quotas_atomic.',
+    );
+  }
+
+  const retryAfterMs = Number(row.retry_after_ms ?? 0);
+  const retryAfterSec = row.allowed
+    ? 0
+    : Math.max(1, Math.ceil((Number.isFinite(retryAfterMs) ? retryAfterMs : 1000) / 1000));
+
+  return {
+    allowed: row.allowed,
+    blockedBucket: row.blocked_bucket ?? null,
+    retryAfterSec,
+  };
+}
+
 export async function clearRateLimitBucket(
   supabase: SupabaseClient,
   bucketKey: string | null,
