@@ -9,6 +9,7 @@ import {
 } from '../../access/guard';
 import type { RuntimeConfig } from '../../config';
 import { writeAuditLog } from '../../observability/logger';
+import { getLiveRuntimeLimits } from '../runtime-policy-cache';
 import { buildAuthUserFromRow, loadAuthSystemPolicy } from '../auth-service';
 import {
   issueDeviceToken,
@@ -190,6 +191,10 @@ export async function completeNativeGoogleRegister(params: {
       }
 
       if (canAttemptCreate) {
+        const { limits: liveLimits } = await getLiveRuntimeLimits({
+          supabase,
+          config,
+        });
         const quotaRes = await reserveRateLimitQuotas(
           supabase,
           buildSignupQuotaBuckets({
@@ -197,6 +202,7 @@ export async function completeNativeGoogleRegister(params: {
             ipHash,
             channel: 'web',
             isOpenMode: policy.registration_mode === 'open',
+            liveLimits,
           }),
         );
         if (!quotaRes.allowed) {

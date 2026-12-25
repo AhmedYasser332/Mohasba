@@ -1,7 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
-import { UsernameSchema, type OwnerUserSummary } from '@/domain';
+import {
+  computeAgeFromBirthYear,
+  UsernameSchema,
+  type OwnerUserSummary,
+} from '@/domain';
 import { apiFetchJson } from '../../../api/http-client';
 import {
   IconCheck,
@@ -399,6 +403,23 @@ export function OwnerUsersCard({
                     <span>
                       أجهزة <bdi dir="ltr">Push</bdi>: {u.web_push_device_count}
                     </span>
+                    {(() => {
+                      const age = computeAgeFromBirthYear(u.birth_year);
+                      return age !== null ? <span>العمر: {age} سنة</span> : null;
+                    })()}
+                    {u.gender && (
+                      <span>{u.gender === 'male' ? 'ذكر' : 'أنثى'}</span>
+                    )}
+                    {u.telegram_handle && (
+                      <span>
+                        تيليجرام: <bdi dir="ltr">{u.telegram_handle}</bdi>
+                      </span>
+                    )}
+                    {u.whatsapp_phone && (
+                      <span>
+                        واتساب: <bdi dir="ltr">{u.whatsapp_phone}</bdi>
+                      </span>
+                    )}
                   </div>
 
                   {isEditingUsername && !isSelf && (

@@ -468,6 +468,11 @@ describe('workspace_epoch across Reset, Import, Bootstrap & Normalizers', () => 
       has_password: true,
       google_linked: true,
       google_email: 'ahmed@example.com',
+      birth_year: null,
+      gender: null,
+      telegram_handle: null,
+      whatsapp_phone: null,
+      profile_onboarding_completed: true,
     });
     expect(first.settings.workspace_epoch).toBe(3);
     expect(lastSeenUpdates).toBe(1);

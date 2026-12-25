@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthUser } from '@/domain/auth-rules';
 import { APP_VERSION, MIN_CLIENT_VERSION } from '@/domain/changelog';
+import { getLiveRuntimeLimits } from '../runtime-policy-cache';
 import {
   AllowedAuthMethodsSchema,
   RegistrationModeSchema,
@@ -72,7 +73,7 @@ export interface PublicAuthConfig {
   support_url: string | null;
   turnstile_site_key: string | null;
   feedback_enabled: boolean;
-  feedback_channels?: { telegram: boolean; github: boolean };
+  feedback_channels?: { telegram: boolean; github: boolean; max_images?: number };
 }
 
 const encoder = new TextEncoder();
@@ -87,6 +88,11 @@ export function buildAuthUserFromRow(
     id: unknown;
     username: unknown;
     display_name?: unknown;
+    birth_year?: unknown;
+    gender?: unknown;
+    telegram_handle?: unknown;
+    whatsapp_phone?: unknown;
+    profile_onboarding_completed?: unknown;
     password_hash?: unknown;
     google_sub?: unknown;
     google_email?: unknown;
@@ -107,11 +113,33 @@ export function buildAuthUserFromRow(
       ? row.google_email.trim()
       : null;
   const passwordHash = String(row.password_hash ?? '');
+  const birthYear =
+    typeof row.birth_year === 'number' && Number.isInteger(row.birth_year)
+      ? row.birth_year
+      : null;
+  const gender =
+    row.gender === 'male' || row.gender === 'female' ? row.gender : null;
+  const telegramHandle =
+    typeof row.telegram_handle === 'string' && row.telegram_handle.trim().length > 0
+      ? row.telegram_handle.trim()
+      : null;
+  const whatsappPhone =
+    typeof row.whatsapp_phone === 'string' && row.whatsapp_phone.trim().length > 0
+      ? row.whatsapp_phone.trim()
+      : null;
 
   return {
     id: String(row.id),
     username,
     display_name: displayName,
+    birth_year: birthYear,
+    gender,
+    telegram_handle: telegramHandle,
+    whatsapp_phone: whatsappPhone,
+    profile_onboarding_completed:
+      typeof row.profile_onboarding_completed === 'boolean'
+        ? row.profile_onboarding_completed
+        : true,
     is_owner: Boolean(
       config.ownerUsername && username.toLowerCase() === config.ownerUsername,
     ),
@@ -194,7 +222,10 @@ export async function getAuthConfig(params: {
   supabase: SupabaseClient;
   config: RuntimeConfig;
 }): Promise<PublicAuthConfig> {
-  const policy = await loadAuthSystemPolicy(params.supabase);
+  const [policy, { limits }] = await Promise.all([
+    loadAuthSystemPolicy(params.supabase),
+    getLiveRuntimeLimits({ supabase: params.supabase, config: params.config }),
+  ]);
   return {
     google_enabled: isGoogleOAuthConfigured(params.config),
     registration_mode: policy.registration_mode,
@@ -205,10 +236,12 @@ export async function getAuthConfig(params: {
     turnstile_site_key: isTurnstileConfigured(params.config)
       ? (params.config.turnstileSiteKey ?? null)
       : null,
-    feedback_enabled: isFeedbackConfigured(params.config),
+    feedback_enabled:
+      limits.feedback_enabled && isFeedbackConfigured(params.config),
     feedback_channels: {
       telegram: isFeedbackTelegramConfigured(params.config),
       github: isFeedbackGitHubConfigured(params.config),
+      max_images: limits.feedback_max_images,
     },
   };
 }

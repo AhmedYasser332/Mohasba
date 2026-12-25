@@ -9,10 +9,10 @@ Engineering, governance, release pipeline, and Git workflow rules for AI coding 
 Mohasba Tracker v2 (`جدول المحاسبة`) is an **Open-Source, Self-Hostable, Offline-First Arabic RTL PWA, Native Desktop App (`Tauri v2` + Linux Nix packaging), and Native Android App (`Capacitor 8` + `Jetpack Glance` Widgets + Optional Silent FCM)** — sharing one Vite 7 static native bundle — built with **Next.js 16 (App Router, React 19, TypeScript)** + **Self-Hosted PostgreSQL 17 + PostgREST v12.2.3 (or Supabase Cloud PostgreSQL 17, Server-Only HTTP)**, designed for `<3s` street logging after prayer and a high-density desktop weekly accountability ledger.
 
 Always read the **live Post-MVP baseline docs** first before making architectural, schema, native, or UI decisions:
-1. `docs/baseline/system-map.md` — Verified current runtime topology, layered modules, and persistence inventory (`v2.5.2` baseline: 22 tables, 32 `SECURITY INVOKER` functions / 30 atomic RPCs, self-hosted PG17 + PostgREST v12.2.3 via `POSTGREST_DIRECT_MODE`, SSE `2500` cap + optional FCM realtime, Web-only Turnstile, In-App Feedback, GFS `rclone`+`age` backups, Tauri v2 Desktop + Nix, Capacitor 8 Android).
-2. `docs/baseline/invariants.md` — Non-negotiable security, sync, realtime, Maghrib rollover, self-host DB, Turnstile, feedback, native, desktop, Android, and UI invariants + SFS protected path globs.
-3. `docs/baseline/adrs/` — Immutable architectural decision records (`ADR-000` through `ADR-010` v2.5.2 Pre-Marketing Scale, Self-Hosted PG17 + PostgREST, Turnstile, GFS Backups & In-App Feedback).
-4. `docs/project-state.md` & `docs/07-roadmap.md` — Active `/start-from-scratch` Post-MVP state and upcoming roadmap (`v2.6` Analytics v2 & Weekly Muhasabah).
+1. `docs/baseline/system-map.md` — Verified current runtime topology, layered modules, and persistence inventory (`v2.6.0` baseline: 25 tables, 37 `SECURITY INVOKER` functions / 35 atomic RPCs, self-hosted PG17 + PostgREST v12.2.3 via `POSTGREST_DIRECT_MODE`, SSE `2500` cap + optional FCM realtime, Web-only Turnstile, Two-Way In-App Feedback + Owner Inbox + Live Runtime Controls, Analytics v2 + Weekly Muhasabah + Interactive Export Preview + 2-Step AI Smart Import, GFS `rclone`+`age` backups, Tauri v2 Desktop + Nix, Capacitor 8 Android + reactive `WidgetUiStateHub`).
+2. `docs/baseline/invariants.md` — Non-negotiable security, sync, realtime, Maghrib rollover, self-host DB, Turnstile, feedback, analytics/export privacy, AI import, live owner policy, native, desktop, Android, and UI invariants + SFS protected path globs.
+3. `docs/baseline/adrs/` — Immutable architectural decision records (`ADR-000` through `ADR-011` v2.6.0 Analytics v2, Weekly Muhasabah, Two-Way Feedback, Optional Profile, Live Owner Controls, AI Smart Import & Android Widget Reactivity).
+4. `docs/project-state.md` & `docs/07-roadmap.md` — Active `/start-from-scratch` Post-MVP state and upcoming roadmap (`v2.7` Scoped Accountability Sharing & Quiet Friend Challenges).
 
 Foundational product & design specs (original MVP reference):
 - `docs/00-discovery-qa.md` & `docs/01-requirements.md` — Product scope, Islamic day rollover, 5-state lifecycle, Qadaa, Target Evolution, and Analytics.
@@ -39,7 +39,7 @@ Foundational product & design specs (original MVP reference):
 - **Unified Transport & Auth Isolation:**
   - All client HTTP requests MUST go through `apiFetch` / `apiFetchJson` (`src/client/api/api-client.ts`) — never raw `fetchWithTimeout`.
   - Native Bearer tokens MUST NEVER be stored in `localStorage` or `IndexedDB` (OS Keyring on Desktop; hardware `AndroidKeyStore` AES-256-GCM on Android; fail-closed in-memory fallback only).
-  - Browser & native clients NEVER talk directly to PostgreSQL/PostgREST/Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys; all 22 Postgres tables keep default-deny RLS and all 32 `public` functions (30 atomic RPCs) stay `service_role`-only (`SECURITY INVOKER` + `SET search_path = ''`, verified by `scripts/verify-selfhost-db.sh`).
+  - Browser & native clients NEVER talk directly to PostgreSQL/PostgREST/Supabase; zero `NEXT_PUBLIC_SUPABASE_*` keys; all 25 Postgres tables keep default-deny RLS and all 37 `public` functions (35 atomic RPCs) stay `service_role`-only (`SECURITY INVOKER` + `SET search_path = ''`, verified by `scripts/verify-selfhost-db.sh`).
 - **Tauri v2 Desktop Security & Offline Scheduler (`src-tauri/` + `nix/`):**
   - Keep least-privilege split capabilities (`main` vs `alarm-popup`), per-origin OS Keyring isolation, Rust-authoritative offline alarm daemon + `rodio` natural audio, Ed25519 signed updater overlay strictly in `src-tauri/tauri.release.conf.json`, and pure-source Linux Nix packaging in `flake.nix` / `nix/package.nix`.
 - **`ntfy` Permanently Retired (`v2.5.0+`):**

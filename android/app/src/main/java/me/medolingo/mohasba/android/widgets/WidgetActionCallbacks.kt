@@ -6,6 +6,9 @@ import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.updateAll
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.medolingo.mohasba.android.MainActivity
 import me.medolingo.mohasba.android.bridge.DeepLinkSanitizer
@@ -27,6 +30,9 @@ object WidgetActionParams {
 object WidgetRefreshCoordinator {
     suspend fun refreshAllWidgets(context: Context) {
         val appCtx = context.applicationContext
+        // Hydrate & emit to reactive StateFlow (acquires & releases refreshMutex inside Hub)
+        runCatching { WidgetUiStateHub.hydrateFromDiskAndPublish(appCtx) }
+        // Call updateAll() strictly OUTSIDE refreshMutex so provideGlance() cannot self-deadlock
         runCatching { QuickLogGlanceWidget().updateAll(appCtx) }
         runCatching { CompactStatusGlanceWidget().updateAll(appCtx) }
     }
@@ -125,8 +131,15 @@ class ForceWidgetSyncAction : ActionCallback {
     ) {
         val appCtx = context.applicationContext
         if (RuntimeMetaRepository.isPendingLogout(appCtx)) return
+        // Atomic monotonic CAS claim: prevents concurrent stomping & recovers automatically after 15s
+        val claimToken = WidgetUiStateHub.tryStartRefresh()
+        if (claimToken == 0L) {
+            return
+        }
         RuntimeMetaRepository.markWidgetRefreshing()
         WidgetRefreshCoordinator.refreshAllWidgets(appCtx)
+
+        var errorNotice: String? = null
         try {
             val deferred = WidgetSyncRunner.launchSingleFlightSync(
                 context = appCtx,
@@ -134,13 +147,24 @@ class ForceWidgetSyncAction : ActionCallback {
                 allowWhenWebViewActive = true,
                 useTightTimeouts = true,
             )
-            val outcome = withTimeoutOrNull(5_500L) { deferred.await() }
+            val outcome = withTimeoutOrNull(9_000L) { deferred.await() }
             if (outcome == null || outcome == WidgetSyncOutcome.TRANSIENT_ERROR) {
+                errorNotice = "تعذر التحديث الآن — اضغط ↻ للمحاولة"
                 WidgetSyncWorker.enqueueExpeditedSyncReplace(appCtx)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            errorNotice = "تعذر التحديث الآن — اضغط ↻ للمحاولة"
+            WidgetSyncWorker.enqueueExpeditedSyncReplace(appCtx)
         } finally {
-            RuntimeMetaRepository.clearWidgetRefreshing()
-            WidgetRefreshCoordinator.refreshAllWidgets(appCtx)
+            withContext(NonCancellable) {
+                val cleared = WidgetUiStateHub.clearRefreshing(claimToken, errorNotice)
+                if (cleared) {
+                    RuntimeMetaRepository.clearWidgetRefreshing()
+                }
+                WidgetRefreshCoordinator.refreshAllWidgets(appCtx)
+            }
         }
     }
 }

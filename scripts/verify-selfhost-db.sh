@@ -17,9 +17,9 @@ PG_CONTAINER=""
 PG_USER="${POSTGRES_USER:-postgres}"
 PG_DB="${POSTGRES_DB:-postgres}"
 DB_ONLY=0
-EXPECTED_TABLES="${EXPECTED_TABLES:-22}"
-EXPECTED_MIN_RPCS="${EXPECTED_MIN_RPCS:-30}"
-EXPECTED_MIN_MIGRATIONS="${EXPECTED_MIN_MIGRATIONS:-20}"
+EXPECTED_TABLES="${EXPECTED_TABLES:-25}"
+EXPECTED_MIN_RPCS="${EXPECTED_MIN_RPCS:-35}"
+EXPECTED_MIN_MIGRATIONS="${EXPECTED_MIN_MIGRATIONS:-21}"
 VERIFY_SERVICE_ROLE_JWT="${VERIFY_SERVICE_ROLE_JWT:-${SUPABASE_SERVICE_ROLE_KEY:-}}"
 
 while [[ $# -gt 0 ]]; do
@@ -216,6 +216,8 @@ BEGIN
     SELECT 1
       FROM pg_catalog.unnest(ARRAY[
         'advance_session_and_prune_devices_atomic',
+        'ai_import_workspace_atomic',
+        'append_feedback_message_atomic',
         'claim_cron_lease_atomic',
         'cleanup_expired_alarm_acks_atomic',
         'commit_sync_batch',
@@ -229,8 +231,10 @@ BEGIN
         'delete_period_atomic',
         'delete_user_account_atomic',
         'fetch_daily_logs_by_cells',
+        'import_weekly_reflections_chunk_atomic',
         'increment_workspace_epoch_atomic',
         'issue_device_token_atomic',
+        'mark_feedback_read_atomic',
         'probe_import_ownership',
         'record_unlock_failure_atomic',
         'register_device_push_token_atomic',
@@ -244,7 +248,8 @@ BEGIN
         'update_target_version_if_unreferenced_atomic',
         'upsert_alarm_ack_atomic',
         'upsert_import_daily_logs_atomic',
-        'upsert_import_entities_atomic'
+        'upsert_import_entities_atomic',
+        'upsert_weekly_reflection_atomic'
       ]) AS req(fn_name)
      WHERE NOT EXISTS (
        SELECT 1

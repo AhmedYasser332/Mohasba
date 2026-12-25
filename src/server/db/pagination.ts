@@ -157,8 +157,18 @@ export async function fetchAllDailyLogsKeyset(
   supabase: SupabaseClient,
   userId: string,
   applyFilters?: DailyLogQueryFilter,
-  pageSize: number = DAILY_LOGS_PAGE_SIZE,
+  pageSizeOrOptions: number | { pageSize?: number; maxRows?: number } = DAILY_LOGS_PAGE_SIZE,
 ): Promise<DailyLog[]> {
+  const pageSize =
+    typeof pageSizeOrOptions === 'number'
+      ? pageSizeOrOptions
+      : (pageSizeOrOptions.pageSize ?? DAILY_LOGS_PAGE_SIZE);
+  const maxRows =
+    typeof pageSizeOrOptions === 'object' &&
+    typeof pageSizeOrOptions.maxRows === 'number'
+      ? pageSizeOrOptions.maxRows
+      : null;
+
   const allRows: DailyLog[] = [];
   for await (const page of streamDailyLogsKeyset(
     supabase,
@@ -167,6 +177,9 @@ export async function fetchAllDailyLogsKeyset(
     pageSize,
   )) {
     allRows.push(...page);
+    if (maxRows !== null && allRows.length >= maxRows) {
+      return allRows.slice(0, maxRows);
+    }
   }
   return allRows;
 }

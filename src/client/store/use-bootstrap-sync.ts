@@ -49,8 +49,9 @@ interface UseBootstrapSyncParams {
   setWebPushConfigured: React.Dispatch<React.SetStateAction<boolean>>;
   setFeedbackEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   setFeedbackChannels: React.Dispatch<
-    React.SetStateAction<{ telegram: boolean; github: boolean }>
+    React.SetStateAction<{ telegram: boolean; github: boolean; max_images: number }>
   >;
+  setFeedbackUnreadCount: React.Dispatch<React.SetStateAction<number>>;
   setEpochMismatch: React.Dispatch<
     React.SetStateAction<{ serverWorkspaceEpoch: number } | null>
   >;
@@ -78,6 +79,7 @@ export function useBootstrapSync({
   setWebPushConfigured,
   setFeedbackEnabled,
   setFeedbackChannels,
+  setFeedbackUnreadCount,
   setEpochMismatch,
   setIsSyncing,
   setActiveUndoToast,
@@ -645,12 +647,21 @@ export function useBootstrapSync({
                   Boolean(effectivePayload.web_push_configured),
                 );
                 setFeedbackEnabled(Boolean(effectivePayload.feedback_enabled));
-                setFeedbackChannels(
-                  effectivePayload.feedback_channels ?? {
-                    telegram: Boolean(effectivePayload.feedback_enabled),
-                    github: false,
-                  },
-                );
+                setFeedbackChannels({
+                  telegram: Boolean(
+                    effectivePayload.feedback_channels?.telegram ??
+                      effectivePayload.feedback_enabled,
+                  ),
+                  github: Boolean(effectivePayload.feedback_channels?.github),
+                  max_images:
+                    typeof effectivePayload.feedback_channels?.max_images ===
+                    'number'
+                      ? effectivePayload.feedback_channels.max_images
+                      : 3,
+                });
+                if (typeof effectivePayload.feedback_unread_count === 'number') {
+                  setFeedbackUnreadCount(effectivePayload.feedback_unread_count);
+                }
                 setAuthStatus('unlocked');
                 setEpochMismatch({
                   serverWorkspaceEpoch:
@@ -684,12 +695,20 @@ export function useBootstrapSync({
             onServerVersionDetected(effectivePayload.app_version);
             setWebPushConfigured(Boolean(effectivePayload.web_push_configured));
             setFeedbackEnabled(Boolean(effectivePayload.feedback_enabled));
-            setFeedbackChannels(
-              effectivePayload.feedback_channels ?? {
-                telegram: Boolean(effectivePayload.feedback_enabled),
-                github: false,
-              },
-            );
+            setFeedbackChannels({
+              telegram: Boolean(
+                effectivePayload.feedback_channels?.telegram ??
+                  effectivePayload.feedback_enabled,
+              ),
+              github: Boolean(effectivePayload.feedback_channels?.github),
+              max_images:
+                typeof effectivePayload.feedback_channels?.max_images === 'number'
+                  ? effectivePayload.feedback_channels.max_images
+                  : 3,
+            });
+            if (typeof effectivePayload.feedback_unread_count === 'number') {
+              setFeedbackUnreadCount(effectivePayload.feedback_unread_count);
+            }
             setEpochMismatch(null);
             setAuthStatus('unlocked');
             setNowMs(Date.now());
@@ -781,6 +800,7 @@ export function useBootstrapSync({
       setWebPushConfigured,
       setFeedbackEnabled,
       setFeedbackChannels,
+      setFeedbackUnreadCount,
       syncStateFromIdb,
     ],
   );

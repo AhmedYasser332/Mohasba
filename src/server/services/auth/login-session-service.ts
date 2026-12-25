@@ -501,20 +501,36 @@ export async function updateUserProfile(params: {
   supabase: SupabaseClient;
   config: RuntimeConfig;
   user: AuthenticatedUser;
-  displayName: string | null;
+  displayName?: string | null;
+  patch?: import('@/domain/auth-rules').UserProfilePatchInput;
   requestId: string;
 }): Promise<AuthProfileResult> {
-  const { supabase, config, user, displayName, requestId } = params;
+  const { supabase, config, user, displayName, patch, requestId } = params;
+
+  const updates: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+
+  if (patch) {
+    if (patch.display_name !== undefined) updates.display_name = patch.display_name;
+    if (patch.birth_year !== undefined) updates.birth_year = patch.birth_year;
+    if (patch.gender !== undefined) updates.gender = patch.gender;
+    if (patch.telegram_handle !== undefined)
+      updates.telegram_handle = patch.telegram_handle;
+    if (patch.whatsapp_phone !== undefined)
+      updates.whatsapp_phone = patch.whatsapp_phone;
+    if (patch.mark_onboarding_completed === true)
+      updates.profile_onboarding_completed = true;
+  } else if (displayName !== undefined) {
+    updates.display_name = displayName;
+  }
 
   const { data: updated, error } = await supabase
     .from('users')
-    .update({
-      display_name: displayName,
-      updated_at: new Date().toISOString(),
-    })
+    .update(updates)
     .eq('id', user.id)
     .select(
-      'id, username, display_name, password_hash, google_sub, google_email',
+      'id, username, display_name, birth_year, gender, telegram_handle, whatsapp_phone, profile_onboarding_completed, password_hash, google_sub, google_email',
     )
     .maybeSingle();
 
@@ -537,8 +553,10 @@ export async function updateUserProfile(params: {
     category: 'AUTH',
     event_name: 'profile_updated',
     request_id: requestId,
-    summary: `Updated display name for @${user.username}.`,
-    context: { has_display_name: Boolean(displayName) },
+    summary: `Updated profile for @${user.username}.`,
+    context: {
+      updated_fields: Object.keys(updates).filter((k) => k !== 'updated_at'),
+    },
   });
 
   return {

@@ -212,6 +212,8 @@ pub fn run() {
             window_controls::window_report_view_context,
             window_controls::window_enter_compact_now,
             window_controls::window_exit_compact_now,
+            window_controls::open_external_url,
+            window_controls::print_current_window,
             scheduler::scheduler_set_server_origin,
             scheduler::get_scheduler_session_epoch,
             scheduler::sync_scheduler_snapshot,

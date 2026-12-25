@@ -215,6 +215,15 @@ export interface MohasbaPushPluginContract {
   consumePendingOAuthCallbackUrl(): Promise<{ url: string | null }>;
 }
 
+export interface MohasbaPrintPluginContract {
+  printCurrentWebView(options?: { jobName?: string }): Promise<{ ok: boolean }>;
+  shareTextFile(options: {
+    filename: string;
+    mimeType: 'text/csv' | 'application/json';
+    content: string;
+  }): Promise<{ ok: boolean }>;
+}
+
 const nativeSecureStoragePlugin =
   registerPlugin<MohasbaSecureStoragePluginContract>('MohasbaSecureStorage');
 const nativeWidgetBridgePlugin =
@@ -225,12 +234,15 @@ const nativeAppUpdaterPlugin =
   registerPlugin<MohasbaAppUpdaterPluginContract>('MohasbaAppUpdater');
 const nativePushPlugin =
   registerPlugin<MohasbaPushPluginContract>('MohasbaPush');
+const nativePrintPlugin =
+  registerPlugin<MohasbaPrintPluginContract>('MohasbaPrint');
 
 let secureStorageOverride: MohasbaSecureStoragePluginContract | null = null;
 let widgetBridgeOverride: MohasbaWidgetBridgePluginContract | null = null;
 let alarmSchedulerOverride: MohasbaAlarmSchedulerPluginContract | null = null;
 let appUpdaterOverride: MohasbaAppUpdaterPluginContract | null = null;
 let pushPluginOverride: MohasbaPushPluginContract | null = null;
+let printPluginOverride: MohasbaPrintPluginContract | null = null;
 
 export function isCapacitorNativeRuntime(): boolean {
   return detectClientRuntime() === 'capacitor';
@@ -258,6 +270,9 @@ export function isCapacitorPluginAvailable(pluginName: string): boolean {
     return true;
   }
   if (pushPluginOverride && pluginName === 'MohasbaPush') {
+    return true;
+  }
+  if (printPluginOverride && pluginName === 'MohasbaPrint') {
     return true;
   }
   try {
@@ -315,4 +330,14 @@ export function setMohasbaPushPluginForTests(
   plugin: MohasbaPushPluginContract | null,
 ): void {
   pushPluginOverride = plugin;
+}
+
+export function getMohasbaPrintPlugin(): MohasbaPrintPluginContract {
+  return printPluginOverride ?? nativePrintPlugin;
+}
+
+export function setMohasbaPrintPluginForTests(
+  plugin: MohasbaPrintPluginContract | null,
+): void {
+  printPluginOverride = plugin;
 }

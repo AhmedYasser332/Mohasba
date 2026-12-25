@@ -3963,3 +3963,90 @@ table.analytics-table {
   color: var(--accent-live);
   font-weight: 600;
 }
+
+/* v2.6.0: Pull-to-Refresh containment & indicator */
+html,
+body {
+  overscroll-behavior-y: contain;
+}
+
+.ptr-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--accent-live);
+  background: var(--accent-live-soft);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-panel);
+  margin-block-end: 8px;
+  overflow: hidden;
+  transition: height 120ms ease;
+}
+
+.ptr-arrow {
+  font-size: 1rem;
+  line-height: 1;
+}
+
+/* v2.6.0: Pure @media print portal (Web, Tauri Desktop Linux/Win/Mac, Android PrintManager) */
+@media screen {
+  .mohasba-print-portal {
+    display: none;
+  }
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    height: auto !important;
+    overflow: visible !important;
+    color-scheme: light !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body > *:not(.mohasba-print-portal) {
+    display: none !important;
+  }
+
+  .mohasba-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    direction: rtl;
+    --bg-canvas: #ffffff;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f3f4f6;
+    --ink-primary: #111827;
+    --ink-secondary: #4b5563;
+    --ink-muted: #6b7280;
+    --border-hairline: #d1d5db;
+    --accent-live: #0f5257;
+    --done-ink: #166534;
+    --done-fill: #dcfce7;
+    --missed-ink: #991b1b;
+    --missed-fill: #fee2e2;
+  }
+
+  .mohasba-print-portal * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .mohasba-print-card,
+  .mohasba-print-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .mohasba-print-table thead {
+    display: table-header-group;
+  }
+}

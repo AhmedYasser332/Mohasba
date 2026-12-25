@@ -91,10 +91,91 @@ export function getNewPasswordValidationErrorAr(password: string): string | null
   return null;
 }
 
+export const USER_GENDERS = ['male', 'female'] as const;
+export type UserGender = (typeof USER_GENDERS)[number];
+
+export const GenderSchema = z.enum(USER_GENDERS);
+
+export const BirthYearSchema = z
+  .number()
+  .int()
+  .min(1920, 'سنة الميلاد يجب أن تكون 1920 أو أحدث.')
+  .max(2100, 'سنة الميلاد غير صالحة.')
+  .refine(
+    (year) => year <= new Date().getUTCFullYear() - 5,
+    'سنة الميلاد يجب أن تكون قبل 5 سنوات على الأقل.',
+  );
+
+export const TelegramHandleSchema = z
+  .string()
+  .transform((raw) => raw.trim().replace(/^@+/, ''))
+  .transform((val) => (val.length === 0 ? null : val))
+  .nullable()
+  .refine(
+    (val) => val === null || /^[a-zA-Z0-9_]{3,32}$/.test(val),
+    'اسم مستخدم تيليجرام يجب أن يكون من 3 إلى 32 حرفاً إنجليزياً أو أرقاماً أو (_).',
+  );
+
+export const WhatsappPhoneSchema = z
+  .string()
+  .transform((raw) => raw.trim().replace(/[\s()-]+/g, ''))
+  .transform((val) => (val.length === 0 ? null : val))
+  .nullable()
+  .refine(
+    (val) => val === null || /^\+[0-9]{7,15}$/.test(val),
+    'رقم واتساب يجب أن يبدأ برمز الدولة (مثل +20) ويتكون من 7 إلى 15 رقماً.',
+  );
+
+export const OptionalDisplayNamePatchSchema = z
+  .union([
+    z.null(),
+    z
+      .string()
+      .transform((value) => value.trim())
+      .transform((value) => (value.length === 0 ? null : value)),
+  ])
+  .refine(
+    (value) => value === null || (value.length >= 1 && value.length <= 60),
+    'الاسم الظاهر يجب أن يكون بين 1 و 60 حرفاً.',
+  )
+  .refine(
+    (value) => value === null || !/[\u0000-\u001F\u007F]/.test(value),
+    'الاسم الظاهر لا يمكن أن يحتوي على أحرف تحكم.',
+  );
+
+export const UserProfilePatchSchema = z
+  .object({
+    display_name: OptionalDisplayNamePatchSchema.optional(),
+    birth_year: BirthYearSchema.nullable().optional(),
+    gender: GenderSchema.nullable().optional(),
+    telegram_handle: TelegramHandleSchema.optional(),
+    whatsapp_phone: WhatsappPhoneSchema.optional(),
+    mark_onboarding_completed: z.boolean().optional(),
+  })
+  .strict();
+
+export type UserProfilePatchInput = z.infer<typeof UserProfilePatchSchema>;
+
+export function computeAgeFromBirthYear(
+  birthYear: number | null | undefined,
+  nowYear: number = new Date().getUTCFullYear(),
+): number | null {
+  if (typeof birthYear !== 'number' || !Number.isInteger(birthYear)) {
+    return null;
+  }
+  const age = nowYear - birthYear;
+  return age >= 5 && age <= 120 ? age : null;
+}
+
 export const AuthUserSchema = z.object({
   id: z.string().uuid(),
   username: z.string().min(3).max(24),
   display_name: z.string().nullable().optional(),
+  birth_year: z.number().int().nullable().optional(),
+  gender: GenderSchema.nullable().optional(),
+  telegram_handle: z.string().nullable().optional(),
+  whatsapp_phone: z.string().nullable().optional(),
+  profile_onboarding_completed: z.boolean().optional(),
   is_owner: z.boolean().optional(),
   has_password: z.boolean().optional(),
   google_linked: z.boolean().optional(),

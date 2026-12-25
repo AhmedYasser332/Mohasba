@@ -108,6 +108,26 @@ export async function processImportChunk(params: {
   remapMode = dailyLogResult.remapMode;
   const { logsCount, created, updated, skipped } = dailyLogResult;
 
+  // 4b. Chunked weekly_reflections (<= 50 per chunk, atomic via RPC)
+  if (
+    (input.weekly_reflections && input.weekly_reflections.length > 0) ||
+    input.replace_weekly_reflections === true
+  ) {
+    const { error: reflErr } = await supabase.rpc(
+      'import_weekly_reflections_chunk_atomic',
+      {
+        p_user_id: userId,
+        p_replace_existing: input.replace_weekly_reflections === true,
+        p_reflections: input.weekly_reflections ?? [],
+      },
+    );
+    if (reflErr) {
+      throw new Error(
+        `Import failed persisting weekly_reflections: ${reflErr.message}`,
+      );
+    }
+  }
+
   let workspaceEpoch: number;
   if (input.bump_workspace_epoch === true) {
     const { data: bumpedEpoch, error: epochErr } = await supabase.rpc(

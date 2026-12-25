@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UsernameSchema } from '@/domain/auth-rules';
+import { OwnerRuntimeLimitsPatchSchema } from '@/domain/owner-policy';
 import {
   AllowedAuthMethodsSchema,
   AnnouncementDisplayModeSchema,
@@ -16,12 +17,11 @@ const INVITE_RANDOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const RESET_TOKEN_TTL_MS = 30 * 60_000;
 export const ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
-export const OwnerSystemSettingsPatchSchema = z
-  .object({
-    registration_mode: RegistrationModeSchema.optional(),
-    allowed_auth_methods: AllowedAuthMethodsSchema.optional(),
-    max_users: z.number().int().min(1).max(10000).nullable().optional(),
-  })
+export const OwnerSystemSettingsPatchSchema = OwnerRuntimeLimitsPatchSchema.extend({
+  registration_mode: RegistrationModeSchema.optional(),
+  allowed_auth_methods: AllowedAuthMethodsSchema.optional(),
+  max_users: z.number().int().min(1).max(10000).nullable().optional(),
+})
   .strict()
   .refine((obj) => Object.keys(obj).length > 0, {
     message: 'At least one system setting field must be provided.',
@@ -161,6 +161,18 @@ export function mapUserSummary(params: {
     id: String(row.id),
     username,
     display_name: row.display_name ? String(row.display_name) : null,
+    birth_year:
+      typeof row.birth_year === 'number' ? Number(row.birth_year) : null,
+    gender:
+      row.gender === 'male' || row.gender === 'female' ? row.gender : null,
+    telegram_handle:
+      typeof row.telegram_handle === 'string' && row.telegram_handle.length > 0
+        ? row.telegram_handle
+        : null,
+    whatsapp_phone:
+      typeof row.whatsapp_phone === 'string' && row.whatsapp_phone.length > 0
+        ? row.whatsapp_phone
+        : null,
     is_active: Boolean(row.is_active),
     is_owner: Boolean(
       config.ownerUsername && username === config.ownerUsername,

@@ -3,6 +3,8 @@ package me.medolingo.mohasba.android.widgets
 import android.content.Context
 import android.widget.RemoteViews
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,9 +37,6 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import me.medolingo.mohasba.android.R
-import me.medolingo.mohasba.android.bridge.PendingMutationQueue
-import me.medolingo.mohasba.android.bridge.RuntimeMetaRepository
-import me.medolingo.mohasba.android.bridge.SnapshotStore
 import me.medolingo.mohasba.android.bridge.SnapshotStoreMeta
 import me.medolingo.mohasba.android.bridge.WidgetHorizonSnapshotDto
 import me.medolingo.mohasba.android.sync.WidgetSyncWorker
@@ -45,38 +44,28 @@ import me.medolingo.mohasba.android.sync.WidgetSyncWorker
 /**
  * 4x2 Resizable Interactive Quick-Log Home Screen Widget (Al-Mizan Al-Ma'dani theme).
  * Supports 1-tap deed completion, Mosque/Period bulk-done, Percentage deep-link to NowView,
- * native zero-battery `<Chronometer>` countdown, and Anti-Riyaa privacy mode.
+ * native zero-battery `<Chronometer>` countdown, reactive `StateFlow` composition, and Anti-Riyaa privacy mode.
  */
 class QuickLogGlanceWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val meta = SnapshotStore.getMeta(context)
-        val horizon = if (meta.serverOrigin.isNotEmpty() && meta.userId.isNotEmpty()) {
-            SnapshotStore.getHorizonForScope(context, meta.serverOrigin, meta.userId)
-        } else {
-            null
-        }
-        val pending = if (meta.serverOrigin.isNotEmpty() && meta.userId.isNotEmpty()) {
-            PendingMutationQueue.snapshotAllForScope(context, meta.serverOrigin, meta.userId)
-        } else {
-            emptyList()
-        }
-        val nowMs = System.currentTimeMillis()
-        val resolved = horizon?.let { WidgetStateResolver.resolve(it, nowMs, pending) }
-        val attentionCount = pending.count { it.attentionNeeded }
-        val isRefreshing = RuntimeMetaRepository.isWidgetRefreshing(nowMs)
-        if (horizon != null) {
-            runCatching { WidgetSyncWorker.scheduleNextBoundaryRedraw(context) }
+        val appCtx = context.applicationContext
+        val initialSnapshot = WidgetUiStateHub.hydrateFromDiskAndPublish(appCtx)
+        if (initialSnapshot.horizon != null) {
+            runCatching { WidgetSyncWorker.scheduleNextBoundaryRedraw(appCtx) }
         }
 
         provideContent {
+            val liveSnapshot by WidgetUiStateHub.stateFlow.collectAsState()
+            val snapshot = liveSnapshot ?: initialSnapshot
             QuickLogContent(
-                context = context,
-                meta = meta,
-                horizon = horizon,
-                resolved = resolved,
-                nowMs = nowMs,
-                attentionCount = attentionCount,
-                isRefreshing = isRefreshing,
+                context = appCtx,
+                meta = snapshot.meta,
+                horizon = snapshot.horizon,
+                resolved = snapshot.resolved,
+                nowMs = snapshot.evaluatedAtMs,
+                attentionCount = snapshot.attentionCount,
+                isRefreshing = snapshot.isRefreshing,
+                lastError = snapshot.lastError,
             )
         }
     }
@@ -105,6 +94,7 @@ private fun QuickLogContent(
     nowMs: Long,
     attentionCount: Int,
     isRefreshing: Boolean,
+    lastError: String?,
 ) {
     val openNowAction = actionStartActivity(
         WidgetDeepLinkIntents.buildOpenAppIntent(context, view = "now"),
@@ -448,13 +438,14 @@ private fun QuickLogContent(
             }
         }
 
-        // Calm status footer for 426 update required or rejected mutations
-        if (meta.clientUpdateRequired || attentionCount > 0) {
+        // Calm status footer for 426 update required, rejected mutations, or transient sync failure
+        if (meta.clientUpdateRequired || attentionCount > 0 || !lastError.isNullOrBlank()) {
             Spacer(modifier = GlanceModifier.height(4.dp))
             Text(
                 text = when {
                     meta.clientUpdateRequired -> "يتوفر تحديث مطلوب للتطبيق — افتح الإعدادات"
-                    else -> "توجد $attentionCount تعديلات تحتاج مراجعة داخل التطبيق"
+                    attentionCount > 0 -> "توجد $attentionCount تعديلات تحتاج مراجعة داخل التطبيق"
+                    else -> rtl(lastError ?: "تعذر التحديث الآن — اضغط ↻ للمحاولة")
                 },
                 style = TextStyle(color = WidgetWarnInk, fontSize = 10.sp),
                 maxLines = 1,

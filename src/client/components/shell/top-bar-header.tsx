@@ -154,6 +154,27 @@ export function TopBarHeader({
             </Tooltip>
           )}
 
+          {authStatus === 'unlocked' && (
+            <Tooltip
+              content="تحديث ومزامنة فورية"
+              description="جلب أحدث التغييرات ومزامنة الأعمال (Ctrl+R)"
+            >
+              <button
+                type="button"
+                className="btn btn-icon min-h-[44px] min-w-[44px]"
+                data-testid="quick-refresh-btn"
+                aria-label="تحديث ومزامنة فورية"
+                disabled={manualSyncing || isSyncing || !isOnline}
+                onClick={onTriggerManualSync}
+              >
+                <IconRefresh
+                  size="sm"
+                  className={manualSyncing || isSyncing ? 'animate-spin' : undefined}
+                />
+              </button>
+            </Tooltip>
+          )}
+
           {(authStatus === 'unlocked' || outboxLength > 0) && (
             <Tooltip
               content={syncLabel}

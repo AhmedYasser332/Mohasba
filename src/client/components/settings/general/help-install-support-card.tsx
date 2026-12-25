@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../../api/api-client';
+import { openExternalUrl } from '../../../runtime/external-url';
 import { isNativeRuntime } from '../../../runtime/platform';
 import { useOptionalMohasba } from '../../../store/mohasba-provider';
 import {
@@ -202,6 +203,10 @@ export function HelpInstallSupportCard({
                   rel="noopener noreferrer"
                   className={feedbackEnabled ? 'btn min-h-[44px]' : 'btn btn-live min-h-[44px]'}
                   data-testid="support-external-link"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void openExternalUrl(supportUrl);
+                  }}
                 >
                   فتح رابط الدعم
                 </a>

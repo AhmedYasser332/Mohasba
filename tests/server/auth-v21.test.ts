@@ -520,7 +520,7 @@ describe('v2.1 Health & Auth Config', () => {
       support_url: null,
       turnstile_site_key: null,
       feedback_enabled: false,
-      feedback_channels: { telegram: false, github: false },
+      feedback_channels: { telegram: false, github: false, max_images: 3 },
     });
     expect(Object.keys(res).sort()).toEqual([
       'allowed_auth_methods',

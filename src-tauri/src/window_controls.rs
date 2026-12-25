@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use std::sync::MutexGuard;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, Url, WebviewWindow};
+use tauri_plugin_opener::OpenerExt;
 
 pub const EVENT_WINDOW_STATE_CHANGED: &str = "mohasba://window-state-changed";
 
@@ -926,6 +927,50 @@ pub fn window_exit_compact_now(
     exit_compact_now_locked(&guard, &app, persist_pref)
 }
 
+const MAX_EXTERNAL_URL_LEN: usize = 2048;
+
+pub(crate) fn validate_external_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_EXTERNAL_URL_LEN {
+        return Err("Invalid external URL length".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("External URL contains control characters".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "Malformed external URL".to_string())?;
+    match parsed.scheme() {
+        "https" => {
+            if parsed.host_str().is_none() {
+                return Err("HTTPS URL must include a host".to_string());
+            }
+            Ok(parsed)
+        }
+        "mailto" => Ok(parsed),
+        _ => Err("Only https and mailto URLs are allowed".to_string()),
+    }
+}
+
+#[tauri::command]
+pub fn open_external_url(
+    app: AppHandle,
+    window: WebviewWindow,
+    url: String,
+) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    let parsed = validate_external_url(&url)?;
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| format!("Failed opening external URL: {e}"))
+}
+
+#[tauri::command]
+pub fn print_current_window(window: WebviewWindow) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    window
+        .print()
+        .map_err(|e| format!("Failed invoking native print dialog: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,5 +985,16 @@ mod tests {
         assert!(!is_now_deep_link("/?view=qadaa"));
         assert!(!is_now_deep_link("/?view=analytics"));
         assert!(!is_now_deep_link("/?view=settings"));
+    }
+
+    #[test]
+    fn validates_external_urls_strictly() {
+        assert!(validate_external_url("https://github.com/AhmedYasser332/Mohasba/issues/1").is_ok());
+        assert!(validate_external_url("mailto:support@example.com").is_ok());
+        assert!(validate_external_url("http://insecure.example.com").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
+        assert!(validate_external_url("").is_err());
     }
 }

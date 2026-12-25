@@ -4,7 +4,71 @@ import { RECOVERY_CODE_ALPHABET } from './auth-rules';
 export const FEEDBACK_CATEGORIES = ['bug', 'enhancement', 'feedback'] as const;
 export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number];
 
+export const FEEDBACK_CATEGORY_LABELS_AR: Record<FeedbackCategory, string> = {
+  bug: 'بلاغ عطل',
+  enhancement: 'اقتراح ميزة',
+  feedback: 'ملاحظة عامة',
+};
+
 export const FeedbackCategorySchema = z.enum(FEEDBACK_CATEGORIES);
+
+export const FEEDBACK_STATUSES = [
+  'new',
+  'in_progress',
+  'awaiting_user',
+  'resolved',
+  'closed',
+] as const;
+export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
+export const FeedbackStatusSchema = z.enum(FEEDBACK_STATUSES);
+
+export const FEEDBACK_STATUS_LABELS_AR: Record<FeedbackStatus, string> = {
+  new: 'تم الاستلام',
+  in_progress: 'قيد المراجعة',
+  awaiting_user: 'بانتظار ردك',
+  resolved: 'تم الحل',
+  closed: 'مغلق',
+};
+
+export interface FeedbackMessageItem {
+  id: string;
+  report_id: string;
+  sender_role: 'user' | 'owner';
+  body: string;
+  created_at: string;
+}
+
+export interface FeedbackReportSummary {
+  id: string;
+  user_id?: string;
+  username?: string;
+  display_name?: string | null;
+  birth_year?: number | null;
+  gender?: 'male' | 'female' | null;
+  telegram_handle?: string | null;
+  whatsapp_phone?: string | null;
+  category: FeedbackCategory;
+  title: string;
+  message: string;
+  tech_info: FeedbackTechInfo | null;
+  status: FeedbackStatus;
+  github_block_reason: 'user_opt_out' | 'credential_detected' | null;
+  github_issue_number: number | null;
+  github_issue_url: string | null;
+  github_issue_state: 'open' | 'closed' | null;
+  image_count: number;
+  telegram_delivery_state: 'pending' | 'delivering' | 'delivered' | 'failed';
+  user_unread_count: number;
+  owner_unread_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export const FeedbackMessageBodySchema = z
+  .string()
+  .trim()
+  .min(1, 'اكتب رسالة المتابعة أولاً.')
+  .max(1500, 'الرسالة يجب ألا تتجاوز 1500 حرف.');
 
 export const FeedbackTechInfoSchema = z
   .object({
@@ -34,17 +98,20 @@ export const FeedbackSubmissionSchema = z
     title: z
       .string()
       .trim()
-      .min(5, 'العنوان يجب أن يكون 5 أحرف على الأقل.')
-      .max(120, 'العنوان يجب ألا يتجاوز 120 حرفًا.')
+      .max(140, 'العنوان يجب ألا يتجاوز 140 حرفًا.')
       .refine(
         (v) => !/[\r\n\u0000-\u001f\u007f]/.test(v),
         'العنوان يجب أن يكون سطرًا واحدًا بدون أحرف تحكم.',
-      ),
+      )
+      .optional()
+      .default(''),
     message: z
       .string()
       .trim()
-      .min(10, 'التفاصيل يجب أن تكون 10 أحرف على الأقل.')
-      .max(2000, 'التفاصيل يجب ألا تتجاوز 2000 حرف.'),
+      .max(2000, 'التفاصيل يجب ألا تتجاوز 2000 حرف.')
+      .optional()
+      .default(''),
+    client_request_id: z.string().uuid().optional(),
     include_tech_info: z.boolean().optional().default(true),
     publish_public_issue: z.boolean().optional().default(true),
     tech_info: FeedbackTechInfoSchema.optional(),
@@ -53,6 +120,49 @@ export const FeedbackSubmissionSchema = z
   .strict();
 
 export type FeedbackSubmissionInput = z.infer<typeof FeedbackSubmissionSchema>;
+
+export function synthesizeFeedbackTitle(
+  category: FeedbackCategory,
+  title: string,
+  message: string,
+  imageCount: number,
+): string {
+  const cleanTitle = title.trim();
+  if (cleanTitle.length > 0) return cleanTitle.slice(0, 140);
+  const firstLine = message
+    .trim()
+    .split(/\r?\n/)[0]
+    ?.replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim();
+  if (firstLine && firstLine.length > 0) {
+    return truncateByCodePoints(firstLine, 80);
+  }
+  const base =
+    category === 'bug'
+      ? 'بلاغ عطل'
+      : category === 'enhancement'
+        ? 'اقتراح ميزة'
+        : 'ملاحظة عامة';
+  return imageCount > 0 ? `${base} (مرفق صورة)` : base;
+}
+
+/**
+ * Redacts high-confidence application credentials ONLY (preserving non-secret text
+ * for private Owner Inbox + Telegram while keeping secrets out of DB and external bots).
+ */
+export function redactCredentialsOnly(raw: string): string {
+  let out = raw;
+  out = out.replace(PEM_PRIVATE_KEY_RE, '[redacted-token]');
+  out = out.replace(MOHASBA_SESSION_COOKIE_RE, '[redacted-token]');
+  out = out.replace(MOHASBA_DEVICE_TOKEN_RE, '[redacted-token]');
+  out = out.replace(JWT_TOKEN_RE, '[redacted-token]');
+  out = out.replace(BEARER_TOKEN_RE, '[redacted-token]');
+  out = out.replace(API_KEY_TOKEN_RE, '[redacted-token]');
+  out = out.replace(HYPHENATED_RECOVERY_CODE_UPPER_RE, '[redacted-code]');
+  out = out.replace(HYPHENATED_RECOVERY_CODE_MIXED_DIGIT_RE, '[redacted-code]');
+  out = out.replace(CONTEXTUAL_RECOVERY_CODE_RE, '$1[redacted-code]');
+  return out;
+}
 
 const MOHASBA_SESSION_COOKIE_RE =
   /\bv2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{16,}\b/g;
@@ -299,6 +409,12 @@ export function buildPrivateTelegramFeedbackHtml(params: {
   username: string;
   displayName: string | null;
   userIdPrefix: string;
+  birthYear?: number | null;
+  gender?: 'male' | 'female' | null;
+  telegramHandle?: string | null;
+  whatsappPhone?: string | null;
+  imageCount?: number;
+  reportIdPrefix?: string;
   title: string;
   message: string;
   techInfo?: FeedbackTechInfo;
@@ -314,6 +430,20 @@ export function buildPrivateTelegramFeedbackHtml(params: {
   const safeUid = escapeTelegramHtml(params.userIdPrefix);
   const safeTitle = formatEscapedTelegramSegment(params.title, 260);
 
+  const profileParts: string[] = [];
+  if (typeof params.birthYear === 'number') {
+    const age = new Date().getUTCFullYear() - params.birthYear;
+    profileParts.push(`العمر: ~${age} (${params.birthYear})`);
+  }
+  if (params.gender === 'male') profileParts.push('ذكر');
+  if (params.gender === 'female') profileParts.push('أنثى');
+  if (params.telegramHandle) {
+    profileParts.push(`TG: @${params.telegramHandle.replace(/^@+/, '')}`);
+  }
+  if (params.whatsappPhone) {
+    profileParts.push(`WA: ${params.whatsappPhone}`);
+  }
+
   const techTokens: string[] = [];
   if (params.techInfo) {
     if (params.techInfo.app_version) techTokens.push(`v${params.techInfo.app_version}`);
@@ -322,8 +452,14 @@ export function buildPrivateTelegramFeedbackHtml(params: {
     if (params.techInfo.theme) techTokens.push(params.techInfo.theme);
     if (params.techInfo.display_mode) techTokens.push(params.techInfo.display_mode);
   }
+  if (params.imageCount && params.imageCount > 0) {
+    techTokens.push(`📷 ${params.imageCount}`);
+  }
 
   const footerLines: string[] = [];
+  if (profileParts.length > 0) {
+    footerLines.push(`<i>Profile: ${escapeTelegramHtml(profileParts.join(' · '))}</i>`);
+  }
   if (techTokens.length > 0) {
     footerLines.push(`<i>Tech: ${escapeTelegramHtml(techTokens.join(' · '))}</i>`);
   }
@@ -334,12 +470,15 @@ export function buildPrivateTelegramFeedbackHtml(params: {
     footerLines.push(`<i>GitHub: ${escapeTelegramHtml(params.githubStatusNote)}</i>`);
   }
 
-  const header = `<b>[Mohasba ${escapeTelegramHtml(meta.badge)} — ${escapeTelegramHtml(meta.ar)}]</b>\n<b>From:</b> ${safeSender} (<code>${safeUid}</code>)\n<b>Title:</b> ${safeTitle}\n\n`;
+  const reportTag = params.reportIdPrefix
+    ? ` · <code>#${escapeTelegramHtml(params.reportIdPrefix)}</code>`
+    : '';
+  const header = `<b>[Mohasba ${escapeTelegramHtml(meta.badge)} — ${escapeTelegramHtml(meta.ar)}]</b>\n<b>From:</b> ${safeSender} (<code>${safeUid}</code>${reportTag})\n<b>Title:</b> ${safeTitle}\n\n`;
   const footer = footerLines.length > 0 ? `\n\n${footerLines.join('\n')}` : '';
 
   // Keep total message strictly below 3900 chars (Telegram cap is 4096) by bounding raw body before wrapping.
   const maxBodyEscaped = Math.max(200, 3500 - header.length - footer.length);
-  const safeMessage = formatEscapedTelegramSegment(params.message, maxBodyEscaped);
+  const safeMessage = formatEscapedTelegramSegment(params.message || '(مرفق صور بدون نص)', maxBodyEscaped);
 
   return `${header}${safeMessage}${footer}`;
 }

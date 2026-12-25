@@ -14,6 +14,7 @@ import me.medolingo.mohasba.android.alarms.AlarmNotificationHelper
 import me.medolingo.mohasba.android.alarms.AlarmRingingService
 import me.medolingo.mohasba.android.alarms.MohasbaAlarmSchedulerPlugin
 import me.medolingo.mohasba.android.bridge.DeepLinkSanitizer
+import me.medolingo.mohasba.android.bridge.MohasbaPrintPlugin
 import me.medolingo.mohasba.android.bridge.MohasbaWidgetBridgePlugin
 import me.medolingo.mohasba.android.bridge.RuntimeMetaRepository
 import me.medolingo.mohasba.android.push.MohasbaPushPlugin
@@ -25,10 +26,15 @@ class MainActivity : BridgeActivity() {
         setTheme(R.style.AppTheme_NoActionBar)
         registerPlugin(MohasbaSecureStoragePlugin::class.java)
         registerPlugin(MohasbaWidgetBridgePlugin::class.java)
+        registerPlugin(MohasbaPrintPlugin::class.java)
         registerPlugin(MohasbaAlarmSchedulerPlugin::class.java)
         registerPlugin(MohasbaAppUpdaterPlugin::class.java)
         registerPlugin(MohasbaPushPlugin::class.java)
         super.onCreate(savedInstanceState)
+        val appCtx = applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            MohasbaPrintPlugin.purgeStaleExportDirs(appCtx)
+        }
         handleWidgetDeepLinkIntent(intent)
     }
 

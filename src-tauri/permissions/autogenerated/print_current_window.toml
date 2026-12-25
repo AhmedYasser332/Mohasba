@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-print-current-window"
+description = "Enables the print_current_window command without any pre-configured scope."
+commands.allow = ["print_current_window"]
+
+[[permission]]
+identifier = "deny-print-current-window"
+description = "Denies the print_current_window command without any pre-configured scope."
+commands.deny = ["print_current_window"]

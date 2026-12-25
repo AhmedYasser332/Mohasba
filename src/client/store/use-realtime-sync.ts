@@ -10,6 +10,7 @@ import type { AuthStatus } from './mohasba-store-types';
 const SYNC_DEBOUNCE_MS = 150;
 
 export const REALTIME_ALARM_ACK_EVENT = 'mohasba:realtime-alarm-ack';
+export const REALTIME_FEEDBACK_UPDATE_EVENT = 'mohasba:realtime-feedback-update';
 
 export function useRealtimeSync(params: {
   authStatus: AuthStatus;
@@ -59,6 +60,15 @@ export function useRealtimeSync(params: {
         try {
           window.dispatchEvent(
             new CustomEvent(REALTIME_ALARM_ACK_EVENT, { detail: event }),
+          );
+        } catch {
+          // ignore
+        }
+      },
+      onFeedbackUpdate: (event) => {
+        try {
+          window.dispatchEvent(
+            new CustomEvent(REALTIME_FEEDBACK_UPDATE_EVENT, { detail: event }),
           );
         } catch {
           // ignore

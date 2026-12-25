@@ -85,6 +85,9 @@ export async function runChunkedBackupImport(params: {
   const logsToImport = Array.isArray(snapshot.daily_logs)
     ? snapshot.daily_logs
     : [];
+  const reflectionsToImport = Array.isArray(snapshot.weekly_reflections)
+    ? snapshot.weekly_reflections
+    : [];
 
   const targetChunks = packImportLogChunks(
     targetsToImport,
@@ -92,6 +95,11 @@ export async function runChunkedBackupImport(params: {
     250,
   );
   const logChunks = packImportLogChunks(logsToImport);
+  const reflectionChunks = packImportLogChunks(
+    reflectionsToImport,
+    MAX_IMPORT_CHUNK_BYTES,
+    50,
+  );
   let anyChunkCommitted = false;
 
   const sendChunkWithRetry = async (
@@ -172,7 +180,10 @@ export async function runChunkedBackupImport(params: {
     : [];
 
   const hasContinuationAfterFirst =
-    actionChunks.length > 0 || targetChunks.length > 0 || logChunks.length > 0;
+    actionChunks.length > 0 ||
+    targetChunks.length > 0 ||
+    logChunks.length > 0 ||
+    reflectionChunks.length > 0;
 
   const firstPayload: Record<string, unknown> = splitActionsOut
     ? {
@@ -240,7 +251,8 @@ export async function runChunkedBackupImport(params: {
     const isFinal =
       idx === actionChunks.length - 1 &&
       targetChunks.length === 0 &&
-      logChunks.length === 0;
+      logChunks.length === 0 &&
+      reflectionChunks.length === 0;
     const adaptiveRes = await sendActionsAdaptive(actionChunks[idx]!, isFinal);
     if (!adaptiveRes.ok) {
       return {
@@ -287,7 +299,9 @@ export async function runChunkedBackupImport(params: {
 
   for (let idx = 0; idx < targetChunks.length; idx += 1) {
     const isFinal =
-      idx === targetChunks.length - 1 && logChunks.length === 0;
+      idx === targetChunks.length - 1 &&
+      logChunks.length === 0 &&
+      reflectionChunks.length === 0;
     const adaptiveRes = await sendTargetsAdaptive(targetChunks[idx]!, isFinal);
     if (!adaptiveRes.ok) {
       return {
@@ -333,13 +347,62 @@ export async function runChunkedBackupImport(params: {
 
   for (let idx = 0; idx < logChunks.length; idx += 1) {
     const chunk = logChunks[idx]!;
-    const isFinal = idx === logChunks.length - 1;
+    const isFinal =
+      idx === logChunks.length - 1 && reflectionChunks.length === 0;
     const adaptiveRes = await sendLogsAdaptive(chunk, isFinal);
     if (!adaptiveRes.ok) {
       return {
         ok: false,
         errorMessage:
           adaptiveRes.errorMessage ?? 'توقف الاستيراد أثناء معالجة الدفعات.',
+        anyChunkCommitted,
+      };
+    }
+  }
+
+  let reflectionsImportedSoFar = 0;
+  const sendReflectionsAdaptive = async (
+    batch: unknown[],
+    replaceExisting: boolean,
+    isFinalBatch: boolean,
+  ): Promise<{ ok: true } | { ok: false; errorMessage?: string }> => {
+    onProgress?.(
+      `جاري استيراد التأملات الأسبوعية (${Math.min(reflectionsImportedSoFar + batch.length, reflectionsToImport.length)} من ${reflectionsToImport.length})...`,
+    );
+    const chunkRes = await sendChunkWithRetry(
+      {
+        schema_version: 1,
+        weekly_reflections: batch,
+        replace_weekly_reflections: replaceExisting,
+      },
+      isFinalBatch,
+    );
+    if (chunkRes.ok) {
+      reflectionsImportedSoFar += batch.length;
+      return { ok: true };
+    }
+    if (chunkRes.errorCode === 'PAYLOAD_TOO_LARGE' && batch.length > 1) {
+      const mid = Math.ceil(batch.length / 2);
+      const left = await sendReflectionsAdaptive(
+        batch.slice(0, mid),
+        replaceExisting,
+        false,
+      );
+      if (!left.ok) return left;
+      return sendReflectionsAdaptive(batch.slice(mid), false, isFinalBatch);
+    }
+    return { ok: false, errorMessage: chunkRes.errorMessage };
+  };
+
+  for (let idx = 0; idx < reflectionChunks.length; idx += 1) {
+    const chunk = reflectionChunks[idx]!;
+    const isFinal = idx === reflectionChunks.length - 1;
+    const adaptiveRes = await sendReflectionsAdaptive(chunk, idx === 0, isFinal);
+    if (!adaptiveRes.ok) {
+      return {
+        ok: false,
+        errorMessage:
+          adaptiveRes.errorMessage ?? 'توقف الاستيراد أثناء استيراد التأملات الأسبوعية.',
         anyChunkCommitted,
       };
     }

@@ -6,8 +6,10 @@ import type {
   OwnerOverview,
   RegistrationMode,
 } from '@/domain';
+import { OWNER_SETTING_HINTS_AR } from '@/domain';
 import { apiFetchJson } from '../../../api/http-client';
 import { IconCheck, IconRefresh } from '../../icons';
+import { InfoHint } from '../../shared/info-hint';
 import {
   ALLOWED_AUTH_OPTIONS,
   REGISTRATION_MODE_OPTIONS,
@@ -162,13 +164,48 @@ export function OwnerHealthPolicyCards({
               <strong>{overview ? overview.health.web_push_devices : '—'}</strong>
             </div>
             <div className="owner-kpi-cell">
-              <span className="panel-meta">آخر تشغيل Cron</span>
+              <span className="panel-meta inline-flex items-center">
+                <span>آخر تشغيل Cron</span>
+                {OWNER_SETTING_HINTS_AR.health_cron && (
+                  <InfoHint
+                    title={OWNER_SETTING_HINTS_AR.health_cron.title}
+                    description={OWNER_SETTING_HINTS_AR.health_cron.description}
+                  />
+                )}
+              </span>
               <strong className="owner-kpi-time">
                 {overview?.health.last_cron_tick_at
                   ? formatArabicDateTime(overview.health.last_cron_tick_at)
                   : 'لم يعمل بعد'}
               </strong>
             </div>
+            {typeof overview?.health.open_feedback_count === 'number' && (
+              <div className="owner-kpi-cell">
+                <span className="panel-meta">بلاغات مفتوحة</span>
+                <strong>
+                  {overview.health.open_feedback_count}
+                  {(overview.health.unread_feedback_count ?? 0) > 0
+                    ? ` (${overview.health.unread_feedback_count} جديد)`
+                    : ''}
+                </strong>
+              </div>
+            )}
+            {typeof overview?.health.active_rate_lockouts === 'number' && (
+              <div className="owner-kpi-cell">
+                <span className="panel-meta inline-flex items-center">
+                  <span>حظر مؤقت</span>
+                  {OWNER_SETTING_HINTS_AR.health_lockouts && (
+                    <InfoHint
+                      title={OWNER_SETTING_HINTS_AR.health_lockouts.title}
+                      description={
+                        OWNER_SETTING_HINTS_AR.health_lockouts.description
+                      }
+                    />
+                  )}
+                </span>
+                <strong>{overview.health.active_rate_lockouts}</strong>
+              </div>
+            )}
           </div>
 
           {overview && (
@@ -184,6 +221,72 @@ export function OwnerHealthPolicyCards({
               >
                 <bdi dir="ltr">Web Push (VAPID)</bdi>:{' '}
                 {overview.system.web_push_configured ? 'مُعدّ' : 'غير مُعدّ'}
+              </span>
+              <span
+                className={`rate-pill inline-flex items-center ${overview.system.turnstile_configured ? 'good' : 'warn'}`}
+              >
+                <span>
+                  <bdi dir="ltr">Turnstile</bdi>:{' '}
+                  {overview.system.turnstile_configured ? 'مفعّل' : 'غير مُعدّ'}
+                </span>
+                {OWNER_SETTING_HINTS_AR.health_turnstile && (
+                  <InfoHint
+                    title={OWNER_SETTING_HINTS_AR.health_turnstile.title}
+                    description={
+                      OWNER_SETTING_HINTS_AR.health_turnstile.description
+                    }
+                  />
+                )}
+              </span>
+              <span
+                className={`rate-pill inline-flex items-center ${overview.system.fcm_configured ? 'good' : 'warn'}`}
+              >
+                <span>
+                  <bdi dir="ltr">FCM</bdi>:{' '}
+                  {overview.system.fcm_configured ? 'مفعّل' : 'غير مُعدّ'}
+                </span>
+                {OWNER_SETTING_HINTS_AR.health_fcm && (
+                  <InfoHint
+                    title={OWNER_SETTING_HINTS_AR.health_fcm.title}
+                    description={OWNER_SETTING_HINTS_AR.health_fcm.description}
+                  />
+                )}
+              </span>
+              <span
+                className={`rate-pill inline-flex items-center ${overview.system.telegram_feedback_configured ? 'good' : 'warn'}`}
+              >
+                <span>
+                  تيليجرام البلاغات:{' '}
+                  {overview.system.telegram_feedback_configured
+                    ? 'مفعّل'
+                    : 'غير مُعدّ'}
+                </span>
+                {OWNER_SETTING_HINTS_AR.health_telegram && (
+                  <InfoHint
+                    title={OWNER_SETTING_HINTS_AR.health_telegram.title}
+                    description={
+                      OWNER_SETTING_HINTS_AR.health_telegram.description
+                    }
+                  />
+                )}
+              </span>
+              <span
+                className={`rate-pill inline-flex items-center ${overview.system.github_feedback_configured ? 'good' : 'warn'}`}
+              >
+                <span>
+                  <bdi dir="ltr">GitHub PAT</bdi>:{' '}
+                  {overview.system.github_feedback_configured
+                    ? 'مفعّل'
+                    : 'غير مُعدّ'}
+                </span>
+                {OWNER_SETTING_HINTS_AR.health_github_pat && (
+                  <InfoHint
+                    title={OWNER_SETTING_HINTS_AR.health_github_pat.title}
+                    description={
+                      OWNER_SETTING_HINTS_AR.health_github_pat.description
+                    }
+                  />
+                )}
               </span>
             </div>
           )}
@@ -211,8 +314,19 @@ export function OwnerHealthPolicyCards({
         >
           <div className="settings-row">
             <div className="settings-row-info">
-              <span className="settings-row-title" id="owner-reg-mode-label">
-                وضع التسجيل الجديد
+              <span
+                className="settings-row-title inline-flex items-center"
+                id="owner-reg-mode-label"
+              >
+                <span>وضع التسجيل الجديد</span>
+                {OWNER_SETTING_HINTS_AR.registration_mode && (
+                  <InfoHint
+                    title={OWNER_SETTING_HINTS_AR.registration_mode.title}
+                    description={
+                      OWNER_SETTING_HINTS_AR.registration_mode.description
+                    }
+                  />
+                )}
               </span>
               <span className="settings-row-desc">
                 يحدد ما إذا كان التسجيل متاحاً للجميع أو بكود دعوة أو مغلقاً بالكامل.
@@ -243,8 +357,19 @@ export function OwnerHealthPolicyCards({
 
           <div className="settings-row">
             <div className="settings-row-info">
-              <span className="settings-row-title" id="owner-auth-methods-label">
-                طرق المصادقة (لطرق التسجيل الجديد)
+              <span
+                className="settings-row-title inline-flex items-center"
+                id="owner-auth-methods-label"
+              >
+                <span>طرق المصادقة (لطرق التسجيل الجديد)</span>
+                {OWNER_SETTING_HINTS_AR.allowed_auth_methods && (
+                  <InfoHint
+                    title={OWNER_SETTING_HINTS_AR.allowed_auth_methods.title}
+                    description={
+                      OWNER_SETTING_HINTS_AR.allowed_auth_methods.description
+                    }
+                  />
+                )}
               </span>
               <span className="settings-row-desc">
                 يُطبّق لطرق التسجيل الجديد فقط؛ الحسابات الحالية تحتفظ بقدرتها على الدخول.

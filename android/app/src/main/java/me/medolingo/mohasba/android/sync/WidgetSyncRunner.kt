@@ -11,8 +11,11 @@ import kotlinx.coroutines.sync.withLock
 import me.medolingo.mohasba.android.bridge.PendingMutationQueue
 import me.medolingo.mohasba.android.bridge.RuntimeMetaRepository
 import me.medolingo.mohasba.android.bridge.SnapshotStore
+import me.medolingo.mohasba.android.bridge.WidgetHorizonSnapshotDto
+import me.medolingo.mohasba.android.bridge.WidgetJson
 import me.medolingo.mohasba.android.security.SecureTokenRepository
 import me.medolingo.mohasba.android.widgets.WidgetRefreshCoordinator
+import me.medolingo.mohasba.android.widgets.WidgetUiStateHub
 
 enum class WidgetSyncOutcome {
     SUCCESS,
@@ -131,21 +134,8 @@ object WidgetSyncRunner {
             return WidgetSyncOutcome.SKIPPED
         }
 
-        val initialMeta = SnapshotStore.getMeta(ctx)
-        if (initialMeta.authRequired || initialMeta.serverOrigin.isEmpty() || initialMeta.userId.isEmpty()) {
-            return WidgetSyncOutcome.SKIPPED
-        }
-
-        val tokenResult = try {
-            SecureTokenRepository.getTokenEntry(ctx, initialMeta.serverOrigin)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return WidgetSyncOutcome.TRANSIENT_ERROR
-        }
-        val bearerToken = tokenResult.entry?.token ?: return WidgetSyncOutcome.SKIPPED
-
-        return PendingMutationQueue.syncInFlightMutex.withLock {
+        var needsWidgetRefresh = false
+        val syncOutcome = PendingMutationQueue.syncInFlightMutex.withLock {
             if (RuntimeMetaRepository.isPendingLogout(ctx)) {
                 return@withLock WidgetSyncOutcome.SKIPPED
             }
@@ -153,11 +143,29 @@ object WidgetSyncRunner {
                 return@withLock WidgetSyncOutcome.SKIPPED
             }
 
-            var currentMeta = SnapshotStore.getMeta(ctx)
+            val currentMeta = SnapshotStore.getMeta(ctx)
+            val startEpoch = currentMeta.sessionEpoch
             val origin = currentMeta.serverOrigin
             val userId = currentMeta.userId
             if (origin.isEmpty() || userId.isEmpty() || currentMeta.authRequired) {
                 return@withLock WidgetSyncOutcome.SKIPPED
+            }
+
+            val tokenResult = try {
+                SecureTokenRepository.getTokenEntry(ctx, origin)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withLock WidgetSyncOutcome.TRANSIENT_ERROR
+            }
+            val bearerToken = tokenResult.entry?.token
+            if (bearerToken.isNullOrBlank()) {
+                if (SnapshotStore.getMeta(ctx).sessionEpoch == startEpoch) {
+                    SnapshotStore.setAuthRequired(ctx, true)
+                    WidgetSyncWorker.cancelPeriodicSync(ctx)
+                    needsWidgetRefresh = true
+                }
+                return@withLock WidgetSyncOutcome.AUTH_REQUIRED
             }
 
             // Step A: Flush pending widget taps BEFORE fetching snapshot
@@ -172,6 +180,9 @@ object WidgetSyncRunner {
                 if (batch.isEmpty()) break
 
                 val roundStartEpoch = SnapshotStore.getMeta(ctx).sessionEpoch
+                if (roundStartEpoch != startEpoch) {
+                    return@withLock WidgetSyncOutcome.SKIPPED
+                }
                 val expectedEpoch = batch.first().workspaceEpoch
                 val sendSlice = batch.take(MAX_BATCH_SIZE)
                 val envelopeDeviceId = sendSlice.first().deviceId
@@ -213,23 +224,37 @@ object WidgetSyncRunner {
                         break
                     }
                     SyncBatchApiResult.UserMismatch -> {
-                        SnapshotStore.setAuthRequired(ctx, true)
-                        WidgetSyncWorker.cancelPeriodicSync(ctx)
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
+                        if (SnapshotStore.getMeta(ctx).sessionEpoch == startEpoch) {
+                            SnapshotStore.setAuthRequired(ctx, true)
+                            WidgetSyncWorker.cancelPeriodicSync(ctx)
+                            needsWidgetRefresh = true
+                        }
                         return@withLock WidgetSyncOutcome.AUTH_REQUIRED
                     }
                     SyncBatchApiResult.ClientUpdateRequired -> {
-                        SnapshotStore.setClientUpdateRequired(ctx, true)
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
+                        if (SnapshotStore.getMeta(ctx).sessionEpoch == startEpoch) {
+                            SnapshotStore.setClientUpdateRequired(ctx, true)
+                            needsWidgetRefresh = true
+                        }
                         return@withLock WidgetSyncOutcome.CLIENT_UPDATE_REQUIRED
                     }
                     SyncBatchApiResult.Unauthorized -> {
-                        SnapshotStore.setAuthRequired(ctx, true)
-                        WidgetSyncWorker.cancelPeriodicSync(ctx)
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
+                        if (SnapshotStore.getMeta(ctx).sessionEpoch == startEpoch) {
+                            SnapshotStore.setAuthRequired(ctx, true)
+                            WidgetSyncWorker.cancelPeriodicSync(ctx)
+                            needsWidgetRefresh = true
+                        }
                         return@withLock WidgetSyncOutcome.AUTH_REQUIRED
                     }
                     is SyncBatchApiResult.PermanentClientError -> {
+                        // Flag poisoned head batch as attentionNeeded so it never blocks subsequent syncs
+                        PendingMutationQueue.markAttentionNeeded(
+                            context = ctx,
+                            serverOrigin = origin,
+                            userId = userId,
+                            mutationIds = sendSlice.map { it.mutationId }.toSet(),
+                        )
+                        needsWidgetRefresh = true
                         break
                     }
                     is SyncBatchApiResult.TransientError -> {
@@ -242,9 +267,11 @@ object WidgetSyncRunner {
             if (!allowWhenWebViewActive && RuntimeMetaRepository.isWebViewActive()) {
                 return@withLock WidgetSyncOutcome.SKIPPED
             }
-            currentMeta = SnapshotStore.getMeta(ctx)
-            val startEpoch = currentMeta.sessionEpoch
-            val etagToSend = if (forceFreshSnapshot) null else currentMeta.lastEtag
+            val postDrainMeta = SnapshotStore.getMeta(ctx)
+            if (postDrainMeta.sessionEpoch != startEpoch) {
+                return@withLock WidgetSyncOutcome.SKIPPED
+            }
+            val etagToSend = if (forceFreshSnapshot) null else postDrainMeta.lastEtag
 
             val finalOutcome = when (
                 val snapRes = MohasbaApiClient.getWidgetSnapshot(
@@ -258,38 +285,54 @@ object WidgetSyncRunner {
                 WidgetSnapshotApiResult.NotModified -> {
                     WidgetSyncWorker.scheduleNextBoundaryRedraw(ctx)
                     if (forceBypassEtag || allowWhenWebViewActive) {
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
+                        needsWidgetRefresh = true
                     }
                     WidgetSyncOutcome.NOT_MODIFIED
                 }
                 is WidgetSnapshotApiResult.Ok -> {
-                    val committed = SnapshotStore.commitFromBackgroundWorker(
-                        context = ctx,
-                        startEpoch = startEpoch,
-                        serverOrigin = origin,
-                        userId = userId,
-                        widgetHorizonJson = snapRes.widgetHorizonJson,
-                        schedulerSnapshotJson = snapRes.schedulerSnapshotJson,
-                        etag = snapRes.etag,
-                        nextTransitionMs = snapRes.nextTransitionMs,
-                        allowWhenWebViewActive = allowWhenWebViewActive,
-                    )
-                    if (committed) {
-                        WidgetSyncWorker.onSnapshotCommittedCallback?.invoke(ctx)
-                        WidgetSyncWorker.scheduleNextBoundaryRedraw(ctx)
-                        WidgetRefreshCoordinator.refreshAllWidgets(ctx)
+                    val decodedValid = runCatching {
+                        WidgetJson.codec.decodeFromString(
+                            WidgetHorizonSnapshotDto.serializer(),
+                            snapRes.widgetHorizonJson,
+                        )
+                    }.isSuccess
+                    if (!decodedValid) {
+                        shouldRetryLater = true
+                        WidgetSyncOutcome.TRANSIENT_ERROR
+                    } else {
+                        val committed = SnapshotStore.commitFromBackgroundWorker(
+                            context = ctx,
+                            startEpoch = startEpoch,
+                            serverOrigin = origin,
+                            userId = userId,
+                            widgetHorizonJson = snapRes.widgetHorizonJson,
+                            schedulerSnapshotJson = snapRes.schedulerSnapshotJson,
+                            etag = snapRes.etag,
+                            nextTransitionMs = snapRes.nextTransitionMs,
+                            allowWhenWebViewActive = allowWhenWebViewActive,
+                        )
+                        if (committed) {
+                            WidgetUiStateHub.clearError()
+                            WidgetSyncWorker.onSnapshotCommittedCallback?.invoke(ctx)
+                            WidgetSyncWorker.scheduleNextBoundaryRedraw(ctx)
+                            needsWidgetRefresh = true
+                        }
+                        WidgetSyncOutcome.SUCCESS
                     }
-                    WidgetSyncOutcome.SUCCESS
                 }
                 WidgetSnapshotApiResult.ClientUpdateRequired -> {
-                    SnapshotStore.setClientUpdateRequired(ctx, true)
-                    WidgetRefreshCoordinator.refreshAllWidgets(ctx)
+                    if (SnapshotStore.getMeta(ctx).sessionEpoch == startEpoch) {
+                        SnapshotStore.setClientUpdateRequired(ctx, true)
+                        needsWidgetRefresh = true
+                    }
                     return@withLock WidgetSyncOutcome.CLIENT_UPDATE_REQUIRED
                 }
                 WidgetSnapshotApiResult.Unauthorized -> {
-                    SnapshotStore.setAuthRequired(ctx, true)
-                    WidgetSyncWorker.cancelPeriodicSync(ctx)
-                    WidgetRefreshCoordinator.refreshAllWidgets(ctx)
+                    if (SnapshotStore.getMeta(ctx).sessionEpoch == startEpoch) {
+                        SnapshotStore.setAuthRequired(ctx, true)
+                        WidgetSyncWorker.cancelPeriodicSync(ctx)
+                        needsWidgetRefresh = true
+                    }
                     return@withLock WidgetSyncOutcome.AUTH_REQUIRED
                 }
                 is WidgetSnapshotApiResult.TransientError -> {
@@ -305,5 +348,10 @@ object WidgetSyncRunner {
 
             if (shouldRetryLater) WidgetSyncOutcome.TRANSIENT_ERROR else finalOutcome
         }
+        // Strictly invoke Glance updateAll() AFTER releasing syncInFlightMutex (zero lock-ordering/deadlock hazard)
+        if (needsWidgetRefresh) {
+            WidgetRefreshCoordinator.refreshAllWidgets(ctx)
+        }
+        return syncOutcome
     }
 }

@@ -20,6 +20,12 @@ export type UserRealtimeEvent =
       action: AlarmAckAction;
       sourceDeviceId: string | null;
       ts: number;
+    }
+  | {
+      kind: 'feedback_update';
+      reportId: string;
+      unreadCount: number;
+      ts: number;
     };
 
 export interface BroadcastRealtimeEvent {

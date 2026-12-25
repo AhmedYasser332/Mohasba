@@ -320,18 +320,28 @@ export function buildSignupQuotaBuckets(params: {
   ipHash: string | null;
   channel: SignupChannel;
   isOpenMode: boolean;
+  liveLimits?: {
+    signup_web_ip_max?: number;
+    signup_web_global_max?: number;
+    signup_native_ip_max?: number;
+    signup_native_global_max?: number;
+  };
 }): QuotaBucketSpec[] {
-  const { config, ipHash, channel, isOpenMode } = params;
+  const { config, ipHash, channel, isOpenMode, liveLimits } = params;
   const buckets: QuotaBucketSpec[] = [];
   const ipKey = getSignupVelocityIpBucketKey(ipHash, channel);
   const ipLimit =
     channel === 'native'
-      ? (config.nativeSignupVelocityIpMax ?? 5)
-      : (config.signupVelocityIpMax ?? 15);
+      ? (liveLimits?.signup_native_ip_max ?? config.nativeSignupVelocityIpMax ?? 5)
+      : (liveLimits?.signup_web_ip_max ?? config.signupVelocityIpMax ?? 15);
   const globalLimit =
     channel === 'native'
-      ? (config.nativeSignupVelocityGlobalOpenMax ?? 30)
-      : (config.signupVelocityGlobalOpenMax ?? 300);
+      ? (liveLimits?.signup_native_global_max ??
+        config.nativeSignupVelocityGlobalOpenMax ??
+        30)
+      : (liveLimits?.signup_web_global_max ??
+        config.signupVelocityGlobalOpenMax ??
+        300);
 
   if (ipKey) {
     buckets.push({

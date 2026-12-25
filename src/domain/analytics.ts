@@ -89,7 +89,7 @@ export interface DailyGroupBreakdown {
 
 export interface AnalyticsResult {
   todayIso: string;
-  windowDays: 7 | 30;
+  windowDays: 7 | 30 | 90;
   weakSpots: WeakSpotItem[];
   adaptingTargets: AdaptingTargetItem[];
   progressionTrails: ActionProgressionTrail[];
@@ -528,7 +528,7 @@ function computeWeakSpotsAndTrails(ctx: AnalyticsContext): {
 
 function computeSideBreakdown(
   ctx: AnalyticsContext,
-  windowDays: 7 | 30,
+  windowDays: 7 | 30 | 90,
 ): AnalyticsResult['breakdown'] {
   const { periods, actions, todayIso, logsByKey, isExpiredOn } = ctx;
   const datesBreakdown = makeDateRange(todayIso, windowDays);
@@ -765,7 +765,7 @@ export function computeAnalytics(params: {
   targetVersions: readonly TargetVersion[];
   logs: readonly DailyLog[];
   todayIso: string;
-  windowDays?: 7 | 30;
+  windowDays?: 7 | 30 | 90;
   now?: Date | number;
   settings?: PrayerSettingsInput;
 }): AnalyticsResult {

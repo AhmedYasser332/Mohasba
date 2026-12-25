@@ -28,10 +28,18 @@ export interface RealtimeAlarmAckEvent {
   ts: number;
 }
 
+export interface RealtimeFeedbackUpdateEvent {
+  kind: 'feedback_update';
+  reportId: string;
+  unreadCount: number;
+  ts: number;
+}
+
 export interface RealtimeClientOptions {
   onSyncNeeded: (reason: 'sse_sync' | 'ready_catchup') => void;
   onAnnouncementNeeded: (reason: 'sse_announcement' | 'ready_catchup') => void;
   onAlarmAck?: (event: RealtimeAlarmAckEvent) => void;
+  onFeedbackUpdate?: (event: RealtimeFeedbackUpdateEvent) => void;
   onFatalAuthError?: (status: number) => void;
   clientInstanceId?: string;
   fetchImpl?: typeof apiFetch;
@@ -174,6 +182,20 @@ export function createRealtimeClient(
             typeof parsed.sourceDeviceId === 'string'
               ? parsed.sourceDeviceId
               : null,
+          ts: Number(parsed.ts ?? Date.now()),
+        });
+      }
+    }
+
+    if (eventName === 'feedback_update' && options.onFeedbackUpdate) {
+      const reportId =
+        typeof parsed.reportId === 'string' ? parsed.reportId : '';
+      const unreadCount = Number(parsed.unreadCount ?? 0);
+      if (reportId && Number.isFinite(unreadCount)) {
+        options.onFeedbackUpdate({
+          kind: 'feedback_update',
+          reportId,
+          unreadCount: Math.max(0, Math.floor(unreadCount)),
           ts: Number(parsed.ts ?? Date.now()),
         });
       }
