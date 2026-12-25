@@ -1,9 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { APP_VERSION } from '@/domain/changelog';
 import {
-  RATE_LIMIT_POLICIES,
+  buildSignupQuotaBuckets,
   checkRateLimitBucket,
-  recordRateLimitFailure,
+  clearRateLimitBucket,
+  getRegisterFailureBucketKey,
+  reserveRateLimitQuotas,
 } from '../../access/guard';
 import type { RuntimeConfig } from '../../config';
 import { writeAuditLog } from '../../observability/logger';
@@ -76,44 +78,22 @@ export async function completeNativeGoogleRegister(params: {
     };
   }
 
-  const ipBucket = ipHash ? `register:ip:${ipHash}` : null;
-  const signupVelocityIpBucket = ipHash ? `signup:ip:${ipHash}` : null;
-  const signupGlobalOpenBucket = 'signup:global:open';
+  const ipBucket = getRegisterFailureBucketKey(ipHash, 'web');
 
-  const [rateState, velocityIpState] = await Promise.all([
-    checkRateLimitBucket(supabase, ipBucket),
-    checkRateLimitBucket(supabase, signupVelocityIpBucket),
-  ]);
-  if (rateState.locked || velocityIpState.locked) {
+  const rateState = await checkRateLimitBucket(supabase, ipBucket);
+  if (rateState.locked) {
     return {
       ok: false,
       status: 429,
       code: 'RATE_LIMITED',
       message: 'Too many registration attempts. Try again shortly.',
       headers: {
-        'Retry-After': String(
-          Math.max(rateState.retryAfterSec, velocityIpState.retryAfterSec, 1),
-        ),
+        'Retry-After': String(Math.max(1, rateState.retryAfterSec)),
       },
     };
   }
 
   const policy = await loadAuthSystemPolicy(supabase);
-  if (policy.registration_mode === 'open') {
-    const globalOpen = await checkRateLimitBucket(
-      supabase,
-      signupGlobalOpenBucket,
-    );
-    if (globalOpen.locked) {
-      return {
-        ok: false,
-        status: 429,
-        code: 'RATE_LIMITED',
-        message: 'Public registration is temporarily rate-limited.',
-        headers: { 'Retry-After': String(Math.max(1, globalOpen.retryAfterSec)) },
-      };
-    }
-  }
 
   const invite = await resolveInviteCodeForRegistration({
     supabase,
@@ -150,6 +130,89 @@ export async function completeNativeGoogleRegister(params: {
 
   const pendingHash = sha256HexSync(pendingToken);
   const computedChallenge = computePkceS256Challenge(codeVerifier);
+
+  // Reserve unified Web/Google signup quota BEFORE atomic account provisioning ONLY when
+  // this request proves possession of an active, PKCE-matching pending flow and an eligible
+  // username. Invalid/unauthenticated pending tokens and taken/reserved usernames fall through
+  // to the RPC without burning global/IP web signup slots (and without creating a pre-PKCE oracle).
+  if (
+    invite.ok &&
+    policy.registration_mode !== 'closed' &&
+    policy.allowed_auth_methods !== 'password_only'
+  ) {
+    const { data: pendingFlow, error: pendingFlowErr } = await supabase
+      .from('oauth_native_flows')
+      .select(
+        'id, native_code_challenge, status, consumed_at, expires_at, complete_attempts',
+      )
+      .eq('pending_token_hash', pendingHash)
+      .maybeSingle();
+
+    if (pendingFlowErr) {
+      throw new Error(
+        `Failed checking native OAuth flow before quota: ${pendingFlowErr.message}`,
+      );
+    }
+
+    const nowMs = Date.now();
+    const expiresAtMs = pendingFlow?.expires_at
+      ? Date.parse(String(pendingFlow.expires_at))
+      : NaN;
+    const isPkceVerifiedPending =
+      Boolean(pendingFlow) &&
+      pendingFlow?.status === 'awaiting_invite' &&
+      pendingFlow?.consumed_at == null &&
+      Number.isFinite(expiresAtMs) &&
+      expiresAtMs > nowMs &&
+      pendingFlow?.native_code_challenge === computedChallenge &&
+      Number(pendingFlow?.complete_attempts ?? 0) < 5;
+
+    if (isPkceVerifiedPending) {
+      const normalizedUsername = username.trim().toLowerCase();
+      const reservedOwner = config.ownerUsername?.trim().toLowerCase() ?? null;
+      let canAttemptCreate =
+        !reservedOwner || normalizedUsername !== reservedOwner;
+
+      if (canAttemptCreate) {
+        const { data: existingUser, error: existingUserErr } = await supabase
+          .from('users')
+          .select('id')
+          .eq('username', normalizedUsername)
+          .maybeSingle();
+        if (existingUserErr) {
+          throw new Error(
+            `Failed checking username availability before quota: ${existingUserErr.message}`,
+          );
+        }
+        if (existingUser) {
+          canAttemptCreate = false;
+        }
+      }
+
+      if (canAttemptCreate) {
+        const quotaRes = await reserveRateLimitQuotas(
+          supabase,
+          buildSignupQuotaBuckets({
+            config,
+            ipHash,
+            channel: 'web',
+            isOpenMode: policy.registration_mode === 'open',
+          }),
+        );
+        if (!quotaRes.allowed) {
+          return {
+            ok: false,
+            status: 429,
+            code: 'RATE_LIMITED',
+            message: 'Too many registration attempts. Try again shortly.',
+            headers: {
+              'Retry-After': String(Math.max(1, quotaRes.retryAfterSec)),
+            },
+          };
+        }
+      }
+    }
+  }
 
   const { data: rpcData, error: rpcErr } = await supabase.rpc(
     'complete_oauth_native_register_atomic',
@@ -220,20 +283,7 @@ export async function completeNativeGoogleRegister(params: {
     };
   }
 
-  await Promise.all([
-    recordRateLimitFailure(
-      supabase,
-      signupVelocityIpBucket,
-      RATE_LIMIT_POLICIES.signupVelocityIp,
-    ),
-    policy.registration_mode === 'open'
-      ? recordRateLimitFailure(
-          supabase,
-          signupGlobalOpenBucket,
-          RATE_LIMIT_POLICIES.signupVelocityGlobalOpen,
-        )
-      : Promise.resolve(null),
-  ]);
+  await clearRateLimitBucket(supabase, ipBucket);
 
   const issued = await issueDeviceToken({
     supabase,

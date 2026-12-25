@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../../api/api-client';
 import { isNativeRuntime } from '../../../runtime/platform';
+import { useOptionalMohasba } from '../../../store/mohasba-provider';
 import {
   getIosSafariSnapshot,
   getStandaloneSnapshot,
@@ -31,6 +32,11 @@ export function HelpInstallSupportCard({
     () => false,
   );
   const [supportUrl, setSupportUrl] = useState<string | null>(null);
+  const [configFeedbackEnabled, setConfigFeedbackEnabled] = useState(false);
+  const mohasbaCtx = useOptionalMohasba();
+  const feedbackEnabled = Boolean(
+    mohasbaCtx?.feedbackEnabled || configFeedbackEnabled,
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -54,15 +60,19 @@ export function HelpInstallSupportCard({
     let active = true;
     apiFetch('/api/auth/config')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { support_url?: string | null } | null) => {
-        if (
-          active &&
-          typeof data?.support_url === 'string' &&
-          data.support_url.trim()
-        ) {
-          setSupportUrl(data.support_url.trim());
-        }
-      })
+      .then(
+        (
+          data: { support_url?: string | null; feedback_enabled?: boolean } | null,
+        ) => {
+          if (!active || !data) return;
+          if (typeof data.support_url === 'string' && data.support_url.trim()) {
+            setSupportUrl(data.support_url.trim());
+          }
+          if (typeof data.feedback_enabled === 'boolean') {
+            setConfigFeedbackEnabled(data.feedback_enabled);
+          }
+        },
+      )
       .catch(() => {
         // Optional support link; ignore offline/network errors
       });
@@ -162,24 +172,40 @@ export function HelpInstallSupportCard({
           </div>
         )}
 
-        {supportUrl && (
+        {(feedbackEnabled || supportUrl) && (
           <div className="settings-row" data-testid="support-report-card">
             <div className="settings-row-info">
               <span className="settings-row-title">إبلاغ عن مشكلة أو اقتراح</span>
               <span className="settings-row-desc">
-                يمكنك نسخ تقرير التشخيص التقني من قسم «النسخ الاحتياطي والسجلات» وإرساله عبر رابط الدعم.
+                {feedbackEnabled
+                  ? 'أرسل بلاغ عطل أو اقتراح ميزة مباشرة من داخل التطبيق للمطوّر.'
+                  : 'يمكنك نسخ تقرير التشخيص التقني من قسم «النسخ الاحتياطي والسجلات» وإرساله عبر رابط الدعم.'}
               </span>
             </div>
-            <div className="settings-row-control">
-              <a
-                href={supportUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-live"
-                data-testid="support-external-link"
-              >
-                فتح رابط الدعم
-              </a>
+            <div className="settings-row-control flex flex-wrap gap-2">
+              {feedbackEnabled && (
+                <button
+                  type="button"
+                  className="btn btn-live min-h-[44px]"
+                  data-testid="settings-feedback-btn"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent('mohasba:open-feedback'));
+                  }}
+                >
+                  إرسال بلاغ أو اقتراح
+                </button>
+              )}
+              {supportUrl && (
+                <a
+                  href={supportUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={feedbackEnabled ? 'btn min-h-[44px]' : 'btn btn-live min-h-[44px]'}
+                  data-testid="support-external-link"
+                >
+                  فتح رابط الدعم
+                </a>
+              )}
             </div>
           </div>
         )}

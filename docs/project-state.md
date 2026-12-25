@@ -2,10 +2,10 @@
 
 > **Managed by Start-From-Scratch Plugin.** Authoritative approvals, hashes, and policies are stored outside the workspace to prevent drift.
 
-- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.5.0)
+- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.5.2)
 - **Classification:** Rigor `standard` | Governance `balanced` | Risk Overlays: none
 - **Active Track:** `none`
-- **Last Action:** Promoted MVP to active Post-MVP baseline (2.5.0).
+- **Last Action:** Promoted MVP to active Post-MVP baseline (2.5.2).
 
 ## Active Tracks
 - None (ready to launch a new Post-MVP lane).
@@ -20,3 +20,4 @@
 - `lane3-v241-android-shell-and-widget-previews` (archived) — v2.4.1 Android Shell Polish, Safe-Area Insets & Widget Previews -> `docs/changes/archive/2026-12-17-v241-android-shell-and-widget-previews`
 - `lane3-v242-ux-hotkeys-prayer-updater` (archived) — v2.4.2 Guided Tour, Prayer Clarity, Desktop Hotkeys & Multi-Platform Updater -> `docs/changes/archive/2026-12-17-v242-ux-hotkeys-prayer-updater`
 - `lane3-v25-realtime-maghrib-ntfy-retire-nix` (archived) — v2.5.0: Real-Time Sync, Widget UI, Maghrib Rollover, ntfy Retirement, Nix & UX Fixes -> `docs/changes/archive/2026-12-21-v25-realtime-maghrib-ntfy-retire-nix`
+- `lane3-v252-scale-selfhost-db-turnstile-feedback` (archived) — v2.5.2 Pre-Marketing Scale, Self-Hosted PG17 + PostgREST, Turnstile, GFS Google Drive Backups & In-App Feedback -> `docs/changes/archive/2026-12-25-v252-scale-selfhost-db-turnstile-feedback`

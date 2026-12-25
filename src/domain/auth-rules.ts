@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 export const USERNAME_REGEX = /^[a-z0-9][a-z0-9_-]{2,23}$/;
 
+// Unambiguous uppercase Crockford-style alphabet for 8-char recovery codes (excludes 0, O, 1, I)
+export const RECOVERY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 export const RESERVED_USERNAMES: ReadonlySet<string> = new Set([
   'admin',
   'root',

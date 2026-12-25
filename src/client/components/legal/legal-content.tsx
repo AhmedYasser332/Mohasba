@@ -17,9 +17,12 @@ export function PrivacyPolicyContent() {
       <section className="flex flex-col gap-1.5">
         <h2 className="font-bold text-base m-0">2. الخصوصية وعدم التتبع</h2>
         <p className="m-0">
-          لا نعرض إعلانات، ولا نبيع أو نشارك بياناتك مع أي طرف ثالث، ولا نستخدم
-          أدوات تتبع سلوكي خارجية. سجلّك التعبّدي خاص بك بالكامل ومعزول على مستوى
-          قاعدة البيانات لكل مستخدم.
+          لا نعرض إعلانات، ولا نبيع بياناتك، ولا نستخدم أدوات تتبع سلوكي خارجية.
+          سجلّك التعبّدي خاص بك بالكامل ومعزول على مستوى قاعدة البيانات لكل
+          مستخدم. فقط عندما تختار طوعاً إرسال بلاغ أو اقتراح من نافذة البلاغات
+          داخل التطبيق، تُرسل رسالتك إلى مشرف الخادم للمتابعة (عبر Telegram)،
+          وإذا أبقيت خيار النشر العام مفعّلاً يُفتح بها موضوع منقّح على GitHub
+          Issues بعد حذف الأرقام والروابط وبدون أي اسم مستخدم أو سجل عبادات.
         </p>
       </section>
 
@@ -53,10 +56,14 @@ export function PrivacyPolicyContent() {
           prayer/alarm configuration, and your personal daily logs.
         </p>
         <p className="m-0">
-          We serve zero ads, use zero third-party ad trackers, and never sell or
-          share user data. Google OAuth is used solely for authentication
-          (`openid email profile`). You can export a full JSON backup or delete
-          your account at any time from Settings → Account &amp; Security.
+          We serve zero ads, use zero third-party ad trackers, and never sell
+          user data. Google OAuth is used solely for authentication (`openid
+          email profile`). Only when you voluntarily submit an in-app bug report
+          or feature suggestion is that message sent to the server maintainer
+          (via Telegram) and, unless you opt out in the form, opened as an
+          automatically scrubbed public GitHub Issue without your identity or
+          worship logs. You can export a full JSON backup or delete your account
+          at any time from Settings → Account &amp; Security.
         </p>
       </section>
     </div>

@@ -22,6 +22,7 @@ function makeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
   return {
     supabaseUrl: 'https://example.supabase.co',
     supabaseServiceRoleKey: 'service-role-key-placeholder',
+    postgrestDirectMode: false,
     cronSecret: 'cron-secret-min-32-chars-0000000001',
     sessionSecret: 'session-secret-min-32-chars-00000001',
     inviteCode: 'invite-test-code',

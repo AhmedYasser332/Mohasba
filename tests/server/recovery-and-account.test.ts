@@ -47,6 +47,7 @@ describe('Batch F Server Security: Recovery Codes & Google Re-Auth Proof', () =>
     const config = {
       supabaseUrl: 'https://example.supabase.co',
       supabaseServiceRoleKey: 'service-role-key-placeholder',
+      postgrestDirectMode: false,
       cronSecret: 'cron-secret-min-32-chars-0000000001',
       sessionSecret: 'test-session-secret-0123456789abcdef0123456789abcdef',
       inviteCode: null,

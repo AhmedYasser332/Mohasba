@@ -28,15 +28,23 @@ export {
 
 export {
   RATE_LIMIT_POLICIES,
+  buildSignupQuotaBuckets,
   checkRateLimitBucket,
   clearRateLimitBucket,
   extractClientIp,
+  getRegisterFailureBucketKey,
+  getSignupVelocityGlobalOpenBucketKey,
+  getSignupVelocityIpBucketKey,
   hashClientIp,
   hashRateLimitInput,
   recordRateLimitFailure,
+  reserveRateLimitQuotas,
   resolveClientIpForRateLimit,
   resolveHashedClientIp,
+  type QuotaBucketSpec,
+  type QuotaReservationResult,
   type RateLimitPolicy,
+  type SignupChannel,
 } from './rate-limit';
 
 export interface AuthenticatedUser {

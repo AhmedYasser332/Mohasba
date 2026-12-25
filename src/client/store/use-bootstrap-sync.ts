@@ -47,6 +47,10 @@ interface UseBootstrapSyncParams {
   setCurrentUser: React.Dispatch<React.SetStateAction<AuthUser | null>>;
   onServerVersionDetected: (version: string | null | undefined) => void;
   setWebPushConfigured: React.Dispatch<React.SetStateAction<boolean>>;
+  setFeedbackEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  setFeedbackChannels: React.Dispatch<
+    React.SetStateAction<{ telegram: boolean; github: boolean }>
+  >;
   setEpochMismatch: React.Dispatch<
     React.SetStateAction<{ serverWorkspaceEpoch: number } | null>
   >;
@@ -72,6 +76,8 @@ export function useBootstrapSync({
   setCurrentUser,
   onServerVersionDetected,
   setWebPushConfigured,
+  setFeedbackEnabled,
+  setFeedbackChannels,
   setEpochMismatch,
   setIsSyncing,
   setActiveUndoToast,
@@ -638,6 +644,13 @@ export function useBootstrapSync({
                 setWebPushConfigured(
                   Boolean(effectivePayload.web_push_configured),
                 );
+                setFeedbackEnabled(Boolean(effectivePayload.feedback_enabled));
+                setFeedbackChannels(
+                  effectivePayload.feedback_channels ?? {
+                    telegram: Boolean(effectivePayload.feedback_enabled),
+                    github: false,
+                  },
+                );
                 setAuthStatus('unlocked');
                 setEpochMismatch({
                   serverWorkspaceEpoch:
@@ -670,6 +683,13 @@ export function useBootstrapSync({
             setCurrentUser(effectivePayload.user);
             onServerVersionDetected(effectivePayload.app_version);
             setWebPushConfigured(Boolean(effectivePayload.web_push_configured));
+            setFeedbackEnabled(Boolean(effectivePayload.feedback_enabled));
+            setFeedbackChannels(
+              effectivePayload.feedback_channels ?? {
+                telegram: Boolean(effectivePayload.feedback_enabled),
+                github: false,
+              },
+            );
             setEpochMismatch(null);
             setAuthStatus('unlocked');
             setNowMs(Date.now());
@@ -759,6 +779,8 @@ export function useBootstrapSync({
       setEpochMismatch,
       setNowMs,
       setWebPushConfigured,
+      setFeedbackEnabled,
+      setFeedbackChannels,
       syncStateFromIdb,
     ],
   );

@@ -16,7 +16,7 @@ export default function PrivacyPage() {
           <div>
             <h1 className="panel-title">سياسة الخصوصية</h1>
             <span className="panel-meta">
-              آخر تحديث: <bdi dir="ltr">2026-12-13</bdi>
+              آخر تحديث: <bdi dir="ltr">2026-12-22</bdi>
             </span>
           </div>
           <Link href="/" className="btn">

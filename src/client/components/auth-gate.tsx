@@ -137,6 +137,8 @@ export function AuthGate({
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
 
   const [busy, setBusy] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetNonce, setTurnstileResetNonce] = useState(0);
   const nativeOAuth = useNativeOAuthFlow();
   const [errorText, setErrorText] = useState<string | null>(
     initialUrlState.errorText ?? initialRecoveredNativeError,
@@ -152,6 +154,7 @@ export function AuthGate({
   }, [retryCountdown]);
 
   useEffect(() => {
+    if (!isOnline) return;
     let cancelled = false;
     const controller = new AbortController();
 
@@ -186,6 +189,12 @@ export function AuthGate({
             typeof data.support_url === 'string' && data.support_url.trim()
               ? data.support_url.trim()
               : null,
+          turnstile_site_key:
+            typeof data.turnstile_site_key === 'string' &&
+            data.turnstile_site_key.trim()
+              ? data.turnstile_site_key.trim()
+              : null,
+          feedback_enabled: Boolean(data.feedback_enabled),
         });
       } catch {
         // Offline or aborted: keep safe defaults
@@ -193,6 +202,16 @@ export function AuthGate({
     }
 
     void loadConfig();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [isOnline, serverConfigNonce]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
 
     if (initialRecoveredNativePending) {
       clearRecoveredNativeGooglePending();
@@ -440,6 +459,13 @@ export function AuthGate({
       return;
     }
 
+    const requiresTurnstile =
+      !isNativeRuntime() && Boolean(authConfig.turnstile_site_key);
+    if (requiresTurnstile && !turnstileToken) {
+      setErrorText('يرجى إتمام التحقق الأمني أولاً قبل إنشاء الحساب.');
+      return;
+    }
+
     setBusy(true);
     try {
       const res = await onRegister(
@@ -447,6 +473,7 @@ export function AuthGate({
         password,
         effectiveInvite,
         trimmedDisplay.length > 0 ? trimmedDisplay : null,
+        requiresTurnstile ? turnstileToken : null,
       );
       if (res.ok) {
         setPassword('');
@@ -454,8 +481,13 @@ export function AuthGate({
         setInviteCode('');
         setDisplayName('');
         setShowPassword(false);
+        setTurnstileToken(null);
         onSuccess?.();
       } else {
+        if (requiresTurnstile) {
+          setTurnstileToken(null);
+          setTurnstileResetNonce((n) => n + 1);
+        }
         if (res.errorCode === 'RATE_LIMITED' && res.retryAfterSec) {
           setRetryCountdown(res.retryAfterSec);
         }
@@ -738,6 +770,9 @@ export function AuthGate({
       }}
       onDownloadEmergencyExport={onDownloadEmergencyExport}
       onClearLocalOfflineData={onClearLocalOfflineData}
+      turnstileToken={turnstileToken}
+      turnstileResetNonce={turnstileResetNonce}
+      onTurnstileTokenChange={setTurnstileToken}
     />
     </>
   );

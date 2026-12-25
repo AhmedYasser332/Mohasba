@@ -8,7 +8,14 @@ import {
   type RegistrationMode,
 } from '@/domain/types';
 import type { AuthenticatedUser } from '../../access/guard';
-import { isGoogleOAuthConfigured, type RuntimeConfig } from '../../config';
+import {
+  isFeedbackConfigured,
+  isFeedbackGitHubConfigured,
+  isFeedbackTelegramConfigured,
+  isGoogleOAuthConfigured,
+  isTurnstileConfigured,
+  type RuntimeConfig,
+} from '../../config';
 import { toHex } from '../../security/encoding';
 import { writeUserNotification } from '../notifications-service';
 import { buildPushEndpointCandidates } from '../web-push-service';
@@ -63,6 +70,9 @@ export interface PublicAuthConfig {
   app_version: string;
   min_client_version: string;
   support_url: string | null;
+  turnstile_site_key: string | null;
+  feedback_enabled: boolean;
+  feedback_channels?: { telegram: boolean; github: boolean };
 }
 
 const encoder = new TextEncoder();
@@ -192,6 +202,14 @@ export async function getAuthConfig(params: {
     app_version: APP_VERSION,
     min_client_version: params.config.minClientVersion ?? MIN_CLIENT_VERSION,
     support_url: params.config.supportUrl ?? null,
+    turnstile_site_key: isTurnstileConfigured(params.config)
+      ? (params.config.turnstileSiteKey ?? null)
+      : null,
+    feedback_enabled: isFeedbackConfigured(params.config),
+    feedback_channels: {
+      telegram: isFeedbackTelegramConfigured(params.config),
+      github: isFeedbackGitHubConfigured(params.config),
+    },
   };
 }
 

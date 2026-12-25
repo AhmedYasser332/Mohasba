@@ -100,6 +100,11 @@ export function MohasbaProvider({
     getLatestDetectedServerVersion(),
   );
   const [webPushConfigured, setWebPushConfigured] = useState(false);
+  const [feedbackEnabled, setFeedbackEnabled] = useState(false);
+  const [feedbackChannels, setFeedbackChannels] = useState<{
+    telegram: boolean;
+    github: boolean;
+  }>({ telegram: false, github: false });
   const [epochMismatch, setEpochMismatch] = useState<{
     serverWorkspaceEpoch: number;
   } | null>(null);
@@ -288,6 +293,8 @@ export function MohasbaProvider({
     if (!mountedRef.current) return;
     setCurrentUser(null);
     setWebPushConfigured(false);
+    setFeedbackEnabled(false);
+    setFeedbackChannels({ telegram: false, github: false });
     setEpochMismatch(null);
     resetBellState();
     setSettings(null);
@@ -316,6 +323,8 @@ export function MohasbaProvider({
     setCurrentUser,
     onServerVersionDetected: emitServerVersionDetected,
     setWebPushConfigured,
+    setFeedbackEnabled,
+    setFeedbackChannels,
     setEpochMismatch,
     setIsSyncing,
     setActiveUndoToast,
@@ -666,6 +675,8 @@ export function MohasbaProvider({
       appVersion,
       serverVersion,
       webPushConfigured,
+      feedbackEnabled,
+      feedbackChannels,
       epochMismatch,
       resolveEpochMismatch: lifecycle.resolveEpochMismatch,
       bellNotifications,
@@ -803,6 +814,8 @@ export function MohasbaProvider({
       targetVersions,
       todayIslamicDate,
       webPushConfigured,
+      feedbackEnabled,
+      feedbackChannels,
       windowBoundaryNowMs,
     ],
   );

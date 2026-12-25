@@ -212,12 +212,16 @@ async function main() {
 
   const supabaseUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const postgrestDirectMode =
+    process.env.POSTGREST_DIRECT_MODE?.trim().toLowerCase() === 'true';
   if (!supabaseUrl || !serviceKey) {
     console.error(
       'Error: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.',
     );
     process.exit(1);
   }
+
+  const restBaseUrl = postgrestDirectMode ? supabaseUrl : `${supabaseUrl}/rest/v1`;
 
   let targetHost = supabaseUrl;
   try {
@@ -240,7 +244,7 @@ async function main() {
     'Content-Type': 'application/json',
   };
 
-  const fetchUrl = `${supabaseUrl}/rest/v1/users?username=eq.${encodeURIComponent(username)}&select=id,username,session_version,is_active`;
+  const fetchUrl = `${restBaseUrl}/users?username=eq.${encodeURIComponent(username)}&select=id,username,session_version,is_active`;
   const fetchRes = await fetch(fetchUrl, {
     method: 'GET',
     headers: baseHeaders,
@@ -267,7 +271,7 @@ async function main() {
     ...(reactivate ? { is_active: true } : {}),
   };
 
-  const patchUrl = `${supabaseUrl}/rest/v1/users?id=eq.${encodeURIComponent(existing.id)}&session_version=eq.${currentVersion}&select=username,session_version,is_active`;
+  const patchUrl = `${restBaseUrl}/users?id=eq.${encodeURIComponent(existing.id)}&session_version=eq.${currentVersion}&select=username,session_version,is_active`;
   const patchRes = await fetch(patchUrl, {
     method: 'PATCH',
     headers: {
@@ -294,14 +298,14 @@ async function main() {
   // Best-effort revoke all push subscriptions & unused password reset tokens + write audit log
   await Promise.allSettled([
     fetch(
-      `${supabaseUrl}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(existing.id)}`,
+      `${restBaseUrl}/push_subscriptions?user_id=eq.${encodeURIComponent(existing.id)}`,
       { method: 'DELETE', headers: baseHeaders },
     ),
     fetch(
-      `${supabaseUrl}/rest/v1/password_reset_tokens?user_id=eq.${encodeURIComponent(existing.id)}&used_at=is.null`,
+      `${restBaseUrl}/password_reset_tokens?user_id=eq.${encodeURIComponent(existing.id)}&used_at=is.null`,
       { method: 'DELETE', headers: baseHeaders },
     ),
-    fetch(`${supabaseUrl}/rest/v1/audit_logs`, {
+    fetch(`${restBaseUrl}/audit_logs`, {
       method: 'POST',
       headers: baseHeaders,
       body: JSON.stringify({

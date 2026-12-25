@@ -11,9 +11,11 @@ interface DesktopSidebarRailProps {
   qadaaCount: number;
   currentUser: AuthUser | null;
   signingOut: boolean;
+  feedbackEnabled?: boolean;
   onCollapseSidebar: () => void;
   onNavigate: (view: AppView) => void;
   onOpenShortcutsHelp: () => void;
+  onOpenFeedback?: () => void;
   onSignOut: () => void;
 }
 
@@ -22,9 +24,11 @@ export function DesktopSidebarRail({
   qadaaCount,
   currentUser,
   signingOut,
+  feedbackEnabled = false,
   onCollapseSidebar,
   onNavigate,
   onOpenShortcutsHelp,
+  onOpenFeedback,
   onSignOut,
 }: DesktopSidebarRailProps) {
   return (
@@ -101,6 +105,16 @@ export function DesktopSidebarRail({
             <span>خريطة الاختصارات</span>
           </button>
         </Tooltip>
+        {feedbackEnabled && onOpenFeedback && (
+          <button
+            type="button"
+            className="btn min-h-[44px]"
+            data-testid="sidebar-feedback-btn"
+            onClick={onOpenFeedback}
+          >
+            <span>إبلاغ / اقتراح</span>
+          </button>
+        )}
         <button
           type="button"
           className="btn"

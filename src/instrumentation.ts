@@ -14,16 +14,23 @@ export async function register(): Promise<void> {
     return;
   }
 
-  const [{ isSetupIncomplete, MIN_PRODUCTION_SESSION_SECRET_LEN }, { loadRuntimeConfig }] =
-    await Promise.all([
-      import('./server/access/guard'),
-      import('./server/config'),
-    ]);
+  const [
+    { isSetupIncomplete, MIN_PRODUCTION_SESSION_SECRET_LEN },
+    { isTurnstilePartiallyConfigured, loadRuntimeConfig },
+  ] = await Promise.all([
+    import('./server/access/guard'),
+    import('./server/config'),
+  ]);
 
   const config = loadRuntimeConfig();
   if (isSetupIncomplete(config)) {
     throw new Error(
       `[Mohasba] Fatal startup config error: SESSION_SECRET must be set (>= ${MIN_PRODUCTION_SESSION_SECRET_LEN} chars) in production.`,
+    );
+  }
+  if (isTurnstilePartiallyConfigured(config)) {
+    console.warn(
+      '[Mohasba] Turnstile is partially configured (missing TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY, or valid TURNSTILE_HOSTNAMES). Web password registration will fail closed with 503 TURNSTILE_MISCONFIGURED until completed.',
     );
   }
 }
