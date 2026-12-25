@@ -447,7 +447,7 @@ async fn download_and_stage_update_locked(
         );
         msg
     };
-    let staged_path = staged_update_path(app).map_err(&emit_stage_err)?;
+    let staged_path = staged_update_path(app).map_err(emit_stage_err)?;
     let path_for_write = staged_path.clone();
     let sha256_hex = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let hex = compute_sha256_hex(&bytes);
@@ -457,7 +457,7 @@ async fn download_and_stage_update_locked(
     })
     .await
     .map_err(|e| emit_stage_err(format!("تعذر حفظ حزمة التحديث: {e}")))?
-    .map_err(&emit_stage_err)?;
+    .map_err(emit_stage_err)?;
 
     let state = app.state::<UpdaterState>();
     if let Ok(mut avail) = state.available.lock() {
