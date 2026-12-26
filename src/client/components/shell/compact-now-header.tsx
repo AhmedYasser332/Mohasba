@@ -35,6 +35,7 @@ interface CompactNowHeaderProps {
   themeTooltipLabel: string;
   attentionItems: readonly OutboxItem[];
   actionsById: ReadonlyMap<string, Action>;
+  onOpenAccountSettings?: () => void;
   onToggleTheme: () => void;
   onExpandToFull: () => void;
   onHideToTray: () => void;
@@ -61,6 +62,7 @@ export function CompactNowHeader({
   themeTooltipLabel,
   attentionItems,
   actionsById,
+  onOpenAccountSettings,
   onToggleTheme,
   onExpandToFull,
   onHideToTray,
@@ -150,11 +152,21 @@ export function CompactNowHeader({
                     <div className="flex flex-col gap-0.5">
                       <strong className="text-sm">حالة المزامنة المحلية</strong>
                       {currentUser && (
-                        <span className="panel-meta">
+                        <button
+                          type="button"
+                          className="btn-link text-start p-0 text-xs text-[var(--accent-live)] font-semibold hover:underline"
+                          data-testid="compact-user-account-link"
+                          onClick={() => {
+                            setSyncPopoverOpen(false);
+                            onExpandToFull();
+                            onOpenAccountSettings?.();
+                          }}
+                        >
                           <bdi dir="ltr" className="nums">
                             @{currentUser.username}
-                          </bdi>
-                        </span>
+                          </bdi>{' '}
+                          — فتح الحساب
+                        </button>
                       )}
                     </div>
                     <button

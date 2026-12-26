@@ -4,11 +4,11 @@
 
 - **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.6.0)
 - **Classification:** Rigor `standard` | Governance `balanced` | Risk Overlays: none
-- **Active Track:** `none`
-- **Last Action:** Promoted MVP to active Post-MVP baseline (2.6.0).
+- **Active Track:** `lane3-v261-mobile-ux-modals-one-glance-export-release-notes`
+- **Last Action:** Started LANE3 track "v2.6.1: Mobile Ergonomics, Real Pop-up Modals, One-Glance Export Studio, Onboarding Profile Step, User-Facing Changelogs & GitHub Release Notes" (lane3-v261-mobile-ux-modals-one-glance-export-release-notes).
 
 ## Active Tracks
-- None (ready to launch a new Post-MVP lane).
+- **`lane3-v261-mobile-ux-modals-one-glance-export-release-notes`** [lane3] — v2.6.1: Mobile Ergonomics, Real Pop-up Modals, One-Glance Export Studio, Onboarding Profile Step, User-Facing Changelogs & GitHub Release Notes *(active)* | Stage: `design_review` | Branch: `sfs/lane3/v261-mobile-ux-modals-one-glance-export-release-notes`
 
 ## Shipped & Archived Tracks
 - `lane3-v22-shared-native-foundation` (archived) — v2.2 Shared Native Foundation (Vite SPA + Dual-Mode Auth + Offline Scheduler) -> `docs/changes/archive/2026-12-13-v22-shared-native-foundation`

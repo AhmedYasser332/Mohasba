@@ -217,7 +217,9 @@ function AnalyticsViewInner({ onNavigate }: AnalyticsViewProps) {
 
       {exportModalOpen && (
         <ExportPreviewModal
+          key={`${currentUser?.id ?? 'local'}:${todayIslamicDate}`}
           open
+          isOnline={isOnline}
           userId={currentUser?.id ?? 'local'}
           userDisplayName={
             currentUser?.display_name ?? currentUser?.username ?? ''
@@ -226,6 +228,7 @@ function AnalyticsViewInner({ onNavigate }: AnalyticsViewProps) {
           todayIslamicDate={todayIslamicDate}
           periods={periods}
           actions={actions}
+          targetVersions={targetVersions}
           logs={mergedLogs}
           loadingRange={loadingRange}
           rangeError={rangeError}

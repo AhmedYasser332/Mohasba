@@ -37,8 +37,12 @@ export interface ShellHeaderBarProps {
   themeTooltipLabel: string;
   attentionItems: readonly OutboxItem[];
   actionsById: ReadonlyMap<string, Action>;
+  feedbackEnabled?: boolean;
+  feedbackUnreadCount?: number;
   onOpenSidebar: () => void;
   onEnterCompactNow?: () => void;
+  onOpenAccountSettings?: () => void;
+  onOpenFeedback?: () => void;
   onExpandToFull: () => void;
   onHideToTray: () => void;
   onToggleTheme: () => void;
@@ -60,6 +64,8 @@ export function ShellHeaderBar({
   setBellTab,
   onOpenSidebar,
   onEnterCompactNow,
+  onOpenAccountSettings,
+  onOpenFeedback,
   onExpandToFull,
   onHideToTray,
   onNavigateHref,
@@ -70,6 +76,7 @@ export function ShellHeaderBar({
       <CompactNowHeader
         {...shared}
         topBarRef={topBarRef}
+        onOpenAccountSettings={onOpenAccountSettings}
         onExpandToFull={onExpandToFull}
         onHideToTray={onHideToTray}
       />
@@ -88,6 +95,8 @@ export function ShellHeaderBar({
       setBellTab={setBellTab}
       onOpenSidebar={onOpenSidebar}
       onEnterCompactNow={onEnterCompactNow}
+      onOpenAccountSettings={onOpenAccountSettings}
+      onOpenFeedback={onOpenFeedback}
       onNavigateHref={onNavigateHref}
     />
   );

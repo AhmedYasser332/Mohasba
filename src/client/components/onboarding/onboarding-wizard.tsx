@@ -21,14 +21,22 @@ import {
 import { OnboardingPreviewPanel } from './onboarding-preview-panel';
 import { OnboardingStep1LevelSelector } from './onboarding-step1-levels';
 import { OnboardingStep2Settings } from './onboarding-step2-settings';
+import { OnboardingStep3Profile } from './onboarding-step3-profile';
 
 export function OnboardingWizard({
   busy,
   error,
+  user = null,
+  isOnline = true,
   onComplete,
   onImportFile,
+  onSaveProfile,
+  onProfileSessionDismissed,
+  onProfileWarning,
 }: OnboardingWizardProps) {
-  const [step, setStep] = useState<1 | 2>(1);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step3ReturnTo, setStep3ReturnTo] = useState<1 | 2>(2);
+  const [quickDefaults, setQuickDefaults] = useState(false);
   const [selectedLevel, setSelectedLevel] = useState<TemplateLevelId>('level_0');
   const [isBlankMode, setIsBlankMode] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
@@ -324,15 +332,14 @@ export function OnboardingWizard({
       setLocalError(
         'اختر عملاً واحداً على الأقل من المعاينة، أو اختر البدء بجدول فارغ.',
       );
-      return;
+      return false;
     }
 
     if (blank) {
-      await onComplete({
+      return await onComplete({
         mode: 'blank',
         settings_patch: buildSettingsPatch(skipSettings),
       });
-      return;
     }
 
     const effectiveExcludedPeriods = new Set(excludedPeriodSet);
@@ -349,7 +356,7 @@ export function OnboardingWizard({
 
     // Keep time-bound period reminders enabled by default (NEW-P2-01):
     // periods remain silent until the user subscribes to Web Push or adds an ntfy URL.
-    await onComplete({
+    const ok = await onComplete({
       mode: 'template',
       level: selectedLevel,
       excluded_period_ids: Array.from(effectiveExcludedPeriods),
@@ -360,6 +367,7 @@ export function OnboardingWizard({
       ntfy_all_periods_enabled: true,
       settings_patch: buildSettingsPatch(skipSettings),
     });
+    return ok;
   };
 
   const displayedError = localError ?? error;
@@ -383,18 +391,28 @@ export function OnboardingWizard({
           <p className="panel-meta m-0 mt-1">
             {step === 1
               ? 'اختر المستوى المناسب لك، عاين أعماله وعدّلها بحرية قبل البدء.'
-              : 'اضبط الموقع وبداية اليوم والتنبيهات العامة مرة واحدة (قابلة للتعديل لاحقاً).'}
+              : step === 2
+                ? 'اضبط الموقع وبداية اليوم والتنبيهات العامة مرة واحدة (قابلة للتعديل لاحقاً).'
+                : 'بياناتك الشخصية اختيارية بالكامل — استكملها الآن أو تخطَّها للدخول مباشرة.'}
           </p>
         </div>
 
         <ol className="onboarding-stepper" aria-label="خطوات الإعداد">
           <li className={step === 1 ? 'is-active' : 'is-done'}>
             <span className="onboarding-step-num nums">1</span>
-            <span>اختيار المستوى والمعاينة</span>
+            <span>اختيار المستوى</span>
           </li>
-          <li className={step === 2 ? 'is-active' : ''}>
+          <li
+            className={
+              step === 2 ? 'is-active' : step > 2 ? 'is-done' : ''
+            }
+          >
             <span className="onboarding-step-num nums">2</span>
-            <span>الإعدادات العامة</span>
+            <span>المواقيت واليوم</span>
+          </li>
+          <li className={step === 3 ? 'is-active' : ''}>
+            <span className="onboarding-step-num nums">3</span>
+            <span>بياناتك (اختياري)</span>
           </li>
         </ol>
       </div>
@@ -487,18 +505,18 @@ export function OnboardingWizard({
                   busy || (!isBlankMode && selectionSummary.keptActions === 0)
                 }
                 onClick={() => {
-                  void submitOnboarding({
-                    blank: isBlankMode,
-                    skipSettings: true,
-                  });
+                  setLocalError(null);
+                  setQuickDefaults(true);
+                  setStep3ReturnTo(1);
+                  setStep(3);
                 }}
               >
                 <span>
                   {busy
                     ? 'جاري التهيئة...'
                     : isBlankMode
-                      ? 'بدء مباشر بجدول فارغ'
-                      : 'بدء مباشر بالإعدادات الافتراضية'}
+                      ? 'بدء سريع بجدول فارغ'
+                      : 'بدء سريع بالإعدادات الافتراضية'}
                 </span>
               </button>
               <button
@@ -526,11 +544,33 @@ export function OnboardingWizard({
             onRolloverModeChange={setRolloverMode}
             onBack={() => setStep(1)}
             onSkipSettings={() => {
-              void submitOnboarding({ skipSettings: true });
+              setQuickDefaults(true);
+              setStep3ReturnTo(2);
+              setStep(3);
             }}
             onFinish={() => {
-              void submitOnboarding({ skipSettings: false });
+              setQuickDefaults(false);
+              setStep3ReturnTo(2);
+              setStep(3);
             }}
+          />
+        )}
+
+        {step === 3 && (
+          <OnboardingStep3Profile
+            user={user}
+            isOnline={isOnline}
+            busy={busy}
+            onBack={() => setStep(step3ReturnTo)}
+            onSaveProfile={onSaveProfile}
+            onProfileSessionDismissed={onProfileSessionDismissed}
+            onProfileWarning={onProfileWarning}
+            onProceedToFinish={() =>
+              submitOnboarding({
+                blank: isBlankMode,
+                skipSettings: quickDefaults,
+              })
+            }
           />
         )}
       </div>

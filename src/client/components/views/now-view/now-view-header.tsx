@@ -127,6 +127,35 @@ export function NowViewHeader({
     [compactScopeKey],
   );
   const pendingScrollRafRef = useRef<number | null>(null);
+  const dayStripRef = useRef<HTMLElement | null>(null);
+  const lastScrolledDateRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (isCompactNow && !compactFiltersOpen) {
+      lastScrolledDateRef.current = null;
+      return;
+    }
+    if (lastScrolledDateRef.current === selectedDate) return;
+    const strip = dayStripRef.current;
+    if (!strip || strip.scrollWidth <= strip.clientWidth + 2) return;
+    const activeTile = strip.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!activeTile) return;
+    const stripRect = strip.getBoundingClientRect();
+    const tileRect = activeTile.getBoundingClientRect();
+    const delta =
+      tileRect.left +
+      tileRect.width / 2 -
+      (stripRect.left + stripRect.width / 2);
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    strip.scrollTo({
+      left: strip.scrollLeft + delta,
+      behavior: reduced ? 'auto' : 'smooth',
+    });
+    lastScrolledDateRef.current = selectedDate;
+  }, [compactFiltersOpen, isCompactNow, selectedDate, weekDates.length]);
 
   useEffect(() => {
     return () => {
@@ -185,15 +214,36 @@ export function NowViewHeader({
 
   const headerFilterSections = (
     <>
-      {hijriText && (
-        <div className="now-date-companion" data-testid="now-hijri-date">
+      <div className="now-date-nav-bar" data-testid="now-date-nav-bar">
+        <Tooltip
+          content={AR_STRINGS.week.previousWeek}
+          description="الانتقال لعرض أيام الأسبوع السابق"
+        >
+          <button
+            type="button"
+            className="now-date-nav-btn"
+            aria-label={AR_STRINGS.week.previousWeek}
+            onClick={() => onSelectDate(addDaysIso(selectedDate, -7))}
+          >
+            <IconChevronRight size="sm" />
+          </button>
+        </Tooltip>
+
+        <div
+          className="now-date-nav-center"
+          data-testid={hijriText ? 'now-hijri-date' : 'now-gregorian-date'}
+        >
           <span className="now-date-gregorian">
             {formatArabicDateFull(selectedDate)}
           </span>
-          <span className="now-date-sep" aria-hidden="true">
-            —
-          </span>
-          <span className="now-date-hijri nums">{hijriText}</span>
+          {hijriText && (
+            <>
+              <span className="now-date-sep" aria-hidden="true">
+                —
+              </span>
+              <span className="now-date-hijri nums">{hijriText}</span>
+            </>
+          )}
           {selectedHijriParts?.isWhiteDay && (
             <span
               className="white-day-badge"
@@ -203,24 +253,28 @@ export function NowViewHeader({
             </span>
           )}
         </div>
-      )}
 
-      <div className="day-strip-bar">
         <Tooltip
-          content={AR_STRINGS.week.previousWeek}
-          description="الانتقال لعرض أيام الأسبوع السابق"
+          content={AR_STRINGS.week.nextWeek}
+          description="الانتقال لعرض أيام الأسبوع التالي"
         >
           <button
             type="button"
-            className="day-strip-nav-btn"
-            aria-label={AR_STRINGS.week.previousWeek}
-            onClick={() => onSelectDate(addDaysIso(selectedDate, -7))}
+            className="now-date-nav-btn"
+            aria-label={AR_STRINGS.week.nextWeek}
+            onClick={() => onSelectDate(addDaysIso(selectedDate, 7))}
           >
-            <IconChevronRight size="sm" />
+            <IconChevronLeft size="sm" />
           </button>
         </Tooltip>
+      </div>
 
-        <section className="day-strip" aria-label="أيام الأسبوع">
+      <div className="day-strip-bar">
+        <section
+          ref={dayStripRef}
+          className="day-strip"
+          aria-label="أيام الأسبوع"
+        >
           {weekDates.map((d) => {
             const dow = getIsoDayOfWeek(d);
             const { day } = parseIsoDateParts(d);
@@ -261,20 +315,6 @@ export function NowViewHeader({
             );
           })}
         </section>
-
-        <Tooltip
-          content={AR_STRINGS.week.nextWeek}
-          description="الانتقال لعرض أيام الأسبوع التالي"
-        >
-          <button
-            type="button"
-            className="day-strip-nav-btn"
-            aria-label={AR_STRINGS.week.nextWeek}
-            onClick={() => onSelectDate(addDaysIso(selectedDate, 7))}
-          >
-            <IconChevronLeft size="sm" />
-          </button>
-        </Tooltip>
       </div>
 
       {catchUpCount > 0 && settings.show_catchup_banner !== false && (

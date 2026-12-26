@@ -153,6 +153,7 @@
 }
 
 .settings-search-empty {
+  flex-shrink: 0;
   padding: 14px 12px;
   font-size: 0.85rem;
   color: var(--ink-secondary);
@@ -162,21 +163,29 @@
 }
 
 .settings-search-option {
+  flex-shrink: 0;
   width: 100%;
   min-height: 44px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 3px;
-  padding-block: 8px;
+  gap: 4px;
+  padding-block: 10px;
   padding-inline: 10px;
   border: none;
+  border-bottom: 1px solid var(--border-hairline);
   border-radius: calc(var(--r-panel) - 4px);
   background: transparent;
   color: var(--ink-primary);
   text-align: start;
   cursor: pointer;
   letter-spacing: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.settings-search-option:last-child {
+  border-bottom: none;
 }
 
 .settings-search-option:hover,

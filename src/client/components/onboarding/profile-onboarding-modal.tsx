@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   computeAgeFromBirthYear,
   UserProfilePatchSchema,
@@ -8,6 +9,7 @@ import {
   type UserGender,
   type UserProfilePatchInput,
 } from '@/domain';
+import { useModalBodyLock } from '../../hooks/use-modal-body-lock';
 import type { CrudResponse } from '../../store/mohasba-provider';
 import {
   combinePhoneE164,
@@ -22,6 +24,7 @@ interface ProfileOnboardingModalProps {
   onSaveProfile: (
     patch: UserProfilePatchInput,
   ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  onSessionDismiss?: () => void;
 }
 
 export function ProfileOnboardingModal({
@@ -29,6 +32,7 @@ export function ProfileOnboardingModal({
   user,
   isOnline,
   onSaveProfile,
+  onSessionDismiss,
 }: ProfileOnboardingModalProps) {
   const initialPhone = splitPhoneE164(user.whatsapp_phone);
   const [displayName, setDisplayName] = useState(user.display_name ?? '');
@@ -44,6 +48,8 @@ export function ProfileOnboardingModal({
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
+  useModalBodyLock(open);
+
   if (!open) return null;
 
   const parsedBirthYear = birthYear.trim() ? Number(birthYear.trim()) : null;
@@ -53,7 +59,11 @@ export function ProfileOnboardingModal({
       : null;
 
   const handleSkip = async () => {
-    if (busy || !isOnline) return;
+    if (busy) return;
+    if (!isOnline) {
+      onSessionDismiss?.();
+      return;
+    }
     setBusy(true);
     setErrorText(null);
     try {
@@ -100,7 +110,7 @@ export function ProfileOnboardingModal({
     }
   };
 
-  return (
+  const modalNode = (
     <div className="modal-backdrop" role="presentation">
       <div
         className="modal-card w-full max-w-[480px] max-h-[90dvh] overflow-y-auto"
@@ -216,7 +226,7 @@ export function ProfileOnboardingModal({
               type="button"
               className="btn min-h-[44px]"
               data-testid="profile-onboarding-skip-btn"
-              disabled={busy || !isOnline}
+              disabled={busy || (!isOnline && !onSessionDismiss)}
               onClick={() => {
                 void handleSkip();
               }}
@@ -237,4 +247,8 @@ export function ProfileOnboardingModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalNode, document.body)
+    : modalNode;
 }

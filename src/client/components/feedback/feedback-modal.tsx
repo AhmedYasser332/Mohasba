@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useModalBodyLock } from '../../hooks/use-modal-body-lock';
 import { IconCross } from '../icons';
 import { FeedbackComposeTab } from './feedback-compose-tab';
 import { MyFeedbackTab } from './my-feedback-tab';
@@ -28,28 +30,9 @@ export function FeedbackModal({
   const [busy, setBusy] = useState(false);
   const [reportsRefreshSeq, setReportsRefreshSeq] = useState(0);
 
-  const busyRef = useRef(busy);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    busyRef.current = busy;
-  }, [busy]);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busyRef.current) {
-        e.preventDefault();
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open]);
+  useModalBodyLock(open, () => {
+    if (!busy) onClose();
+  });
 
   if (!open) return null;
 
@@ -59,7 +42,7 @@ export function FeedbackModal({
     max_images: feedbackChannels?.max_images ?? 3,
   };
 
-  return (
+  const modalNode = (
     <div
       className="modal-backdrop"
       role="presentation"
@@ -143,4 +126,8 @@ export function FeedbackModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalNode, document.body)
+    : modalNode;
 }

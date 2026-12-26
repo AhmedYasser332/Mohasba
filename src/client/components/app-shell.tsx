@@ -180,6 +180,11 @@ export function MohasbaAppShell() {
   const [tutorialOverlayOpen, setTutorialOverlayOpen] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [profileDismissedForUserId, setProfileDismissedForUserId] = useState<
+    string | null
+  >(null);
+  const profileOnboardingSessionDismissed =
+    currentUser !== null && profileDismissedForUserId === currentUser.id;
   const [prevAuthStatusForFeedback, setPrevAuthStatusForFeedback] =
     useState(authStatus);
   if (prevAuthStatusForFeedback !== authStatus) {
@@ -768,6 +773,20 @@ export function MohasbaAppShell() {
     !desktopWin.isCompactNow &&
     nav.effectiveUrlState.view === 'now';
 
+  const handleOpenAccountSettings = useCallback(() => {
+    try {
+      sessionStorage.setItem('mohasba.ui.settings-active-section', 'account');
+    } catch {
+      // ignore restricted storage
+    }
+    desktopWin.handleShellNavigate('settings', null, 'account');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('mohasba:open-settings-section', { detail: 'account' }),
+      );
+    }
+  }, [desktopWin]);
+
   return (
     <div
       className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${
@@ -786,6 +805,7 @@ export function MohasbaAppShell() {
           feedbackUnreadCount={feedbackUnreadCount}
           onCollapseSidebar={() => setSidebarCollapsed(true)}
           onNavigate={desktopWin.handleShellNavigate}
+          onOpenAccountSettings={handleOpenAccountSettings}
           onOpenShortcutsHelp={() => setShortcutsHelpOpen(true)}
           onOpenFeedback={() => setFeedbackOpen(true)}
           onSignOut={handleRailSignOut}
@@ -819,6 +839,8 @@ export function MohasbaAppShell() {
           themeTooltipLabel={themeTooltipLabel}
           attentionItems={attentionItems}
           actionsById={actionsById}
+          feedbackEnabled={feedbackEnabled}
+          feedbackUnreadCount={feedbackUnreadCount}
           onOpenSidebar={() => setSidebarCollapsed(false)}
           onEnterCompactNow={
             canEnterCompactNow
@@ -828,6 +850,8 @@ export function MohasbaAppShell() {
                 }
               : undefined
           }
+          onOpenAccountSettings={handleOpenAccountSettings}
+          onOpenFeedback={() => setFeedbackOpen(true)}
           onExpandToFull={() => desktopWin.exitCompactNow(true)}
           onHideToTray={() => {
             void hideMainToTray();
@@ -936,8 +960,20 @@ export function MohasbaAppShell() {
             <OnboardingWizard
               busy={nav.onboardingBusy}
               error={nav.onboardingError}
+              user={currentUser}
+              isOnline={isOnline}
               onComplete={nav.handleOnboardingInit}
               onImportFile={nav.handleOnboardingImportFile}
+              onSaveProfile={updateProfile}
+              onProfileSessionDismissed={() => {
+                if (currentUser) setProfileDismissedForUserId(currentUser.id);
+              }}
+              onProfileWarning={(msg) => {
+                setShellMessageAutoClear(false);
+                setShellMessageIsError(false);
+                setShellMessage(msg);
+                setShellMessageSeq((seq) => seq + 1);
+              }}
             />
           )}
 
@@ -983,6 +1019,7 @@ export function MohasbaAppShell() {
         <MobileBottomNav
           activeView={nav.effectiveUrlState.view}
           qadaaCount={qadaaCount}
+          feedbackUnreadCount={feedbackUnreadCount}
           onNavigate={desktopWin.handleShellNavigate}
         />
       )}
@@ -999,14 +1036,22 @@ export function MohasbaAppShell() {
       />
 
       {authStatus === 'unlocked' &&
+        showWorkspaceViews &&
+        !showOnboarding &&
+        !isEpochModalActive &&
+        isOnline &&
         currentUser &&
         !currentUser.profile_onboarding_completed &&
+        !profileOnboardingSessionDismissed &&
         !pendingRecoveryCodes && (
           <ProfileOnboardingModal
             open
             user={currentUser}
             isOnline={isOnline}
             onSaveProfile={updateProfile}
+            onSessionDismiss={() => {
+              setProfileDismissedForUserId(currentUser.id);
+            }}
           />
         )}
 

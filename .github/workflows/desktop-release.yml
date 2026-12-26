@@ -96,6 +96,11 @@ jobs:
               console.error(`ERROR: Git tag ${refName} does not match manifest version v${conf.version}.`);
               process.exit(1);
             }
+            const notesPath = `docs/releases/v${conf.version}.md`;
+            if (!fs.existsSync(notesPath) || fs.readFileSync(notesPath, "utf8").trim().length < 40) {
+              console.error(`ERROR: Missing or empty GitHub release notes file: ${notesPath}`);
+              process.exit(1);
+            }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${conf.version}\n`);
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `version_code=${expectedVersionCode}\n`);
           '
@@ -105,16 +110,61 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
+            const { execFileSync } = require('child_process');
             const version = '${{ steps.preflight.outputs.version }}';
             const tag = `v${version}`;
+            const releaseBody = execFileSync('node', ['scripts/get-release-notes.mjs', tag], {
+              encoding: 'utf8',
+            }).trim();
             const { owner, repo } = context.repo;
-            const releases = await github.rest.repos.listReleases({ owner, repo, per_page: 30 });
-            const existing = releases.data.find((r) => r.tag_name === tag);
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+            // One-time safe backfill: replace legacy generic boilerplate body on prior published releases
+            // with structured docs/releases/<tag>.md (strictly body-only PATCH; never touches draft/latest/assets).
+            const fs = require('fs');
+            for (const rel of releases) {
+              if (
+                rel.draft ||
+                rel.tag_name === tag ||
+                !/^Signed Mohasba Tracker Desktop/.test((rel.body || '').trim())
+              ) {
+                continue;
+              }
+              const histPath = `docs/releases/${rel.tag_name}.md`;
+              if (!fs.existsSync(histPath)) continue;
+              try {
+                const histBody = execFileSync(
+                  'node',
+                  ['scripts/get-release-notes.mjs', rel.tag_name],
+                  { encoding: 'utf8' },
+                ).trim();
+                await github.rest.repos.updateRelease({
+                  owner,
+                  repo,
+                  release_id: rel.id,
+                  body: histBody,
+                });
+                core.info(`Backfilled structured release notes for ${rel.tag_name} (id=${rel.id}).`);
+              } catch (err) {
+                core.warning(`Skipped backfill for ${rel.tag_name}: ${err.message}`);
+              }
+            }
+            const existing = releases.find((r) => r.tag_name === tag);
             if (existing) {
               if (!existing.draft) {
                 core.setFailed(`Release ${tag} is already published — bump patch version instead of overwriting a live release.`);
                 return;
               }
+              await github.rest.repos.updateRelease({
+                owner,
+                repo,
+                release_id: existing.id,
+                name: `Mohasba v${version}`,
+                body: releaseBody,
+              });
               core.setOutput('release_id', String(existing.id));
               return;
             }
@@ -124,7 +174,7 @@ jobs:
               tag_name: tag,
               target_commitish: context.sha,
               name: `Mohasba v${version}`,
-              body: 'Signed Mohasba Tracker Desktop (Windows NSIS, Linux AppImage/deb, macOS DMG) and Native Android APK (`github` flavor + SHA-256 manifest) release. See README for SmartScreen/Gatekeeper and Android install notes.',
+              body: releaseBody,
               draft: true,
               prerelease: false,
             });
@@ -407,11 +457,19 @@ jobs:
     if: ${{ needs.prepare-release.result == 'success' && needs.publish-tauri.result == 'success' && needs.publish-android.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Verify signed Desktop & Android artifacts & auto-publish GitHub Release
         uses: actions/github-script@v7
         with:
           script: |
+            const { execFileSync } = require('child_process');
             const version = '${{ needs.prepare-release.outputs.version }}';
+            const tag = `v${version}`;
+            const releaseBody = execFileSync('node', ['scripts/get-release-notes.mjs', tag], {
+              encoding: 'utf8',
+            }).trim();
             const expectedVersionCode = Number('${{ needs.prepare-release.outputs.version_code }}');
             const releaseId = Number('${{ needs.prepare-release.outputs.release_id }}');
             const { owner, repo } = context.repo;
@@ -514,6 +572,8 @@ jobs:
               owner,
               repo,
               release_id: releaseId,
+              name: `Mohasba v${version}`,
+              body: releaseBody,
               draft: false,
               make_latest: 'true',
             });

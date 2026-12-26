@@ -43,8 +43,12 @@ interface TopBarHeaderProps {
   themeTooltipLabel: string;
   attentionItems: readonly OutboxItem[];
   actionsById: ReadonlyMap<string, Action>;
+  feedbackEnabled?: boolean;
+  feedbackUnreadCount?: number;
   onOpenSidebar: () => void;
   onEnterCompactNow?: () => void;
+  onOpenAccountSettings?: () => void;
+  onOpenFeedback?: () => void;
   onToggleTheme: () => void;
   onNavigateHref: (href: string) => void;
   onTriggerManualSync: () => void;
@@ -76,8 +80,12 @@ export function TopBarHeader({
   themeTooltipLabel,
   attentionItems,
   actionsById,
+  feedbackEnabled = false,
+  feedbackUnreadCount = 0,
   onOpenSidebar,
   onEnterCompactNow,
+  onOpenAccountSettings,
+  onOpenFeedback,
   onToggleTheme,
   onNavigateHref,
   onTriggerManualSync,
@@ -254,11 +262,20 @@ export function TopBarHeader({
                 <div className="flex flex-col gap-0.5">
                   <strong className="text-sm">حالة المزامنة المحلية</strong>
                   {currentUser && (
-                    <span className="panel-meta">
+                    <button
+                      type="button"
+                      className="btn-link text-start p-0 text-xs text-[var(--accent-live)] font-semibold hover:underline"
+                      data-testid="topbar-user-account-link"
+                      onClick={() => {
+                        setSyncPopoverOpen(false);
+                        onOpenAccountSettings?.();
+                      }}
+                    >
                       <bdi dir="ltr" className="nums">
                         @{currentUser.username}
-                      </bdi>
-                    </span>
+                      </bdi>{' '}
+                      — فتح الحساب
+                    </button>
                   )}
                 </div>
                 <Tooltip
@@ -318,6 +335,25 @@ export function TopBarHeader({
                     </button>
                   </Tooltip>
                 </div>
+
+                {feedbackEnabled && onOpenFeedback && (
+                  <button
+                    type="button"
+                    className="btn w-full min-h-[44px] flex items-center justify-between gap-2 mt-1"
+                    data-testid="topbar-feedback-btn"
+                    onClick={() => {
+                      setSyncPopoverOpen(false);
+                      onOpenFeedback();
+                    }}
+                  >
+                    <span>إبلاغ عن مشكلة أو اقتراح</span>
+                    {feedbackUnreadCount > 0 && (
+                      <span className="count-chip alert nums">
+                        {feedbackUnreadCount}
+                      </span>
+                    )}
+                  </button>
+                )}
 
                 {attentionItems.length === 0 ? (
                   <span className="panel-meta">

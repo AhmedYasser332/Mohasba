@@ -9,8 +9,67 @@ import {
   type Action,
   type DailyLog,
   type Period,
+  type TargetVersion,
 } from '../types';
 import { scoreLoggedCell } from '../analytics';
+import { getWeekStartIso } from './analytics-muhasabah';
+
+export type ExportLayoutMode =
+  | 'one_glance_plus_summary'
+  | 'one_glance_only'
+  | 'summary_only';
+
+export const MAX_ONE_GLANCE_WEEKS = 12;
+
+export type ExportOneGlanceCellKind =
+  | 'DONE'
+  | 'DONE_MOSQUE'
+  | 'PERCENT'
+  | 'QADAA'
+  | 'MISSED'
+  | 'DISABLED'
+  | 'UNLOGGED';
+
+export interface ExportOneGlanceCell {
+  isoDate: string;
+  kind: ExportOneGlanceCellKind;
+  percentValue: number | null;
+}
+
+export interface ExportOneGlanceRow {
+  actionId: string;
+  periodId: string;
+  actionTitle: string;
+  cells: ExportOneGlanceCell[];
+  weeklyRate: number | null;
+}
+
+export interface ExportOneGlancePeriodBlock {
+  periodId: string;
+  periodTitle: string;
+  side: Period['side'];
+  rows: ExportOneGlanceRow[];
+  weeklyRate: number | null;
+}
+
+export interface ExportOneGlanceWeekPage {
+  weekStartIso: string;
+  weekEndIso: string;
+  dates: string[];
+  timeBoundPeriods: ExportOneGlancePeriodBlock[];
+  dailyGroupPeriods: ExportOneGlancePeriodBlock[];
+  weekOverallRate: number | null;
+}
+
+export interface ExportOneGlanceResult {
+  fromIso: string;
+  toIso: string;
+  displayedFromIso: string;
+  displayedToIso: string;
+  totalWeeksInRange: number;
+  truncatedWeeksCount: number;
+  pages: ExportOneGlanceWeekPage[];
+}
 
 export interface ExportFilterConfig {
   hiddenPeriodIds: readonly string[];
@@ -464,4 +523,245 @@ export function buildFilteredExportCsv(
   }
 
   return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+/**
+ * Builds week-aligned One-Glance matrix pages strictly from the visible (non-hidden)
+ * periods & actions, omitting empty periods per week page to guarantee zero indirect trace
+ * of private deeds. Ranges exceeding MAX_ONE_GLANCE_WEEKS keep the most recent 12 weeks.
+ */
+export function computeWeeklyOneGlancePages(params: {
+  periods: readonly Period[];
+  actions: readonly Action[];
+  logs: readonly DailyLog[];
+  targetVersions?: readonly TargetVersion[];
+  fromIso: string;
+  toIso: string;
+  weekStartDay: number;
+  filter: Pick<ExportFilterConfig, 'hiddenPeriodIds' | 'hiddenActionIds'>;
+}): ExportOneGlanceResult {
+  const {
+    periods,
+    actions,
+    logs,
+    fromIso,
+    toIso,
+    weekStartDay,
+    filter,
+  } = params;
+  const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (!isoRe.test(fromIso) || !isoRe.test(toIso) || fromIso > toIso) {
+    return {
+      fromIso,
+      toIso,
+      displayedFromIso: fromIso,
+      displayedToIso: toIso,
+      totalWeeksInRange: 0,
+      truncatedWeeksCount: 0,
+      pages: [],
+    };
+  }
+
+  const rawSpan = diffDaysIso(fromIso, toIso) + 1;
+  const spanDays = Math.max(1, Math.min(366, rawSpan));
+  const effectiveToIso =
+    rawSpan > 366 ? addDaysIso(fromIso, spanDays - 1) : toIso;
+
+  const hiddenPeriods = new Set(filter.hiddenPeriodIds);
+  const hiddenActions = new Set(filter.hiddenActionIds);
+
+  const visiblePeriods = periods
+    .filter((p) => !hiddenPeriods.has(p.id))
+    .slice()
+    .sort((a, b) => a.sort_order - b.sort_order);
+  const visiblePeriodIds = new Set(visiblePeriods.map((p) => p.id));
+
+  const visibleActions = actions
+    .filter((a) => visiblePeriodIds.has(a.period_id) && !hiddenActions.has(a.id))
+    .slice()
+    .sort((a, b) => a.sort_order - b.sort_order);
+  const visibleActionIds = new Set(visibleActions.map((a) => a.id));
+
+  const logsByKey = new Map<string, DailyLog>();
+  for (const log of logs) {
+    if (!visibleActionIds.has(log.action_id)) continue;
+    logsByKey.set(makeCellKey(log.action_id, log.log_date), log);
+  }
+
+  const weekSlices: Array<{
+    weekStartIso: string;
+    weekEndIso: string;
+    dates: string[];
+  }> = [];
+
+  if (spanDays <= 7) {
+    const dates: string[] = [];
+    for (let i = 0; i < spanDays; i += 1) {
+      dates.push(addDaysIso(fromIso, i));
+    }
+    weekSlices.push({
+      weekStartIso: fromIso,
+      weekEndIso: effectiveToIso,
+      dates,
+    });
+  } else {
+    let cursorWeekStart = getWeekStartIso(fromIso, weekStartDay);
+    while (cursorWeekStart <= effectiveToIso) {
+      const dates: string[] = [];
+      for (let i = 0; i < 7; i += 1) {
+        const d = addDaysIso(cursorWeekStart, i);
+        if (d >= fromIso && d <= effectiveToIso) {
+          dates.push(d);
+        }
+      }
+      if (dates.length > 0) {
+        weekSlices.push({
+          weekStartIso: dates[0]!,
+          weekEndIso: dates[dates.length - 1]!,
+          dates,
+        });
+      }
+      cursorWeekStart = addDaysIso(cursorWeekStart, 7);
+    }
+  }
+
+  const totalWeeksInRange = weekSlices.length;
+  const truncatedWeeksCount = Math.max(
+    0,
+    totalWeeksInRange - MAX_ONE_GLANCE_WEEKS,
+  );
+  const keptSlices =
+    truncatedWeeksCount > 0
+      ? weekSlices.slice(-MAX_ONE_GLANCE_WEEKS)
+      : weekSlices;
+
+  const actionsByPeriod = new Map<string, Action[]>();
+  for (const action of visibleActions) {
+    const arr = actionsByPeriod.get(action.period_id) ?? [];
+    arr.push(action);
+    actionsByPeriod.set(action.period_id, arr);
+  }
+
+  const pages: ExportOneGlanceWeekPage[] = keptSlices.map((slice) => {
+    const timeBoundPeriods: ExportOneGlancePeriodBlock[] = [];
+    const dailyGroupPeriods: ExportOneGlancePeriodBlock[] = [];
+    let weekScoreSum = 0;
+    let weekLoggedCount = 0;
+
+    for (const period of visiblePeriods) {
+      const periodActiveInWeek = slice.dates.some((d) =>
+        isPeriodActiveOnDate(period, d),
+      );
+      if (!periodActiveInWeek) continue;
+
+      const candidateActions = actionsByPeriod.get(period.id) ?? [];
+      const rows: ExportOneGlanceRow[] = [];
+      let periodScoreSum = 0;
+      let periodLoggedCount = 0;
+
+      for (const action of candidateActions) {
+        const actionActiveInWeek = slice.dates.some(
+          (d) =>
+            isPeriodActiveOnDate(period, d) && isActionActiveOnDate(action, d),
+        );
+        if (!actionActiveInWeek) continue;
+
+        let rowScoreSum = 0;
+        let rowLoggedCount = 0;
+        const cells: ExportOneGlanceCell[] = slice.dates.map((d) => {
+          const activeOnDay =
+            isPeriodActiveOnDate(period, d) && isActionActiveOnDate(action, d);
+          if (!activeOnDay) {
+            return { isoDate: d, kind: 'DISABLED', percentValue: null };
+          }
+          const log = logsByKey.get(makeCellKey(action.id, d));
+          const availability = resolveCellAvailability(action, log, d, period);
+          if (!availability.isEnabled) {
+            return { isoDate: d, kind: 'DISABLED', percentValue: null };
+          }
+          if (!log || log.status === null) {
+            return { isoDate: d, kind: 'UNLOGGED', percentValue: null };
+          }
+
+          const score = scoreLoggedCell(log);
+          if (score !== null) {
+            rowScoreSum += score;
+            rowLoggedCount += 1;
+            periodScoreSum += score;
+            periodLoggedCount += 1;
+            weekScoreSum += score;
+            weekLoggedCount += 1;
+          }
+
+          if (log.status === 'DONE') {
+            return {
+              isoDate: d,
+              kind: action.is_mosque_action ? 'DONE_MOSQUE' : 'DONE',
+              percentValue: null,
+            };
+          }
+          if (log.status === 'PERCENT') {
+            return {
+              isoDate: d,
+              kind: 'PERCENT',
+              percentValue:
+                typeof log.percent_value === 'number'
+                  ? Math.round(log.percent_value)
+                  : 0,
+            };
+          }
+          if (log.status === 'QADAA_DONE') {
+            return { isoDate: d, kind: 'QADAA', percentValue: null };
+          }
+          return { isoDate: d, kind: 'MISSED', percentValue: null };
+        });
+
+        rows.push({
+          actionId: action.id,
+          periodId: period.id,
+          actionTitle: action.title,
+          cells,
+          weeklyRate: rowLoggedCount > 0 ? rowScoreSum / rowLoggedCount : null,
+        });
+      }
+
+      // Drop periods with zero visible active actions in this week page (zero indirect trace)
+      if (rows.length === 0) continue;
+
+      const block: ExportOneGlancePeriodBlock = {
+        periodId: period.id,
+        periodTitle: period.title,
+        side: period.side,
+        rows,
+        weeklyRate:
+          periodLoggedCount > 0 ? periodScoreSum / periodLoggedCount : null,
+      };
+      if (period.side === 'TIME_BOUND') {
+        timeBoundPeriods.push(block);
+      } else {
+        dailyGroupPeriods.push(block);
+      }
+    }
+
+    return {
+      weekStartIso: slice.weekStartIso,
+      weekEndIso: slice.weekEndIso,
+      dates: slice.dates,
+      timeBoundPeriods,
+      dailyGroupPeriods,
+      weekOverallRate:
+        weekLoggedCount > 0 ? weekScoreSum / weekLoggedCount : null,
+    };
+  });
+
+  return {
+    fromIso,
+    toIso: effectiveToIso,
+    displayedFromIso: keptSlices[0]?.weekStartIso ?? fromIso,
+    displayedToIso:
+      keptSlices[keptSlices.length - 1]?.weekEndIso ?? effectiveToIso,
+    totalWeeksInRange,
+    truncatedWeeksCount,
+    pages,
+  };
 }

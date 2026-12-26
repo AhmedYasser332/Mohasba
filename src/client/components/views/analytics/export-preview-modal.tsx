@@ -1,33 +1,83 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   addDaysIso,
   buildFilteredExportCsv,
   computeFilteredExportReport,
+  computeWeeklyOneGlancePages,
   diffDaysIso,
   getWeekStartIso,
   listActiveEntitiesInRange,
   type Action,
   type DailyLog,
   type ExportFilterConfig,
+  type ExportLayoutMode,
   type Period,
+  type TargetVersion,
+  type WeeklyReflection,
 } from '@/domain';
+import { apiFetchJson } from '../../../api/api-client';
+import { useModalBodyLock } from '../../../hooks/use-modal-body-lock';
 import {
   exportTextFileCrossPlatform,
   printReportWindow,
 } from '../../../runtime/external-url';
 import { IconCross } from '../../icons';
-
-interface SavedExportPreset {
-  id: string;
-  name: string;
-  filter: ExportFilterConfig;
-}
+import {
+  ExportControlsPanel,
+  type SavedExportPreset,
+} from './export-controls-panel';
+import { ExportOneGlanceSheet } from './export-one-glance-sheet';
 
 function getPresetStorageKey(userId: string): string {
   return `mohasba:export-presets:v1:${userId}`;
+}
+
+function normalizeLoadedPreset(raw: unknown): SavedExportPreset | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id : String(Date.now());
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  if (!name) return null;
+
+  // Support legacy v2.6.0 `{ id, name, filter: ExportFilterConfig }` and v2.6.1 flat shape
+  const src =
+    obj.filter && typeof obj.filter === 'object'
+      ? (obj.filter as Record<string, unknown>)
+      : obj;
+
+  const rawLayout = obj.layoutMode ?? src.layoutMode;
+  const layoutMode: ExportLayoutMode =
+    rawLayout === 'one_glance_only' ||
+    rawLayout === 'summary_only' ||
+    rawLayout === 'one_glance_plus_summary'
+      ? rawLayout
+      : 'one_glance_plus_summary';
+
+  return {
+    id,
+    name,
+    hiddenPeriodIds: Array.isArray(src.hiddenPeriodIds)
+      ? src.hiddenPeriodIds.filter((x): x is string => typeof x === 'string')
+      : [],
+    hiddenActionIds: Array.isArray(src.hiddenActionIds)
+      ? src.hiddenActionIds.filter((x): x is string => typeof x === 'string')
+      : [],
+    includeNotes: Boolean(src.includeNotes),
+    includeDailyTable:
+      typeof src.includeDailyTable === 'boolean' ? src.includeDailyTable : true,
+    includeQadaa:
+      typeof src.includeQadaa === 'boolean' ? src.includeQadaa : true,
+    includeUserName:
+      typeof src.includeUserName === 'boolean' ? src.includeUserName : true,
+    layoutMode,
+    includeWeeklyReflection:
+      typeof obj.includeWeeklyReflection === 'boolean'
+        ? obj.includeWeeklyReflection
+        : true,
+  };
 }
 
 function loadSavedPresets(userId: string): SavedExportPreset[] {
@@ -35,25 +85,26 @@ function loadSavedPresets(userId: string): SavedExportPreset[] {
     const raw = localStorage.getItem(getPresetStorageKey(userId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(normalizeLoadedPreset)
+      .filter((x): x is SavedExportPreset => x !== null)
+      .slice(0, 10);
   } catch {
     return [];
   }
 }
 
-function formatRate(rate: number | null): string {
-  if (rate === null || !Number.isFinite(rate)) return '-';
-  return `${Math.round(rate * 100)}%`;
-}
-
 export interface ExportPreviewModalProps {
   open: boolean;
+  isOnline?: boolean;
   userId: string;
   userDisplayName: string;
   weekStartDay: number;
   todayIslamicDate: string;
   periods: readonly Period[];
   actions: readonly Action[];
+  targetVersions?: readonly TargetVersion[];
   logs: readonly DailyLog[];
   loadingRange: boolean;
   rangeError?: string | null;
@@ -71,12 +122,14 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function ExportPreviewModal({
   open,
+  isOnline = true,
   userId,
   userDisplayName,
   weekStartDay,
   todayIslamicDate,
   periods,
   actions,
+  targetVersions = [],
   logs,
   loadingRange,
   rangeError = null,
@@ -85,22 +138,53 @@ export function ExportPreviewModal({
   ensureRangeLoaded,
   onClose,
 }: ExportPreviewModalProps) {
-  const [fromIso, setFromIso] = useState(() =>
-    addDaysIso(todayIslamicDate, -6),
+  const currentWeekStart = useMemo(
+    () => getWeekStartIso(todayIslamicDate, weekStartDay),
+    [todayIslamicDate, weekStartDay],
   );
+  const fourWeeksStart = useMemo(
+    () => addDaysIso(currentWeekStart, -21),
+    [currentWeekStart],
+  );
+  const thirtyDaysStart = useMemo(
+    () => addDaysIso(todayIslamicDate, -29),
+    [todayIslamicDate],
+  );
+
+  // Default to Current Week (1 clean Islamic week)
+  const [fromIso, setFromIso] = useState(() => currentWeekStart);
   const [toIso, setToIso] = useState(() => todayIslamicDate);
+  const [layoutMode, setLayoutMode] = useState<ExportLayoutMode>(
+    'one_glance_plus_summary',
+  );
   const [hiddenPeriodIds, setHiddenPeriodIds] = useState<string[]>([]);
   const [hiddenActionIds, setHiddenActionIds] = useState<string[]>([]);
   const [includeNotes, setIncludeNotes] = useState(false);
-  const [includeDailyTable, setIncludeDailyTable] = useState(true);
+  const [includeDailyTable, setIncludeDailyTable] = useState(false);
   const [includeQadaa, setIncludeQadaa] = useState(true);
   const [includeUserName, setIncludeUserName] = useState(true);
+  const [includeWeeklyReflection, setIncludeWeeklyReflection] = useState(true);
+
+  const [reflections, setReflections] = useState<WeeklyReflection[]>([]);
+  const reflectionSeqRef = useRef(0);
 
   const [presets, setPresets] = useState<SavedExportPreset[]>(() =>
     loadSavedPresets(userId),
   );
   const [presetNameDraft, setPresetNameDraft] = useState('');
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [printing, setPrinting] = useState(false);
+
+  useModalBodyLock(open, onClose);
+
+  // Scope @media print hiding strictly while ExportPreviewModal is mounted/open
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    document.body.classList.add('mohasba-print-active');
+    return () => {
+      document.body.classList.remove('mohasba-print-active');
+    };
+  }, [open]);
 
   const rangeValid =
     ISO_DATE_RE.test(fromIso) && ISO_DATE_RE.test(toIso) && fromIso <= toIso;
@@ -117,19 +201,69 @@ export function ExportPreviewModal({
     void ensureRangeLoaded(fromIso, effectiveToIso, {
       includeQadaaContext: includeQadaa,
     });
-  }, [effectiveToIso, ensureRangeLoaded, fromIso, includeQadaa, open, rangeValid]);
+  }, [
+    effectiveToIso,
+    ensureRangeLoaded,
+    fromIso,
+    includeQadaa,
+    open,
+    rangeValid,
+  ]);
 
+  // Fetch ranged weekly reflections aligned to week_start_date (non-fatal if offline/error; never leaks out-of-range reflections)
   useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
+    if (!open || !rangeValid || !includeWeeklyReflection) return;
+    const seq = ++reflectionSeqRef.current;
+    if (!isOnline) {
+      void Promise.resolve().then(() => {
+        if (seq === reflectionSeqRef.current) setReflections([]);
+      });
+      return;
+    }
+    const reflFrom = getWeekStartIso(fromIso, weekStartDay);
+    void (async () => {
+      try {
+        const res = await apiFetchJson<{ reflections?: WeeklyReflection[] }>(
+          `/api/reflections?from=${encodeURIComponent(reflFrom)}&to=${encodeURIComponent(effectiveToIso)}`,
+          { method: 'GET' },
+        );
+        if (seq !== reflectionSeqRef.current) return;
+        if (res.ok && Array.isArray(res.data.reflections)) {
+          setReflections(res.data.reflections);
+        } else {
+          setReflections([]);
+        }
+      } catch {
+        if (seq === reflectionSeqRef.current) {
+          setReflections([]);
+        }
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, open]);
+    })();
+  }, [
+    effectiveToIso,
+    fromIso,
+    includeWeeklyReflection,
+    isOnline,
+    open,
+    rangeValid,
+    weekStartDay,
+  ]);
+
+  const scopedReflections = useMemo(() => {
+    if (!rangeValid || !includeWeeklyReflection || !isOnline) return [];
+    const reflFrom = getWeekStartIso(fromIso, weekStartDay);
+    return reflections.filter(
+      (r) => r.week_start_date >= reflFrom && r.week_start_date <= effectiveToIso,
+    );
+  }, [
+    effectiveToIso,
+    fromIso,
+    includeWeeklyReflection,
+    isOnline,
+    rangeValid,
+    reflections,
+    weekStartDay,
+  ]);
 
   const activeEntities = useMemo(
     () =>
@@ -176,10 +310,54 @@ export function ExportPreviewModal({
     [actions, effectiveToIso, filterConfig, fromIso, logs, periods],
   );
 
+  const oneGlance = useMemo(
+    () =>
+      computeWeeklyOneGlancePages({
+        periods,
+        actions,
+        logs,
+        targetVersions,
+        fromIso,
+        toIso: effectiveToIso,
+        weekStartDay,
+        filter: filterConfig,
+      }),
+    [
+      actions,
+      effectiveToIso,
+      filterConfig,
+      fromIso,
+      logs,
+      periods,
+      targetVersions,
+      weekStartDay,
+    ],
+  );
+
   if (!open) return null;
 
   const hiddenPeriodSet = new Set(hiddenPeriodIds);
   const hiddenActionSet = new Set(hiddenActionIds);
+
+  const activePresetTag: 'week' | '4w' | '30d' | 'custom' =
+    toIso === todayIslamicDate && fromIso === currentWeekStart
+      ? 'week'
+      : toIso === todayIslamicDate && fromIso === fourWeeksStart
+        ? '4w'
+        : toIso === todayIslamicDate && fromIso === thirtyDaysStart
+          ? '30d'
+          : 'custom';
+
+  const applyDatePreset = (preset: 'week' | '4w' | '30d') => {
+    setToIso(todayIslamicDate);
+    if (preset === 'week') {
+      setFromIso(currentWeekStart);
+    } else if (preset === '4w') {
+      setFromIso(fourWeeksStart);
+    } else {
+      setFromIso(thirtyDaysStart);
+    }
+  };
 
   const togglePeriod = (id: string) => {
     setHiddenPeriodIds((prev) =>
@@ -188,23 +366,26 @@ export function ExportPreviewModal({
   };
 
   const toggleAction = (id: string) => {
+    const targetAction = activeEntities.actions.find((a) => a.id === id);
+    if (targetAction && hiddenPeriodSet.has(targetAction.period_id)) {
+      // Un-hide the parent period while hiding all sibling actions except the clicked one
+      const siblingIds = activeEntities.actions
+        .filter((a) => a.period_id === targetAction.period_id && a.id !== id)
+        .map((a) => a.id);
+      setHiddenPeriodIds((prev) =>
+        prev.filter((pid) => pid !== targetAction.period_id),
+      );
+      setHiddenActionIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        for (const sid of siblingIds) next.add(sid);
+        return Array.from(next);
+      });
+      return;
+    }
     setHiddenActionIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
-  };
-
-  const applyDatePreset = (kind: '7d' | '30d' | 'week') => {
-    if (kind === '7d') {
-      setFromIso(addDaysIso(todayIslamicDate, -6));
-      setToIso(todayIslamicDate);
-    } else if (kind === '30d') {
-      setFromIso(addDaysIso(todayIslamicDate, -29));
-      setToIso(todayIslamicDate);
-    } else {
-      const ws = getWeekStartIso(todayIslamicDate, weekStartDay);
-      setFromIso(ws);
-      setToIso(todayIslamicDate);
-    }
   };
 
   const handleSavePreset = () => {
@@ -215,7 +396,14 @@ export function ExportPreviewModal({
       {
         id: `${Date.now()}`,
         name: clean,
-        filter: filterConfig,
+        hiddenPeriodIds: [...hiddenPeriodIds],
+        hiddenActionIds: [...hiddenActionIds],
+        includeNotes,
+        includeDailyTable,
+        includeQadaa,
+        includeUserName,
+        layoutMode,
+        includeWeeklyReflection,
       },
     ].slice(-10);
     setPresets(next);
@@ -227,13 +415,15 @@ export function ExportPreviewModal({
     }
   };
 
-  const handleLoadPreset = (preset: SavedExportPreset) => {
-    setHiddenPeriodIds([...preset.filter.hiddenPeriodIds]);
-    setHiddenActionIds([...preset.filter.hiddenActionIds]);
-    setIncludeNotes(preset.filter.includeNotes);
-    setIncludeDailyTable(preset.filter.includeDailyTable);
-    setIncludeQadaa(preset.filter.includeQadaa);
-    setIncludeUserName(preset.filter.includeUserName);
+  const handleApplyPreset = (preset: SavedExportPreset) => {
+    setHiddenPeriodIds([...preset.hiddenPeriodIds]);
+    setHiddenActionIds([...preset.hiddenActionIds]);
+    setIncludeNotes(preset.includeNotes);
+    setIncludeDailyTable(preset.includeDailyTable);
+    setIncludeQadaa(preset.includeQadaa);
+    setIncludeUserName(preset.includeUserName);
+    setLayoutMode(preset.layoutMode ?? 'one_glance_plus_summary');
+    setIncludeWeeklyReflection(preset.includeWeeklyReflection ?? true);
   };
 
   const handleDeletePreset = (id: string) => {
@@ -260,475 +450,215 @@ export function ExportPreviewModal({
     });
     setExportStatus(
       res.ok
-        ? res.via === 'native_share'
-          ? 'تم فتح نافذة مشاركة ملف CSV بنجاح.'
-          : 'تم تنزيل ملف CSV (متوافق مع Excel العربي) بنجاح.'
-        : 'تعذر تصدير ملف CSV حالياً.',
+        ? 'تم تصدير ملف CSV بنجاح (متوافق مع Excel والعربية).'
+        : 'تعذر تصدير ملف CSV على هذا الجهاز.',
     );
   };
 
   const handlePrintPdf = async () => {
+    setPrinting(true);
     setExportStatus(null);
-    const ok = await printReportWindow(
-      `Mohasba-${report.fromIso}-to-${report.toIso}`,
-    );
-    if (!ok) {
-      setExportStatus('تعذر فتح نافذة الطباعة / PDF على هذا الجهاز.');
+    try {
+      const ok = await printReportWindow(
+        `جدول المحاسبة — ${report.fromIso} إلى ${report.toIso}`,
+      );
+      if (!ok) {
+        setExportStatus(
+          'تعذر فتح نافذة الطباعة على هذا الجهاز — يمكنك استخدام تصدير CSV.',
+        );
+      }
+    } finally {
+      setPrinting(false);
     }
   };
 
-  const renderPrintableDocument = () => (
-    <div className="flex flex-col gap-4 p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2 border-b-2 border-[#0f5257]">
-        <div>
-          <h2 className="text-lg font-bold m-0">
-            ملخص جدول المحاسبة
-            {includeUserName && userDisplayName ? ` — ${userDisplayName}` : ''}
-          </h2>
-          <p className="text-xs text-[var(--ink-secondary)] m-0 nums">
-            النطاق: <bdi dir="ltr">{report.fromIso}</bdi> إلى{' '}
-            <bdi dir="ltr">{report.toIso}</bdi> ({report.daysCount} يوماً)
-          </p>
-        </div>
-        <div className="text-sm font-bold nums">
-          الالتزام المرجّح: {formatRate(report.overallRate)}
-        </div>
-      </div>
+  const exportDisabled = !rangeValid || loadingRange || Boolean(rangeError);
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs nums">
-        <div className="mohasba-print-card p-2 rounded border border-[var(--border-hairline)]">
-          <div className="panel-meta">إجمالي المسجّل</div>
-          <strong className="text-base">{report.totalLogged}</strong>
-        </div>
-        <div className="mohasba-print-card p-2 rounded border border-[var(--border-hairline)]">
-          <div className="panel-meta">تم في الوقت</div>
-          <strong className="text-base">{report.totalDone}</strong>
-        </div>
-        <div className="mohasba-print-card p-2 rounded border border-[var(--border-hairline)]">
-          <div className="panel-meta">قضاء</div>
-          <strong className="text-base">{report.totalQadaa}</strong>
-        </div>
-        <div className="mohasba-print-card p-2 rounded border border-[var(--border-hairline)]">
-          <div className="panel-meta">
-            {includeQadaa ? 'رصيد القضاء المفتوح' : 'فائت'}
+  const modalNode = (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="modal-card w-full max-w-[1160px] max-h-[92dvh] flex flex-col overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-preview-title"
+        data-testid="export-preview-modal"
+      >
+        <div className="panel-header flex items-center justify-between gap-2 shrink-0">
+          <div>
+            <h2 id="export-preview-title" className="panel-title m-0">
+              معاينة وتصدير جدول المحاسبة
+            </h2>
+            <span className="panel-meta text-xs">
+              يُصدَّر افتراضياً بوضع «نظرة واحدة» (أسبوع لكل صفحة) مع إمكانية
+              إخفاء أي عمل خاص مباشرةً من المعاينة
+            </span>
           </div>
-          <strong className="text-base">
-            {includeQadaa ? report.openQadaaInSubset : report.totalMissed}
-          </strong>
+          <button
+            type="button"
+            className="btn btn-icon min-h-[44px] min-w-[44px]"
+            aria-label="إغلاق المعاينة"
+            onClick={onClose}
+          >
+            <IconCross size="sm" />
+          </button>
         </div>
-      </div>
 
-      {report.periods.length === 0 ? (
-        <p className="text-xs text-center py-4 panel-meta">
-          جميع الفترات والأعمال مخفية حالياً — فعّل عملاً واحداً على الأقل لإظهاره في الملخص.
-        </p>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {report.periods.map((p) => (
+        {(loadingRange ||
+          rangeError ||
+          offlineRangeNotice ||
+          truncated ||
+          wasClampedTo366 ||
+          !rangeValid) && (
+          <div className="px-4 py-2 text-xs border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex flex-col gap-1 shrink-0">
+            {!rangeValid && (
+              <span className="text-[var(--missed-ink)] font-semibold">
+                تأكد من أن تاريخ البداية أقدم من أو يساوي تاريخ النهاية.
+              </span>
+            )}
+            {loadingRange && <span>جاري تحميل سجلات النطاق المحدد...</span>}
+            {rangeError && (
+              <span className="text-[var(--missed-ink)] font-semibold">
+                {rangeError} — أعد المحاولة قبل التصدير لضمان اكتمال الأرقام.
+              </span>
+            )}
+            {(offlineRangeNotice || (!isOnline && includeWeeklyReflection)) && (
+              <span>
+                أنت غير متصل حالياً — قد تقتصر المعاينة على السجلات المحفوظة
+                محلياً، ولا تُضمَّن التأملات الأسبوعية إلا عند الاتصال بالإنترنت.
+              </span>
+            )}
+            {truncated && (
+              <span>
+                تنبيه: تجاوز النطاق الحد الأقصى للسجلات — يُنصح بتضييق المدة
+                الزمنية.
+              </span>
+            )}
+            {wasClampedTo366 && (
+              <span>
+                تم تقييد التصدير بـ 366 يوماً كحد أقصى من تاريخ البداية.
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Controls Column (Start / Right in RTL) */}
+          <div className="lg:col-span-4 min-w-0">
+            <ExportControlsPanel
+              fromIso={fromIso}
+              toIso={toIso}
+              todayIslamicDate={todayIslamicDate}
+              activePresetTag={activePresetTag}
+              onApplyDatePreset={applyDatePreset}
+              onChangeFromIso={setFromIso}
+              onChangeToIso={setToIso}
+              layoutMode={layoutMode}
+              onChangeLayoutMode={setLayoutMode}
+              includeUserName={includeUserName}
+              onToggleUserName={() => setIncludeUserName((v) => !v)}
+              includeQadaa={includeQadaa}
+              onToggleQadaa={() => setIncludeQadaa((v) => !v)}
+              includeDailyTable={includeDailyTable}
+              onToggleDailyTable={() => setIncludeDailyTable((v) => !v)}
+              includeNotes={includeNotes}
+              onToggleNotes={() => setIncludeNotes((v) => !v)}
+              includeWeeklyReflection={includeWeeklyReflection}
+              onToggleWeeklyReflection={() =>
+                setIncludeWeeklyReflection((v) => !v)
+              }
+              rangePeriods={activeEntities.periods}
+              rangeActions={activeEntities.actions}
+              hiddenPeriods={hiddenPeriodSet}
+              hiddenActions={hiddenActionSet}
+              onTogglePeriod={togglePeriod}
+              onToggleAction={toggleAction}
+              onShowAll={() => {
+                setHiddenPeriodIds([]);
+                setHiddenActionIds([]);
+              }}
+              onHideAll={() => {
+                setHiddenPeriodIds(activeEntities.periods.map((p) => p.id));
+              }}
+              presets={presets}
+              presetNameDraft={presetNameDraft}
+              onChangePresetNameDraft={setPresetNameDraft}
+              onSavePreset={handleSavePreset}
+              onApplyPreset={handleApplyPreset}
+              onDeletePreset={handleDeletePreset}
+              exportDisabled={exportDisabled}
+              printing={printing}
+              onPrintPdf={() => {
+                void handlePrintPdf();
+              }}
+              onExportCsv={() => {
+                void handleExportCsv();
+              }}
+              statusMessage={exportStatus}
+            />
+          </div>
+
+          {/* Live A4 Paper Preview Column */}
+          <div className="lg:col-span-8 min-w-0">
             <div
-              key={p.periodId}
-              className="border border-[var(--border-hairline)] rounded"
+              className="p-4 sm:p-5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-sm"
+              data-testid="export-live-preview-pane"
             >
-              <div className="px-3 py-2 bg-[var(--bg-subtle)] flex items-center justify-between text-xs font-bold">
-                <span>{p.periodTitle}</span>
-                <span className="nums">{formatRate(p.weightedRate)}</span>
-              </div>
-              <table className="w-full text-xs border-collapse mohasba-print-table">
-                <thead>
-                  <tr className="border-b border-[var(--border-hairline)]">
-                    <th className="text-start p-2">العمل</th>
-                    <th className="text-center p-2">النسبة</th>
-                    <th className="text-center p-2">تم</th>
-                    <th className="text-center p-2">نسبة %</th>
-                    <th className="text-center p-2">قضاء</th>
-                    <th className="text-center p-2">فات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {p.actions.map((a) => (
-                    <tr
-                      key={a.actionId}
-                      className="border-b border-[var(--border-hairline)] last:border-0"
-                    >
-                      <td className="p-2">{a.actionTitle}</td>
-                      <td className="p-2 text-center nums font-semibold">
-                        {formatRate(a.weightedRate)}
-                      </td>
-                      <td className="p-2 text-center nums">{a.doneCount}</td>
-                      <td className="p-2 text-center nums">{a.percentCount}</td>
-                      <td className="p-2 text-center nums">{a.qadaaCount}</td>
-                      <td className="p-2 text-center nums">{a.missedCount}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <ExportOneGlanceSheet
+                interactive
+                layoutMode={layoutMode}
+                report={report}
+                oneGlance={oneGlance}
+                reflections={scopedReflections}
+                includeUserName={includeUserName}
+                userDisplayName={userDisplayName}
+                includeQadaa={includeQadaa}
+                includeDailyTable={includeDailyTable}
+                includeNotes={includeNotes}
+                includeWeeklyReflection={includeWeeklyReflection}
+                onHidePeriod={togglePeriod}
+                onHideAction={toggleAction}
+              />
             </div>
-          ))}
-        </div>
-      )}
-
-      {(() => {
-        const loggedDailyRows = report.dailyRows.filter((d) => d.loggedCount > 0);
-        if (!includeDailyTable || loggedDailyRows.length === 0) return null;
-        return (
-          <div className="border border-[var(--border-hairline)] rounded">
-            <div className="px-3 py-2 bg-[var(--bg-subtle)] text-xs font-bold">
-              الملخص اليومي
-            </div>
-            <table className="w-full text-xs border-collapse mohasba-print-table">
-              <thead>
-                <tr className="border-b border-[var(--border-hairline)]">
-                  <th className="text-start p-2">التاريخ</th>
-                  <th className="text-center p-2">النسبة</th>
-                  <th className="text-center p-2">تم</th>
-                  <th className="text-center p-2">نسبة %</th>
-                  <th className="text-center p-2">قضاء</th>
-                  <th className="text-center p-2">فات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loggedDailyRows.map((d) => (
-                  <tr
-                    key={d.isoDate}
-                    className="border-b border-[var(--border-hairline)] last:border-0"
-                  >
-                    <td className="p-2 nums">
-                      <bdi dir="ltr">{d.isoDate}</bdi>
-                    </td>
-                    <td className="p-2 text-center nums font-semibold">
-                      {formatRate(d.weightedRate)}
-                    </td>
-                    <td className="p-2 text-center nums">{d.doneCount}</td>
-                    <td className="p-2 text-center nums">{d.percentCount}</td>
-                    <td className="p-2 text-center nums">{d.qadaaCount}</td>
-                    <td className="p-2 text-center nums">{d.missedCount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      })()}
-
-      {includeNotes && report.notes.length > 0 && (
-        <div className="border border-[var(--border-hairline)] rounded p-3">
-          <h4 className="text-xs font-bold mt-0 mb-2">الملاحظات المرفقة</h4>
-          <div className="flex flex-col gap-1.5 text-xs">
-            {report.notes.map((n, idx) => (
-              <div key={`${n.isoDate}-${idx}`} className="mohasba-print-card">
-                <strong className="nums">{n.isoDate}</strong> · {n.actionTitle}:{' '}
-                {n.note}
-              </div>
-            ))}
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 
-  return (
-    <>
-      <div
-        className="modal-backdrop"
-        role="presentation"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
-        }}
-      >
-        <div
-          className="modal-card w-full max-w-[960px] max-h-[92dvh] overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="export-preview-title"
-          data-testid="export-preview-modal"
-        >
-          <div className="panel-header flex items-center justify-between gap-2">
-            <div>
-              <h2 id="export-preview-title" className="panel-title m-0">
-                معاينة وتصدير الملخص (التحكم بالخصوصية)
-              </h2>
-              <span className="panel-meta text-xs">
-                أخفِ أي عمل خاص — تُعاد حسابات الملخص بالكامل بدون أي أثر للأعمال المخفية
-              </span>
-            </div>
-            <button
-              type="button"
-              className="btn btn-icon min-h-[44px] min-w-[44px]"
-              aria-label="إغلاق المعاينة"
-              onClick={onClose}
-            >
-              <IconCross size="sm" />
-            </button>
-          </div>
-
-          <div className="p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Left/Start Controls Column */}
-            <div className="lg:col-span-5 flex flex-col gap-3">
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  className="btn btn-sm min-h-[36px]"
-                  onClick={() => applyDatePreset('7d')}
-                >
-                  آخر 7 أيام
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm min-h-[36px]"
-                  onClick={() => applyDatePreset('30d')}
-                >
-                  آخر 30 يوماً
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm min-h-[36px]"
-                  onClick={() => applyDatePreset('week')}
-                >
-                  الأسبوع الحالي
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <label className="field-label">
-                  <span>من تاريخ</span>
-                  <input
-                    type="date"
-                    dir="ltr"
-                    max={toIso}
-                    className="field-input nums min-h-[44px]"
-                    value={fromIso}
-                    onChange={(e) => setFromIso(e.target.value)}
-                  />
-                </label>
-                <label className="field-label">
-                  <span>إلى تاريخ</span>
-                  <input
-                    type="date"
-                    dir="ltr"
-                    min={fromIso}
-                    max={todayIslamicDate}
-                    className="field-input nums min-h-[44px]"
-                    value={toIso}
-                    onChange={(e) => setToIso(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              {/* Saved Local Presets */}
-              <div className="p-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex flex-col gap-2">
-                <span className="text-xs font-bold">
-                  قوالب التصدير المحفوظة (مثل: ملخص للشيخ)
-                </span>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    className="field-input flex-1 min-h-[38px]"
-                    maxLength={40}
-                    placeholder="اسم القالب..."
-                    value={presetNameDraft}
-                    onChange={(e) => setPresetNameDraft(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm min-h-[38px]"
-                    disabled={!presetNameDraft.trim()}
-                    onClick={handleSavePreset}
-                  >
-                    حفظ
-                  </button>
-                </div>
-                {presets.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {presets.map((pr) => (
-                      <div
-                        key={pr.id}
-                        className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-xs"
-                      >
-                        <button
-                          type="button"
-                          className="bg-transparent border-0 p-0 cursor-pointer font-semibold text-inherit"
-                          onClick={() => handleLoadPreset(pr)}
-                        >
-                          {pr.name}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`حذف قالب ${pr.name}`}
-                          className="bg-transparent border-0 p-0 cursor-pointer text-[var(--ink-muted)]"
-                          onClick={() => handleDeletePreset(pr.id)}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Visibility Toggles */}
-              <div className="flex flex-col gap-1.5 text-xs">
-                <label className="flex items-center gap-2 min-h-[36px] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeUserName}
-                    onChange={(e) => setIncludeUserName(e.target.checked)}
-                  />
-                  <span>إظهار اسمي في الترويسة</span>
-                </label>
-                <label className="flex items-center gap-2 min-h-[36px] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeQadaa}
-                    onChange={(e) => setIncludeQadaa(e.target.checked)}
-                  />
-                  <span>إظهار رصيد القضاء للأعمال الظاهرة</span>
-                </label>
-                <label className="flex items-center gap-2 min-h-[36px] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeDailyTable}
-                    onChange={(e) => setIncludeDailyTable(e.target.checked)}
-                  />
-                  <span>تضمين جدول الملخص اليومي</span>
-                </label>
-                <label className="flex items-center gap-2 min-h-[36px] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeNotes}
-                    onChange={(e) => setIncludeNotes(e.target.checked)}
-                  />
-                  <span>تضمين الملاحظات اليومية</span>
-                </label>
-              </div>
-
-              {/* Per-Period & Per-Action Privacy Checklist */}
-              <div className="border border-[var(--border-hairline)] rounded p-2.5 max-h-[260px] overflow-y-auto flex flex-col gap-2">
-                <span className="text-xs font-bold">
-                  اختر ما يظهر في التقرير ({activeEntities.actions.length} عمل في النطاق)
-                </span>
-                {activeEntities.periods.map((p) => {
-                  const pHidden = hiddenPeriodSet.has(p.id);
-                  const pActs = activeEntities.actions.filter(
-                    (a) => a.period_id === p.id,
-                  );
-                  return (
-                    <div key={p.id} className="flex flex-col gap-1">
-                      <label className="flex items-center gap-2 font-bold text-xs cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={!pHidden}
-                          onChange={() => togglePeriod(p.id)}
-                        />
-                        <span>
-                          {p.title}
-                          {p.archived_at ? ' (مؤرشفة)' : ''}
-                        </span>
-                      </label>
-                      {!pHidden && (
-                        <div className="ps-5 flex flex-col gap-1">
-                          {pActs.map((a) => (
-                            <label
-                              key={a.id}
-                              className="flex items-center gap-2 text-xs cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                data-testid={`export-toggle-action-${a.id}`}
-                                checked={!hiddenActionSet.has(a.id)}
-                                onChange={() => toggleAction(a.id)}
-                              />
-                              <span>
-                                {a.title}
-                                {a.archived_at ? ' (مؤرشف)' : ''}
-                              </span>
-                            </label>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {wasClampedTo366 && (
-                <div className="confirm-banner text-xs" role="status">
-                  <span>
-                    الحد الأقصى للتقرير الواحد هو 366 يوماً — تم ضبط نهاية التقرير
-                    تلقائياً إلى <bdi dir="ltr">{effectiveToIso}</bdi>.
-                  </span>
-                </div>
-              )}
-
-              {(rangeError || offlineRangeNotice || truncated) && (
-                <div
-                  className={`status-note text-xs ${rangeError ? 'is-error' : ''}`}
-                  role={rangeError ? 'alert' : 'status'}
-                >
-                  {rangeError
-                    ? rangeError
-                    : truncated
-                      ? 'تنبيه: تجاوز النطاق 15,000 سجل — اختر مدة أقصر لتقرير كامل 100%.'
-                      : 'أنت غير متصل بالإنترنت — قد لا يشمل التقرير السجلات الأقدم من المخزّن محلياً.'}
-                </div>
-              )}
-
-              {exportStatus && (
-                <div className="status-note" role="status">
-                  {exportStatus}
-                </div>
-              )}
-
-              <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border-hairline)]">
-                <button
-                  type="button"
-                  className="btn btn-live min-h-[44px] flex-1"
-                  data-testid="export-print-pdf-btn"
-                  disabled={
-                    !rangeValid ||
-                    loadingRange ||
-                    Boolean(rangeError) ||
-                    report.periods.length === 0
-                  }
-                  onClick={() => void handlePrintPdf()}
-                >
-                  {loadingRange ? 'جاري تحميل السجلات...' : 'طباعة / حفظ PDF'}
-                </button>
-                <button
-                  type="button"
-                  className="btn min-h-[44px] flex-1"
-                  data-testid="export-csv-btn"
-                  disabled={
-                    !rangeValid ||
-                    loadingRange ||
-                    Boolean(rangeError) ||
-                    report.periods.length === 0
-                  }
-                  onClick={() => void handleExportCsv()}
-                >
-                  تصدير CSV
-                </button>
-              </div>
-            </div>
-
-            {/* Live Preview Pane */}
-            <div
-              className="lg:col-span-7 border border-[var(--border-hairline)] rounded bg-[var(--bg-surface)] max-h-[65dvh] overflow-y-auto"
-              data-testid="export-live-preview-pane"
-            >
-              {renderPrintableDocument()}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Pure @media print portal (Web, Tauri Desktop, and async Android PrintManager) */}
-      {typeof document !== 'undefined' &&
-        createPortal(
+  const printPortal =
+    typeof document !== 'undefined'
+      ? createPortal(
           <div className="mohasba-print-portal" aria-hidden="true">
-            {renderPrintableDocument()}
+            <ExportOneGlanceSheet
+              interactive={false}
+              layoutMode={layoutMode}
+              report={report}
+              oneGlance={oneGlance}
+              reflections={reflections}
+              includeUserName={includeUserName}
+              userDisplayName={userDisplayName}
+              includeQadaa={includeQadaa}
+              includeDailyTable={includeDailyTable}
+              includeNotes={includeNotes}
+              includeWeeklyReflection={includeWeeklyReflection}
+            />
           </div>,
           document.body,
-        )}
+        )
+      : null;
+
+  return (
+    <>
+      {typeof document !== 'undefined'
+        ? createPortal(modalNode, document.body)
+        : modalNode}
+      {printPortal}
     </>
   );
 }

@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useModalBodyLock } from '../../hooks/use-modal-body-lock';
 import {
   AI_IMPORT_SAMPLE_JSON,
   buildTwoStepAiImportPrompt,
@@ -82,17 +84,9 @@ export function AiSheetImportModal({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose, open]);
+  useModalBodyLock(open, () => {
+    if (!busy) onClose();
+  });
 
   const parsed = useMemo(() => {
     if (!rawJson.trim()) return null;
@@ -246,7 +240,7 @@ export function AiSheetImportModal({
     }
   };
 
-  return (
+  const modalNode = (
     <div
       className="modal-backdrop"
       role="presentation"
@@ -604,4 +598,8 @@ export function AiSheetImportModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalNode, document.body)
+    : modalNode;
 }

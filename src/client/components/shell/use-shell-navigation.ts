@@ -264,14 +264,15 @@ export function useShellNavigation({
   }, [effectiveUrlState, showWorkspaceViews, updateUrlState]);
 
   const handleOnboardingInit = useCallback(
-    async (payload: InitOnboardingPayload) => {
-      if (onboardingBusy) return;
+    async (payload: InitOnboardingPayload): Promise<boolean> => {
+      if (onboardingBusy) return false;
       setOnboardingBusy(true);
       setOnboardingError(null);
       try {
         const res = await initOnboarding(payload);
         if (!res.ok) {
           setOnboardingError(res.errorMessage ?? AR_STRINGS.errors.genericError);
+          return false;
         } else {
           setUserNavigated(false);
           updateUrlState(
@@ -284,6 +285,7 @@ export function useShellNavigation({
             },
             'replace',
           );
+          return true;
         }
       } finally {
         setOnboardingBusy(false);
