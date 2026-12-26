@@ -6,12 +6,14 @@ import { NAV_ITEMS, renderNavIcon, type AppView } from './shell-nav-config';
 interface MobileBottomNavProps {
   activeView: AppView;
   qadaaCount: number;
+  feedbackUnreadCount?: number;
   onNavigate: (view: AppView) => void;
 }
 
 export function MobileBottomNav({
   activeView,
   qadaaCount,
+  feedbackUnreadCount = 0,
   onNavigate,
 }: MobileBottomNavProps) {
   return (
@@ -34,6 +36,9 @@ export function MobileBottomNav({
             <span>{item.mobileLabel}</span>
             {item.id === 'qadaa' && qadaaCount > 0 && (
               <span className="mobile-badge nums">{qadaaCount}</span>
+            )}
+            {item.id === 'settings' && feedbackUnreadCount > 0 && (
+              <span className="mobile-badge nums">{feedbackUnreadCount}</span>
             )}
           </button>
         );

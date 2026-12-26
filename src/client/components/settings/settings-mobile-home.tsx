@@ -17,6 +17,9 @@ interface SettingsMobileHomeProps {
   searchResults: readonly SettingSearchEntry[];
   onSelectSearchResult: (entry: SettingSearchEntry) => void;
   onOpenSection: (key: SettingsSectionKey) => void;
+  feedbackEnabled?: boolean;
+  feedbackUnreadCount?: number;
+  onOpenFeedback?: () => void;
   renderSummary: (key: SettingsSectionKey) => React.ReactNode;
   renderNavMeta: (key: SettingsSectionKey) => React.ReactNode;
   versionFooter: React.ReactNode;
@@ -29,6 +32,9 @@ export function SettingsMobileHome({
   searchResults,
   onSelectSearchResult,
   onOpenSection,
+  feedbackEnabled = false,
+  feedbackUnreadCount = 0,
+  onOpenFeedback,
   renderSummary,
   renderNavMeta,
   versionFooter,
@@ -105,6 +111,51 @@ export function SettingsMobileHome({
             </div>
           );
         })}
+
+        {feedbackEnabled && onOpenFeedback && (
+          <div
+            className="settings-mobile-group"
+            data-testid="settings-mobile-feedback-group"
+            role="group"
+            aria-labelledby="settings-mobile-feedback-label"
+          >
+            <span
+              id="settings-mobile-feedback-label"
+              className="settings-nav-group-label"
+            >
+              الدعم والتواصل
+            </span>
+            <div className="settings-mobile-group-card">
+              <button
+                type="button"
+                className="settings-mobile-row"
+                data-testid="settings-mobile-feedback-btn"
+                onClick={onOpenFeedback}
+              >
+                <span className="settings-mobile-row-lead">
+                  <span className="settings-mobile-row-copy">
+                    <span className="settings-mobile-row-title">
+                      إبلاغ عن مشكلة أو اقتراح
+                    </span>
+                    <span className="settings-mobile-row-summary">
+                      تواصل مع المطوّر وتابع الردود على بلاغاتك
+                    </span>
+                  </span>
+                </span>
+                <span className="settings-mobile-row-trail">
+                  {feedbackUnreadCount > 0 && (
+                    <span className="count-chip alert nums">
+                      {feedbackUnreadCount}
+                    </span>
+                  )}
+                  <span className="settings-mobile-row-chevron" aria-hidden="true">
+                    <IconChevronLeft size="sm" />
+                  </span>
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
       </nav>
 
       {versionFooter}

@@ -5,9 +5,11 @@ import {
   computeAnalyticsDelta,
   computeFilteredExportReport,
   computeWeeklyMuhasabah,
+  computeWeeklyOneGlancePages,
   escapeCsvCell,
   getWeekStartIso,
   listActiveEntitiesInRange,
+  MAX_ONE_GLANCE_WEEKS,
   type Action,
   type DailyLog,
   type Period,
@@ -247,5 +249,52 @@ describe('v2.6.0 Analytics v2 pure domain', () => {
     expect(muhasabah.qadaaMovement.clearedInWeek).toBe(1);
     expect(muhasabah.qadaaMovement.closingBalance).toBe(1);
     expect(muhasabah.weekNotes).toHaveLength(1);
+  });
+
+  it('computes week-aligned One-Glance pages with per-week empty-period omission and 12-week most-recent cap', () => {
+    const logs: DailyLog[] = [
+      makeLog('a-fajr', '2026-12-19', 'DONE'),
+      makeLog('a-private', '2026-12-19', 'MISSED'),
+      makeLog('a-fajr', '2026-12-26', 'PERCENT', { percent_value: 75 }),
+    ];
+
+    // 4 aligned weeks (Sat Nov 28 -> Sat Dec 26) with hidden private deed
+    const og = computeWeeklyOneGlancePages({
+      periods: [P_FAJR, P_DAILY],
+      actions: [A_FAJR, A_PRIVATE],
+      logs,
+      fromIso: '2026-11-28',
+      toIso: '2026-12-25',
+      weekStartDay: 6,
+      filter: {
+        hiddenPeriodIds: [],
+        hiddenActionIds: ['a-private'],
+      },
+    });
+    expect(og.pages).toHaveLength(4);
+    expect(og.truncatedWeeksCount).toBe(0);
+    // P_DAILY only had a-private -> MUST be omitted from every week page (zero indirect trace)
+    for (const p of og.pages) {
+      expect(p.dailyGroupPeriods).toHaveLength(0);
+      expect(p.timeBoundPeriods).toHaveLength(1);
+    }
+    const dec19Cell = og.pages[3]?.timeBoundPeriods[0]?.rows[0]?.cells.find(
+      (c) => c.isoDate === '2026-12-19',
+    );
+    expect(dec19Cell?.kind).toBe('DONE_MOSQUE');
+
+    // >12 weeks keeps the MOST RECENT 12 weeks and records truncatedWeeksCount
+    const longOg = computeWeeklyOneGlancePages({
+      periods: [P_FAJR],
+      actions: [A_FAJR],
+      logs,
+      fromIso: '2026-08-01',
+      toIso: '2026-12-26',
+      weekStartDay: 6,
+      filter: { hiddenPeriodIds: [], hiddenActionIds: [] },
+    });
+    expect(longOg.pages).toHaveLength(MAX_ONE_GLANCE_WEEKS);
+    expect(longOg.truncatedWeeksCount).toBeGreaterThan(0);
+    expect(longOg.displayedToIso).toBe('2026-12-26');
   });
 });

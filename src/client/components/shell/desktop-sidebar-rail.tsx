@@ -15,6 +15,7 @@ interface DesktopSidebarRailProps {
   feedbackUnreadCount?: number;
   onCollapseSidebar: () => void;
   onNavigate: (view: AppView) => void;
+  onOpenAccountSettings?: () => void;
   onOpenShortcutsHelp: () => void;
   onOpenFeedback?: () => void;
   onSignOut: () => void;
@@ -29,6 +30,7 @@ export function DesktopSidebarRail({
   feedbackUnreadCount = 0,
   onCollapseSidebar,
   onNavigate,
+  onOpenAccountSettings,
   onOpenShortcutsHelp,
   onOpenFeedback,
   onSignOut,
@@ -89,12 +91,23 @@ export function DesktopSidebarRail({
 
       <div className="rail-footer">
         {currentUser && (
-          <div className="auth-user-pill" data-testid="sidebar-user-badge">
-            <span className="panel-meta">الحساب</span>
-            <bdi dir="ltr" className="nums font-semibold">
-              @{currentUser.username}
-            </bdi>
-          </div>
+          <Tooltip
+            content="إعدادات الحساب والملف الشخصي"
+            description="فتح صفحة الحساب والبيانات الشخصية مباشرة"
+            placement="inline-end"
+          >
+            <button
+              type="button"
+              className="auth-user-pill-btn"
+              data-testid="sidebar-user-badge"
+              onClick={() => onOpenAccountSettings?.()}
+            >
+              <span className="panel-meta">الحساب</span>
+              <bdi dir="ltr" className="nums font-semibold truncate">
+                @{currentUser.username}
+              </bdi>
+            </button>
+          </Tooltip>
         )}
         <Tooltip
           content="خريطة الاختصارات"

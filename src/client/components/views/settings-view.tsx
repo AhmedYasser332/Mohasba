@@ -151,6 +151,8 @@ export function SettingsView({
     actions,
     alarmRules,
     outbox,
+    feedbackEnabled,
+    feedbackUnreadCount,
   } = useMohasba();
 
   const isHydrated = useSyncExternalStore(
@@ -555,6 +557,13 @@ export function SettingsView({
             searchResults={searchResults}
             onSelectSearchResult={handleSelectSearchResult}
             onOpenSection={(key) => navigateToSection(key)}
+            feedbackEnabled={feedbackEnabled}
+            feedbackUnreadCount={feedbackUnreadCount}
+            onOpenFeedback={() => {
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('mohasba:open-feedback'));
+              }
+            }}
             renderSummary={(key) =>
               formatSettingsMobileSummary(key, metaInput)
             }

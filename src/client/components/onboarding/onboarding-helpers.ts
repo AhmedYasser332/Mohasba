@@ -1,12 +1,22 @@
 import type React from 'react';
-import type { Period } from '@/domain';
-import type { InitOnboardingPayload } from '../../store/mohasba-provider';
+import type { AuthUser, Period, UserProfilePatchInput } from '@/domain';
+import type {
+  CrudResponse,
+  InitOnboardingPayload,
+} from '../../store/mohasba-provider';
 
 export interface OnboardingWizardProps {
   busy: boolean;
   error: string | null;
-  onComplete: (payload: InitOnboardingPayload) => Promise<void>;
+  user?: AuthUser | null;
+  isOnline?: boolean;
+  onComplete: (payload: InitOnboardingPayload) => Promise<boolean | void>;
   onImportFile: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
+  onSaveProfile?: (
+    patch: UserProfilePatchInput,
+  ) => Promise<CrudResponse<{ ok: true; user: AuthUser }>>;
+  onProfileSessionDismissed?: () => void;
+  onProfileWarning?: (msg: string) => void;
 }
 
 export interface QuickCustomAction {
