@@ -29,6 +29,8 @@ interface ExportOneGlanceSheetProps {
   onHideAction?: (actionId: string) => void;
 }
 
+const COMPACT_WEEKDAYS_AR = ['أحد', 'إثن', 'ثلا', 'أرب', 'خمي', 'جمع', 'سبت'] as const;
+
 function formatRate(rate: number | null): string {
   return rate === null ? '—' : `${Math.round(rate * 100)}%`;
 }
@@ -171,16 +173,22 @@ export function ExportOneGlanceSheet({
         </span>
       </div>
       <table className="export-og-table">
+        <colgroup>
+          <col className="export-og-col-action" />
+          {dates.map((iso) => (
+            <col key={iso} className="export-og-col-day" />
+          ))}
+          <col className="export-og-col-rate" />
+        </colgroup>
         <thead>
           <tr>
             <th>العمل</th>
             {dates.map((iso) => {
               const dow = getIsoDayOfWeek(iso);
               const { day } = parseIsoDateParts(iso);
-              const shortDay = (AR_STRINGS.week.weekdaysAr[dow] ?? '').replace(
-                /^ال/,
-                '',
-              );
+              const shortDay =
+                COMPACT_WEEKDAYS_AR[dow] ??
+                (AR_STRINGS.week.weekdaysAr[dow] ?? '').replace(/^ال/, '').slice(0, 3);
               return (
                 <th key={iso} className="nums">
                   <div className="text-[10px] font-medium text-[var(--ink-secondary)] leading-tight">

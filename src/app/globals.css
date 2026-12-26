@@ -3877,6 +3877,10 @@ table.analytics-table {
   background: var(--bg-subtle);
 }
 
+.auth-gate-tabs:has(> :nth-child(3)) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .auth-tab-btn {
   min-height: 44px;
   padding-inline: 12px;
@@ -4212,26 +4216,35 @@ body {
 
 .export-og-columns {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 1200px) {
   .export-og-columns.has-both-sides {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
 
 .export-og-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
+}
+
+.export-og-col-day {
+  width: 30px;
+}
+
+.export-og-col-rate {
+  width: 34px;
 }
 
 .export-og-table th,
 .export-og-table td {
   border-bottom: 1px solid var(--border-hairline);
-  padding: 4px 3px;
+  padding: 3px 1px;
   text-align: center;
   vertical-align: middle;
 }
@@ -4239,19 +4252,20 @@ body {
 .export-og-table th:first-child,
 .export-og-table td:first-child {
   text-align: start;
-  padding-inline-start: 8px;
-  padding-inline-end: 6px;
+  padding-inline-start: 6px;
+  padding-inline-end: 4px;
+  overflow: hidden;
 }
 
 .export-og-cell-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
-  height: 20px;
-  padding-inline: 3px;
+  min-width: 20px;
+  height: 19px;
+  padding-inline: 2px;
   border-radius: 4px;
-  font-size: 0.68rem;
+  font-size: 0.65rem;
   font-weight: 700;
 }
 
@@ -4284,8 +4298,8 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
   border: 1px solid transparent;
   border-radius: 6px;

@@ -483,7 +483,7 @@ export function ExportPreviewModal({
       }}
     >
       <div
-        className="modal-card w-full max-w-[1160px] max-h-[92dvh] flex flex-col overflow-hidden"
+        className="modal-card w-full max-w-[1320px] max-h-[92dvh] flex flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-preview-title"
@@ -549,7 +549,7 @@ export function ExportPreviewModal({
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Controls Column (Start / Right in RTL) */}
-          <div className="lg:col-span-4 min-w-0">
+          <div className="lg:col-span-3 min-w-0">
             <ExportControlsPanel
               fromIso={fromIso}
               toIso={toIso}
@@ -604,7 +604,7 @@ export function ExportPreviewModal({
           </div>
 
           {/* Live A4 Paper Preview Column */}
-          <div className="lg:col-span-8 min-w-0">
+          <div className="lg:col-span-9 min-w-0">
             <div
               className="p-4 sm:p-5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-sm"
               data-testid="export-live-preview-pane"
