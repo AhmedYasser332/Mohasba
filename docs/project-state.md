@@ -2,13 +2,13 @@
 
 > **Managed by Start-From-Scratch Plugin.** Authoritative approvals, hashes, and policies are stored outside the workspace to prevent drift.
 
-- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.6.0)
+- **Lifecycle Mode:** `post_mvp` (Baseline: `active` v2.6.1)
 - **Classification:** Rigor `standard` | Governance `balanced` | Risk Overlays: none
-- **Active Track:** `lane3-v261-mobile-ux-modals-one-glance-export-release-notes`
-- **Last Action:** Started LANE3 track "v2.6.1: Mobile Ergonomics, Real Pop-up Modals, One-Glance Export Studio, Onboarding Profile Step, User-Facing Changelogs & GitHub Release Notes" (lane3-v261-mobile-ux-modals-one-glance-export-release-notes).
+- **Active Track:** `none`
+- **Last Action:** Promoted MVP to active Post-MVP baseline (2.6.1).
 
 ## Active Tracks
-- **`lane3-v261-mobile-ux-modals-one-glance-export-release-notes`** [lane3] — v2.6.1: Mobile Ergonomics, Real Pop-up Modals, One-Glance Export Studio, Onboarding Profile Step, User-Facing Changelogs & GitHub Release Notes *(active)* | Stage: `design_review` | Branch: `sfs/lane3/v261-mobile-ux-modals-one-glance-export-release-notes`
+- None (ready to launch a new Post-MVP lane).
 
 ## Shipped & Archived Tracks
 - `lane3-v22-shared-native-foundation` (archived) — v2.2 Shared Native Foundation (Vite SPA + Dual-Mode Auth + Offline Scheduler) -> `docs/changes/archive/2026-12-13-v22-shared-native-foundation`
@@ -22,3 +22,4 @@
 - `lane3-v25-realtime-maghrib-ntfy-retire-nix` (archived) — v2.5.0: Real-Time Sync, Widget UI, Maghrib Rollover, ntfy Retirement, Nix & UX Fixes -> `docs/changes/archive/2026-12-21-v25-realtime-maghrib-ntfy-retire-nix`
 - `lane3-v252-scale-selfhost-db-turnstile-feedback` (archived) — v2.5.2 Pre-Marketing Scale, Self-Hosted PG17 + PostgREST, Turnstile, GFS Google Drive Backups & In-App Feedback -> `docs/changes/archive/2026-12-25-v252-scale-selfhost-db-turnstile-feedback`
 - `lane3-v260-analytics-v2-feedback-profile-widget-ai-import` (archived) — v2.6.0: Analytics v2, Weekly Muhasabah, AI Import, Two-Way Feedback, Profile, Live Owner Controls & Android Widget Fixes -> `docs/changes/archive/2026-12-25-v260-analytics-v2-feedback-profile-widget-ai-import`
+- `lane3-v261-mobile-ux-modals-one-glance-export-release-notes` (archived) — v2.6.1: Mobile Ergonomics, Real Pop-up Modals, One-Glance Export Studio, Onboarding Profile Step, User-Facing Changelogs & GitHub Release Notes -> `docs/changes/archive/2026-12-26-v261-mobile-ux-modals-one-glance-export-release-notes`
