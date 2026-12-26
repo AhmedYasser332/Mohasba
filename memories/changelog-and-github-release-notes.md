@@ -1,0 +1,4 @@
+# Changelog & GitHub Release Notes Policy
+
+- **In-app `src/domain/changelog.ts` (`ما الجديد`):** Write strictly for **end users** in clear, friendly Arabic. NEVER include internal technical details (e.g., RPC names, SQL migrations, PostgREST, `WidgetUiStateHub`, CAS watchdogs, bundle details) or Owner/Admin-only server controls (e.g., Owner Panel limits, Turnstile, VPS watchdog, GitHub PAT). Focus only on features, improvements, and fixes that regular users directly see and feel.
+- **GitHub Releases (`.github/workflows/desktop-release.yml`):** NEVER publish empty or generic 1-line boilerplate release descriptions. Every GitHub Release MUST automatically include rich, structured release notes (New / Improved / Fixed + platform notes for Desktop, Android, and Self-Hosting/Admin where relevant) sourced from a dedicated release-notes file or generator in the repo before publishing.
